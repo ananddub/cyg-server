@@ -1,6 +1,9 @@
 //! Unit & C-ABI FFI tests for `cyg-client`.
 
-use crate::core::{ClientEvent, ClientState, OP_REMOVE, OP_UPSERT, TAG_MESSAGE, TAG_SCHEMA, TAG_STATE, TAG_STATE_TIMED};
+use crate::core::{
+    ClientEvent, ClientState, OP_REMOVE, OP_UPSERT, TAG_MESSAGE, TAG_SCHEMA, TAG_STATE,
+    TAG_STATE_TIMED,
+};
 use crate::ffi::*;
 
 #[test]
@@ -80,7 +83,17 @@ fn schema_state_message_and_timed_roundtrip() {
 fn ffi_c_abi_roundtrip() {
     let ptr = cyg_client_new();
     let mut out = [0u8; 64];
-    let n = unsafe { cyg_client_encode_msg(ptr, b"move".as_ptr(), 4, b"ok".as_ptr(), 2, out.as_mut_ptr(), 64) };
+    let n = unsafe {
+        cyg_client_encode_msg(
+            ptr,
+            b"move".as_ptr(),
+            4,
+            b"ok".as_ptr(),
+            2,
+            out.as_mut_ptr(),
+            64,
+        )
+    };
     assert!(n > 8);
     assert_eq!(out[0], 1); // OPCODE_INPUT
     assert_eq!(out[8], TAG_MESSAGE);
@@ -152,9 +165,7 @@ fn native_udp_connect_send_and_poll_roundtrip() {
     let ok = unsafe { cyg_client_connect_udp(ptr, addr.as_ptr(), addr.len() as i32) };
     assert_eq!(ok, 1);
 
-    let sent = unsafe {
-        cyg_client_send_msg(ptr, b"ping".as_ptr(), 4, b"hi".as_ptr(), 2)
-    };
+    let sent = unsafe { cyg_client_send_msg(ptr, b"ping".as_ptr(), 4, b"hi".as_ptr(), 2) };
     assert_eq!(sent, 1);
 
     let mut buf = [0u8; 256];

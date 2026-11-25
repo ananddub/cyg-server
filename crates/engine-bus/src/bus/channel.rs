@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 use crossbeam_utils::CachePadded;
+use rtrb::{Consumer, Producer, RingBuffer};
 
 /// Standard bounded MPMC channel pair.
 pub struct Channel<T> {
@@ -50,5 +51,15 @@ impl<T> RingChannel<T> {
     #[inline]
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
+    }
+}
+
+/// Wait-free single-producer single-consumer ring channel (`rtrb`) for pinned 1-to-1 hot lanes.
+pub struct SpscChannel;
+
+impl SpscChannel {
+    #[inline]
+    pub fn bounded<T>(cap: usize) -> (Producer<T>, Consumer<T>) {
+        RingBuffer::new(cap.max(2))
     }
 }

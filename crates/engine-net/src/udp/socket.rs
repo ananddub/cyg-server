@@ -127,16 +127,91 @@ impl MioUdpTransport {
         }
     }
 
-    /// Best-effort non-blocking batch send; returns count of packets sent.
+    /// Best-effort non-blocking batch send (`sendmmsg` single syscall on Linux); returns count of packets sent.
     #[inline]
     pub fn try_send_batch(&self, packets: &[(SocketAddr, &[u8])]) -> usize {
-        let mut sent = 0;
-        for &(addr, data) in packets {
-            if matches!(self.try_send_to(addr, data), Ok(Some(_))) {
-                sent += 1;
-            }
+        if packets.is_empty() {
+            return 0;
         }
-        sent
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            const MAX_BATCH: usize = 64;
+            let mut total = 0usize;
+            let fd = self.socket.as_raw_fd();
+            for chunk in packets.chunks(MAX_BATCH) {
+                let mut addrs: [libc::sockaddr_storage; MAX_BATCH] =
+                    unsafe { std::mem::zeroed() };
+                let mut iovs: [libc::iovec; MAX_BATCH] = unsafe { std::mem::zeroed() };
+                let mut msgs: [libc::mmsghdr; MAX_BATCH] = unsafe { std::mem::zeroed() };
+                for (i, &(addr, data)) in chunk.iter().enumerate() {
+                    let addr_len = match addr {
+                        SocketAddr::V4(v4) => {
+                            let sin = libc::sockaddr_in {
+                                sin_family: libc::AF_INET as libc::sa_family_t,
+                                sin_port: v4.port().to_be(),
+                                sin_addr: libc::in_addr {
+                                    s_addr: u32::from_ne_bytes(v4.ip().octets()),
+                                },
+                                sin_zero: [0; 8],
+                            };
+                            unsafe {
+                                std::ptr::write(
+                                    &mut addrs[i] as *mut _ as *mut libc::sockaddr_in,
+                                    sin,
+                                );
+                            }
+                            std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t
+                        }
+                        SocketAddr::V6(v6) => {
+                            let sin6 = libc::sockaddr_in6 {
+                                sin6_family: libc::AF_INET6 as libc::sa_family_t,
+                                sin6_port: v6.port().to_be(),
+                                sin6_flowinfo: v6.flowinfo(),
+                                sin6_addr: libc::in6_addr {
+                                    s6_addr: v6.ip().octets(),
+                                },
+                                sin6_scope_id: v6.scope_id(),
+                            };
+                            unsafe {
+                                std::ptr::write(
+                                    &mut addrs[i] as *mut _ as *mut libc::sockaddr_in6,
+                                    sin6,
+                                );
+                            }
+                            std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t
+                        }
+                    };
+                    iovs[i] = libc::iovec {
+                        iov_base: data.as_ptr() as *mut libc::c_void,
+                        iov_len: data.len(),
+                    };
+                    msgs[i].msg_hdr.msg_name = &mut addrs[i] as *mut _ as *mut libc::c_void;
+                    msgs[i].msg_hdr.msg_namelen = addr_len;
+                    msgs[i].msg_hdr.msg_iov = &mut iovs[i];
+                    msgs[i].msg_hdr.msg_iovlen = 1;
+                }
+                let ret = unsafe {
+                    libc::sendmmsg(fd, msgs.as_mut_ptr(), chunk.len() as libc::c_uint, 0)
+                };
+                if ret > 0 {
+                    total += ret as usize;
+                } else {
+                    break;
+                }
+            }
+            total
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let mut sent = 0;
+            for &(addr, data) in packets {
+                if matches!(self.try_send_to(addr, data), Ok(Some(_))) {
+                    sent += 1;
+                }
+            }
+            sent
+        }
     }
 }
 

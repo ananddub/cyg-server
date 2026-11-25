@@ -1,4 +1,6 @@
-//! Exact p50 / p99 / max tick latency tracking via `hdrhistogram`.
+//! Exact p50 / p99 / max tick latency tracking via `hdrhistogram` with non-blocking `try_lock` fast path.
+
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use hdrhistogram::Histogram;
 use parking_lot::Mutex;
@@ -12,6 +14,8 @@ pub struct TelemetrySummary {
 }
 
 pub struct TickTelemetry {
+    count: AtomicU64,
+    max_us: AtomicU64,
     hist: Mutex<Histogram<u64>>,
 }
 
@@ -27,26 +31,35 @@ impl TickTelemetry {
         let hist = Histogram::<u64>::new_with_bounds(1, 10_000_000, 3)
             .expect("valid histogram bounds");
         Self {
+            count: AtomicU64::new(0),
+            max_us: AtomicU64::new(0),
             hist: Mutex::new(hist),
         }
     }
 
     #[inline]
     pub fn record_us(&self, micros: u64) {
-        let _ = self.hist.lock().record(micros.max(1));
+        let v = micros.max(1);
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.max_us.fetch_max(v, Ordering::Relaxed);
+        if let Some(mut h) = self.hist.try_lock() {
+            let _ = h.record(v);
+        }
     }
 
     pub fn summary(&self) -> TelemetrySummary {
         let h = self.hist.lock();
         TelemetrySummary {
-            count: h.len(),
+            count: self.count.load(Ordering::Relaxed),
             p50_us: h.value_at_quantile(0.50),
             p99_us: h.value_at_quantile(0.99),
-            max_us: h.max(),
+            max_us: self.max_us.load(Ordering::Relaxed).max(h.max()),
         }
     }
 
     pub fn reset(&self) {
+        self.count.store(0, Ordering::Relaxed);
+        self.max_us.store(0, Ordering::Relaxed);
         self.hist.lock().reset();
     }
 }

@@ -7,6 +7,7 @@ use std::thread::{self, JoinHandle};
 use engine_bus::Bus;
 use parking_lot::Mutex;
 use rustc_hash::FxBuildHasher;
+use smol_str::SmolStr;
 use tracing::info;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,8 +19,8 @@ pub enum ThreadState {
 }
 
 pub struct ThreadSupervisor {
-    states: scc::HashMap<String, ThreadState, FxBuildHasher>,
-    handles: Mutex<Vec<(String, JoinHandle<()>)>>,
+    states: scc::HashMap<SmolStr, ThreadState, FxBuildHasher>,
+    handles: Mutex<Vec<(SmolStr, JoinHandle<()>)>>,
     shutdown: Arc<AtomicBool>,
 }
 
@@ -46,7 +47,7 @@ impl ThreadSupervisor {
         self.shutdown.load(Ordering::Relaxed)
     }
 
-    pub fn spawn<F>(&self, name: impl Into<String>, f: F)
+    pub fn spawn<F>(&self, name: impl Into<SmolStr>, f: F)
     where
         F: FnOnce(Arc<AtomicBool>) + Send + 'static,
     {
@@ -58,7 +59,7 @@ impl ThreadSupervisor {
     }
 
     /// Spawn a thread pinned to a physical CPU core (`core_idx % available_cores`) for L1/L2 cache locality.
-    pub fn spawn_pinned<F>(&self, name: impl Into<String>, core_idx: usize, f: F)
+    pub fn spawn_pinned<F>(&self, name: impl Into<SmolStr>, core_idx: usize, f: F)
     where
         F: FnOnce(Arc<AtomicBool>) + Send + 'static,
     {
@@ -82,7 +83,7 @@ impl ThreadSupervisor {
     }
 
     pub fn mark_thread(&self, name: &str, state: ThreadState) {
-        let _ = self.states.upsert_sync(name.to_string(), state);
+        let _ = self.states.upsert_sync(SmolStr::from(name), state);
     }
 
     pub fn state_of(&self, name: &str) -> Option<ThreadState> {

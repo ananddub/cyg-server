@@ -13,6 +13,15 @@ use crate::error::ManagerError;
 pub type RoomId = SmolStr;
 
 #[derive(Debug, Clone)]
+pub struct RoomSummary {
+    pub id: RoomId,
+    pub variant: SmolStr,
+    pub connected: u32,
+    pub max_clients: u32,
+    pub locked: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct RoomMeta {
     pub id: RoomId,
     pub variant: SmolStr,
@@ -164,6 +173,10 @@ impl RoomRegistry {
         to_remove
     }
 
+    pub fn contains(&self, room_id: &str) -> bool {
+        self.rooms.contains_sync(room_id)
+    }
+
     pub fn get(&self, room_id: &str) -> Option<RoomMeta> {
         self.rooms.get_sync(room_id).map(|e| e.clone())
     }
@@ -180,10 +193,16 @@ impl RoomRegistry {
         }
     }
 
-    pub fn list_rooms(&self) -> Vec<RoomMeta> {
+    pub fn list_rooms(&self) -> Vec<RoomSummary> {
         let mut out = Vec::new();
         self.rooms.iter_sync(|_, r| {
-            out.push(r.clone());
+            out.push(RoomSummary {
+                id: r.id.clone(),
+                variant: r.variant.clone(),
+                connected: r.connected,
+                max_clients: r.max_clients,
+                locked: r.locked,
+            });
             true
         });
         out

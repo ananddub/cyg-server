@@ -43,7 +43,7 @@ async fn handle_matchmake(
     let now_ms = mono_ns() / 1_000_000;
     match method.as_str() {
         "joinOrCreate" => {
-            if st.rooms.get(&room_name).is_none() {
+            if !st.rooms.contains(&room_name) {
                 let _ = st.rooms.create_room(
                     room_name.clone(),
                     "default",

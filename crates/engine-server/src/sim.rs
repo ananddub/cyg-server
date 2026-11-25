@@ -62,7 +62,7 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
                     room,
                     reply,
                 } => {
-                    if ctx.rooms.get(room.as_str()).is_none() {
+                    if !ctx.rooms.contains(room.as_str()) {
                         let _ = ctx.rooms.create_room(
                             room.clone(),
                             "default",

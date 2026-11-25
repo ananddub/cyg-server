@@ -15,7 +15,7 @@ pub enum NetError {
     WebRtc(String),
 
     #[error("websocket error: {0}")]
-    WebSocket(#[from] tokio_tungstenite::tungstenite::Error),
+    WebSocket(#[from] tungstenite::Error),
 
     #[error("quic error: {0}")]
     Quic(String),

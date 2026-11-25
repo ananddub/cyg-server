@@ -1,33 +1,13 @@
 use super::*;
 use bytes::BytesMut;
-use engine_config::Lane;
 use engine_webrtc_protocol::{MAX_FRAME, Opcode, decode_frame, encode_frame};
-use std::net::SocketAddr;
-
-#[tokio::test]
-async fn peer_registry_upsert_lookup_and_idle_prune() {
-    let reg = PeerRegistry::new();
-    let addr1: SocketAddr = "127.0.0.1:40001".parse().unwrap();
-    let addr2: SocketAddr = "127.0.0.1:40002".parse().unwrap();
-
-    reg.upsert("p1".into(), addr1, Lane::Udp, 1_000).await;
-    reg.upsert("p2".into(), addr2, Lane::WebRtc, 5_000).await;
-
-    assert_eq!(reg.len(), 2);
-    assert_eq!(reg.get_by_addr(&addr1).await.unwrap(), "p1");
-    assert_eq!(reg.get("p2").await.unwrap().lane, Lane::WebRtc);
-
-    // Prune at t = 6_000 with idle_ms = 3_000 -> p1 (last seen 1_000) pruned, p2 kept
-    let pruned = reg.prune_idle(6_000, 3_000).await;
-    assert_eq!(pruned, vec!["p1"]);
-    assert_eq!(reg.len(), 1);
-    assert!(reg.get_by_addr(&addr1).await.is_none());
-}
 
 #[test]
 fn mio_udp_transport_reuseport_and_protocol_roundtrip() {
-    let mut server = MioUdpTransport::bind("127.0.0.1:0".parse().unwrap(), 65536, 65536, true).unwrap();
-    let client = MioUdpTransport::bind("127.0.0.1:0".parse().unwrap(), 65536, 65536, false).unwrap();
+    let mut server =
+        MioUdpTransport::bind("127.0.0.1:0".parse().unwrap(), 65536, 65536, true).unwrap();
+    let client =
+        MioUdpTransport::bind("127.0.0.1:0".parse().unwrap(), 65536, 65536, false).unwrap();
 
     let mut poller = MioPoller::new(16).unwrap();
     poller.register_udp(&mut server).unwrap();
@@ -36,7 +16,11 @@ fn mio_udp_transport_reuseport_and_protocol_roundtrip() {
     let pkt = encode_frame(Opcode::Input, 0, 7, 100, b"wsad", &mut scratch);
 
     client.try_send_to(server.local_addr(), &pkt).unwrap();
-    assert!(poller.poll_readable(Some(std::time::Duration::from_millis(200))).unwrap());
+    assert!(
+        poller
+            .poll_readable(Some(std::time::Duration::from_millis(200)))
+            .unwrap()
+    );
 
     let mut buf = [0u8; MAX_FRAME];
     let (n, from_addr) = server.try_recv_from(&mut buf).unwrap().unwrap();
@@ -54,33 +38,54 @@ fn webrtc_str0m_rejects_invalid_sdp_cleanly() {
     assert!(matches!(err, Err(NetError::WebRtc(_))));
 }
 
-#[tokio::test]
-async fn websocket_binary_lane_roundtrip() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+#[test]
+fn mio_websocket_binary_lane_roundtrip() {
+    let mut listener = MioWsListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = listener.local_addr();
 
-    let server_task = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut peer = WsPeer::accept(tcp).await.unwrap();
-        let msg = peer.recv_binary().await.unwrap().unwrap();
-        assert_eq!(&msg[..], b"hello-ws");
-        peer.send_binary(bytes::Bytes::from_static(b"ack-ws"))
-            .await
+    let server_thread = std::thread::spawn(move || {
+        let mut poller = MioPoller::new(8).unwrap();
+        poller
+            .register_readable(listener.listener_mut(), WS_LISTENER_TOKEN.0)
             .unwrap();
+        let mut conn: Option<MioWsConn> = None;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            let mut got_accept = false;
+            let mut got_peer = false;
+            let _ = poller.poll_tokens(Some(std::time::Duration::from_millis(10)), |tok, r, _| {
+                if r && tok == WS_LISTENER_TOKEN {
+                    got_accept = true;
+                } else if r {
+                    got_peer = true;
+                }
+            });
+            if got_accept && let Ok(Some((stream, _))) = listener.try_accept() {
+                let mut c = MioWsConn::accept(stream);
+                if let Some(s) = c.stream_mut() {
+                    let _ = poller.register_readable(s, WS_PEER_TOKEN_BASE);
+                }
+                conn = Some(c);
+            }
+            if let Some(ref mut c) = conn {
+                let msgs = c.drain_messages();
+                if !msgs.is_empty() {
+                    assert_eq!(msgs[0], b"hello-ws");
+                    assert!(c.send_binary(b"ack-ws"));
+                    break;
+                }
+            }
+        }
     });
 
-    let (ws_stream, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
-        .await
-        .unwrap();
-    let mut client = WsPeer::from_stream(ws_stream);
+    let (mut client, _) = tungstenite::connect(format!("ws://{addr}/ws/arena?seatToken=t1")).unwrap();
     client
-        .send_binary(bytes::Bytes::from_static(b"hello-ws"))
-        .await
+        .send(tungstenite::Message::Binary(b"hello-ws".to_vec().into()))
         .unwrap();
-    let reply = client.recv_binary().await.unwrap().unwrap();
-    assert_eq!(&reply[..], b"ack-ws");
+    let reply = client.read().unwrap();
+    assert_eq!(reply.into_data().as_ref(), b"ack-ws");
 
-    server_task.await.unwrap();
+    server_thread.join().unwrap();
 }
 
 #[test]

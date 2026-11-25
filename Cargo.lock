@@ -1630,10 +1630,7 @@ name = "engine-net"
 version = "0.1.0"
 dependencies = [
  "bytes",
- "engine-bus",
- "engine-config",
  "engine-webrtc-protocol",
- "futures-util",
  "libc",
  "mio",
  "quinn-proto",
@@ -1641,13 +1638,9 @@ dependencies = [
  "rcgen",
  "rustc-hash",
  "rustls",
- "scc",
- "smol_str 0.3.7",
  "socket2",
  "str0m",
  "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite",
  "tungstenite",
 ]
 
@@ -2005,17 +1998,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "futures-macro"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9fb9654ba8355388abeb8dcb4fc62f511300867002afc858860463bdd9fe0c44"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
 name = "futures-sink"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2042,7 +2024,6 @@ dependencies = [
  "futures-channel",
  "futures-core",
  "futures-io",
- "futures-macro",
  "futures-sink",
  "futures-task",
  "memchr",

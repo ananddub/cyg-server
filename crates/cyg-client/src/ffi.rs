@@ -173,6 +173,17 @@ pub unsafe extern "C" fn cyg_client_pop_event(
     }
 }
 
+unsafe fn lookup_field<'a>(
+    ptr: *const ClientState,
+    entity_id: i32,
+    name_ptr: *const u8,
+    name_len: i32,
+) -> Option<&'a crate::core::EntityValue> {
+    let st = unsafe { ptr.as_ref() }?;
+    let name = std::str::from_utf8(unsafe { read_slice(name_ptr, name_len) }).ok()?;
+    st.get_field(entity_id, name)
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cyg_client_get_f32(
     ptr: *const ClientState,
@@ -181,15 +192,11 @@ pub unsafe extern "C" fn cyg_client_get_f32(
     name_len: i32,
     out_val: *mut f32,
 ) -> i32 {
-    let Some(st) = (unsafe { ptr.as_ref() }) else {
-        return 0;
-    };
-    let Ok(name) = std::str::from_utf8(unsafe { read_slice(name_ptr, name_len) }) else {
-        return 0;
-    };
-    if let Some(v) = st.get_f32(entity_id, name) {
+    if let Some(crate::core::EntityValue::F32(v)) =
+        unsafe { lookup_field(ptr, entity_id, name_ptr, name_len) }
+    {
         if !out_val.is_null() {
-            unsafe { *out_val = v };
+            unsafe { *out_val = *v };
         }
         1
     } else {
@@ -205,15 +212,11 @@ pub unsafe extern "C" fn cyg_client_get_i32(
     name_len: i32,
     out_val: *mut i32,
 ) -> i32 {
-    let Some(st) = (unsafe { ptr.as_ref() }) else {
-        return 0;
-    };
-    let Ok(name) = std::str::from_utf8(unsafe { read_slice(name_ptr, name_len) }) else {
-        return 0;
-    };
-    if let Some(v) = st.get_i32(entity_id, name) {
+    if let Some(crate::core::EntityValue::I32(v)) =
+        unsafe { lookup_field(ptr, entity_id, name_ptr, name_len) }
+    {
         if !out_val.is_null() {
-            unsafe { *out_val = v };
+            unsafe { *out_val = *v };
         }
         1
     } else {
@@ -229,15 +232,11 @@ pub unsafe extern "C" fn cyg_client_get_bool(
     name_len: i32,
     out_val: *mut i32,
 ) -> i32 {
-    let Some(st) = (unsafe { ptr.as_ref() }) else {
-        return 0;
-    };
-    let Ok(name) = std::str::from_utf8(unsafe { read_slice(name_ptr, name_len) }) else {
-        return 0;
-    };
-    if let Some(v) = st.get_bool(entity_id, name) {
+    if let Some(crate::core::EntityValue::Bool(v)) =
+        unsafe { lookup_field(ptr, entity_id, name_ptr, name_len) }
+    {
         if !out_val.is_null() {
-            unsafe { *out_val = i32::from(v) };
+            unsafe { *out_val = i32::from(*v) };
         }
         1
     } else {
@@ -254,13 +253,9 @@ pub unsafe extern "C" fn cyg_client_get_str(
     out_ptr: *mut u8,
     out_cap: i32,
 ) -> i32 {
-    let Some(st) = (unsafe { ptr.as_ref() }) else {
-        return -1;
-    };
-    let Ok(name) = std::str::from_utf8(unsafe { read_slice(name_ptr, name_len) }) else {
-        return -1;
-    };
-    let Some(s) = st.get_str(entity_id, name) else {
+    let Some(crate::core::EntityValue::Str(s)) =
+        (unsafe { lookup_field(ptr, entity_id, name_ptr, name_len) })
+    else {
         return -1;
     };
     unsafe { write_out(out_ptr, out_cap, s.as_bytes()) }

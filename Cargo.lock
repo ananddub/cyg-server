@@ -1246,7 +1246,10 @@ dependencies = [
 name = "cyg-client"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "rustc-hash",
+ "smallvec",
+ "smol_str 0.3.7",
 ]
 
 [[package]]

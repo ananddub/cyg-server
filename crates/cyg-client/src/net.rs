@@ -5,14 +5,26 @@ use std::io::ErrorKind;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::Instant;
 
-use crate::core::{ClientState, OPCODE_INPUT};
+use bytemuck::{Pod, Zeroable, bytes_of, try_from_bytes};
+use smallvec::SmallVec;
+
+use crate::core::{ClientState, FrameHeader, OPCODE_INPUT};
 
 const OPCODE_ACK: u8 = 6;
 const MAX_FRAME: usize = 1200;
 
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct AckPacket {
+    hdr: FrameHeader,
+    ack_seq: u16,
+    pad: u16,
+    ack_bitfield: u32,
+}
+
 struct InFlight {
     seq: u16,
-    packet: Vec<u8>,
+    packet: SmallVec<[u8; 256]>,
     last_sent_ms: u64,
     retries: u8,
 }
@@ -52,14 +64,17 @@ impl UdpTransport {
     }
 
     pub fn send_packet(&mut self, pkt: &[u8]) -> Result<(), std::io::Error> {
-        if pkt.len() >= 4 && (pkt[1] & 1) != 0 && pkt[0] == OPCODE_INPUT {
-            let seq = u16::from_le_bytes([pkt[2], pkt[3]]);
+        if let Some(hdr_bytes) = pkt.get(..8)
+            && let Ok(hdr) = try_from_bytes::<FrameHeader>(hdr_bytes)
+            && (hdr.flags & 1) != 0
+            && hdr.opcode == OPCODE_INPUT
+        {
             if self.in_flight.len() >= 64 {
                 self.in_flight.pop_front();
             }
             self.in_flight.push_back(InFlight {
-                seq,
-                packet: pkt.to_vec(),
+                seq: u16::from_le(hdr.seq),
+                packet: SmallVec::from_slice(pkt),
                 last_sent_ms: self.now_ms(),
                 retries: 0,
             });
@@ -76,9 +91,12 @@ impl UdpTransport {
             match self.socket.recv(&mut self.recv_buf) {
                 Ok(n) if n > 0 => {
                     let pkt = &self.recv_buf[..n];
-                    if pkt.len() >= 16 && pkt[0] == OPCODE_ACK {
-                        let ack_seq = u16::from_le_bytes([pkt[8], pkt[9]]);
-                        let ack_bits = u32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]);
+                    if pkt.len() >= 16
+                        && pkt[0] == OPCODE_ACK
+                        && let Ok(ack) = try_from_bytes::<AckPacket>(&pkt[..16])
+                    {
+                        let ack_seq = u16::from_le(ack.ack_seq);
+                        let ack_bits = u32::from_le(ack.ack_bitfield);
                         self.in_flight.retain(|f| {
                             let diff = ack_seq.wrapping_sub(f.seq);
                             if diff == 0 {
@@ -90,13 +108,22 @@ impl UdpTransport {
                             }
                         });
                     } else {
-                        if pkt.len() >= 4 && (pkt[1] & 1) != 0 {
-                            let seq = u16::from_le_bytes([pkt[2], pkt[3]]);
-                            let mut ack = [0u8; 16];
-                            ack[0] = OPCODE_ACK;
-                            ack[2..4].copy_from_slice(&seq.to_le_bytes());
-                            ack[8..10].copy_from_slice(&seq.to_le_bytes());
-                            let _ = self.socket.send(&ack);
+                        if let Some(hdr_bytes) = pkt.get(..8)
+                            && let Ok(hdr) = try_from_bytes::<FrameHeader>(hdr_bytes)
+                            && (hdr.flags & 1) != 0
+                        {
+                            let ack = AckPacket {
+                                hdr: FrameHeader {
+                                    opcode: OPCODE_ACK,
+                                    flags: 0,
+                                    seq: hdr.seq,
+                                    tick: 0,
+                                },
+                                ack_seq: hdr.seq,
+                                pad: 0,
+                                ack_bitfield: 0,
+                            };
+                            let _ = self.socket.send(bytes_of(&ack));
                         }
                         state.feed_packet(pkt);
                         count += 1;

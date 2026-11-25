@@ -1,8 +1,11 @@
-//! Pure Rust client protocol, schema descriptor, state cache, and timed-sync core.
+//! Pure Rust client protocol, schema descriptor, zero-alloc u8-keyed state cache, and timed-sync core.
 
 use std::collections::VecDeque;
 
+use bytemuck::{Pod, Zeroable, bytes_of};
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
+use smol_str::SmolStr;
 
 use crate::prediction::{InterpBuffer, PredictionState};
 
@@ -17,10 +20,19 @@ pub const TAG_SCHEMA: u8 = 0x04;
 pub const OP_UPSERT: u8 = 1;
 pub const OP_REMOVE: u8 = 2;
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Pod, Zeroable)]
+pub struct FrameHeader {
+    pub opcode: u8,
+    pub flags: u8,
+    pub seq: u16,
+    pub tick: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldMeta {
     pub kind: u8,
-    pub name: String,
+    pub name: SmolStr,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -50,7 +62,8 @@ pub enum ClientEvent {
 pub struct ClientState {
     seq: u16,
     fields: FxHashMap<u8, FieldMeta>,
-    entities: FxHashMap<i32, FxHashMap<String, EntityValue>>,
+    fields_by_name: FxHashMap<SmolStr, u8>,
+    entities: FxHashMap<i32, FxHashMap<u8, EntityValue>>,
     events: VecDeque<ClientEvent>,
     pub prediction: PredictionState,
     pub interp: InterpBuffer,
@@ -69,6 +82,7 @@ impl ClientState {
         Self {
             seq: 1,
             fields: FxHashMap::default(),
+            fields_by_name: FxHashMap::default(),
             entities: FxHashMap::default(),
             events: VecDeque::new(),
             prediction: PredictionState::new(),
@@ -84,31 +98,52 @@ impl ClientState {
         s
     }
 
-    pub fn encode_frame(opcode: u8, flags: u8, seq: u16, tick: u32, payload: &[u8]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(8 + payload.len());
-        out.push(opcode);
-        out.push(flags);
-        out.extend_from_slice(&seq.to_le_bytes());
-        out.extend_from_slice(&tick.to_le_bytes());
+    pub fn encode_frame(
+        opcode: u8,
+        flags: u8,
+        seq: u16,
+        tick: u32,
+        payload: &[u8],
+    ) -> SmallVec<[u8; 256]> {
+        let hdr = FrameHeader {
+            opcode,
+            flags,
+            seq: seq.to_le(),
+            tick: tick.to_le(),
+        };
+        let mut out = SmallVec::with_capacity(8 + payload.len());
+        out.extend_from_slice(bytes_of(&hdr));
         out.extend_from_slice(payload);
         out
     }
 
-    pub fn encode_input(&mut self, reliable: bool, tick: u32, payload: &[u8]) -> Vec<u8> {
+    pub fn encode_input(
+        &mut self,
+        reliable: bool,
+        tick: u32,
+        payload: &[u8],
+    ) -> SmallVec<[u8; 256]> {
         let seq = self.next_seq();
         Self::encode_frame(OPCODE_INPUT, u8::from(reliable), seq, tick, payload)
     }
 
-    pub fn encode_message(&mut self, kind: &str, payload: &[u8]) -> Vec<u8> {
+    pub fn encode_message(&mut self, kind: &str, payload: &[u8]) -> SmallVec<[u8; 256]> {
         let k = kind.as_bytes();
         let k_len = k.len().min(u16::MAX as usize) as u16;
-        let mut msg = Vec::with_capacity(3 + k_len as usize + payload.len());
-        msg.push(TAG_MESSAGE);
-        msg.extend_from_slice(&k_len.to_le_bytes());
-        msg.extend_from_slice(&k[..k_len as usize]);
-        msg.extend_from_slice(payload);
         let seq = self.next_seq();
-        Self::encode_frame(OPCODE_INPUT, 1, seq, 0, &msg)
+        let hdr = FrameHeader {
+            opcode: OPCODE_INPUT,
+            flags: 1,
+            seq: seq.to_le(),
+            tick: 0,
+        };
+        let mut out = SmallVec::with_capacity(11 + k_len as usize + payload.len());
+        out.extend_from_slice(bytes_of(&hdr));
+        out.push(TAG_MESSAGE);
+        out.extend_from_slice(&k_len.to_le_bytes());
+        out.extend_from_slice(&k[..k_len as usize]);
+        out.extend_from_slice(payload);
+        out
     }
 
     /// Feed either a raw server payload (`[tag][body]`) or an 8-byte `OPCODE_DELTA` frame.
@@ -116,7 +151,7 @@ impl ClientState {
         if raw.is_empty() {
             return;
         }
-        let body = if raw.len() >= 9 && raw[0] == OPCODE_DELTA && matches!(raw[9], 0x01..=0x04) {
+        let body = if raw.len() >= 9 && raw[0] == OPCODE_DELTA && matches!(raw[8], 0x01..=0x04) {
             &raw[8..]
         } else {
             raw
@@ -168,19 +203,16 @@ impl ClientState {
 
     fn apply_schema_descriptor(&mut self, desc: &str) {
         self.fields.clear();
+        self.fields_by_name.clear();
         for part in desc.split(',') {
             let mut it = part.split(':');
             let (Some(id_s), Some(kind_s), Some(name)) = (it.next(), it.next(), it.next()) else {
                 continue;
             };
             if let (Ok(id), Ok(kind)) = (id_s.parse::<u8>(), kind_s.parse::<u8>()) {
-                self.fields.insert(
-                    id,
-                    FieldMeta {
-                        kind,
-                        name: name.to_string(),
-                    },
-                );
+                let sname = SmolStr::new(name);
+                self.fields_by_name.insert(sname.clone(), id);
+                self.fields.insert(id, FieldMeta { kind, name: sname });
             }
         }
         self.events.push_back(ClientEvent::SchemaReady);
@@ -210,30 +242,22 @@ impl ClientState {
                 pos += 2;
                 let val = match tag {
                     1 => {
-                        if pos + 4 > buf.len() {
+                        let Some(slice) = buf.get(pos..pos + 4) else {
                             break;
-                        }
-                        let v = i32::from_le_bytes([
-                            buf[pos],
-                            buf[pos + 1],
-                            buf[pos + 2],
-                            buf[pos + 3],
-                        ]);
+                        };
                         pos += 4;
-                        EntityValue::I32(v)
+                        EntityValue::I32(i32::from_le_bytes([
+                            slice[0], slice[1], slice[2], slice[3],
+                        ]))
                     }
                     2 => {
-                        if pos + 4 > buf.len() {
+                        let Some(slice) = buf.get(pos..pos + 4) else {
                             break;
-                        }
-                        let v = f32::from_le_bytes([
-                            buf[pos],
-                            buf[pos + 1],
-                            buf[pos + 2],
-                            buf[pos + 3],
-                        ]);
+                        };
                         pos += 4;
-                        EntityValue::F32(v)
+                        EntityValue::F32(f32::from_le_bytes([
+                            slice[0], slice[1], slice[2], slice[3],
+                        ]))
                     }
                     3 => {
                         if pos + 1 > buf.len() {
@@ -258,12 +282,7 @@ impl ClientState {
                     }
                     _ => break,
                 };
-                let key = self
-                    .fields
-                    .get(&fid)
-                    .map(|m| m.name.clone())
-                    .unwrap_or_else(|| format!("f{fid}"));
-                self.entities.entry(eid).or_default().insert(key, val);
+                self.entities.entry(eid).or_default().insert(fid, val);
             } else {
                 break;
             }
@@ -280,7 +299,8 @@ impl ClientState {
     }
 
     pub fn get_field(&self, entity_id: i32, name: &str) -> Option<&EntityValue> {
-        self.entities.get(&entity_id)?.get(name)
+        let fid = self.fields_by_name.get(name)?;
+        self.entities.get(&entity_id)?.get(fid)
     }
 
     pub fn get_f32(&self, entity_id: i32, name: &str) -> Option<f32> {
@@ -315,7 +335,7 @@ impl ClientState {
         self.entities.len()
     }
 
-    pub fn entity_ids(&self) -> Vec<i32> {
+    pub fn entity_ids(&self) -> SmallVec<[i32; 64]> {
         self.entities.keys().copied().collect()
     }
 

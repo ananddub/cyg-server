@@ -32,5 +32,5 @@ pub enum PeerRoute {
     Udp(SocketAddr),
     WebRtc,
     Quic(ConnectionHandle),
-    Ws(usize),
+    Ws,
 }

@@ -12,8 +12,8 @@ pub use fragment::{
     fragment_payload,
 };
 pub use frames::{
-    AckFrame, ChecksumFrame, FrameHeader, MAX_FRAME, Opcode, decode_frame, encode_frame,
-    is_newer_seq,
+    AckFrame, ChecksumFrame, FrameFlags, FrameHeader, MAX_FRAME, Opcode, decode_frame,
+    encode_frame, is_newer_seq,
 };
 pub use quantize::{
     ANGLE_SCALE, LEN_SCALE, dequantize_angle, dequantize_len, quantize_angle, quantize_len,

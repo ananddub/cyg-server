@@ -1778,6 +1778,7 @@ dependencies = [
 name = "engine-webrtc-protocol"
 version = "0.1.0"
 dependencies = [
+ "bitflags",
  "bytemuck",
  "bytes",
  "engine-schema",

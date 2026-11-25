@@ -1,5 +1,6 @@
 //! Zero-copy `bytemuck` DataChannel wire headers, opcodes, acks, and checksums.
 
+use bitflags::bitflags;
 use bytemuck::{Pod, Zeroable};
 use bytes::{BufMut, Bytes, BytesMut};
 use strum::{AsRefStr, Display};
@@ -39,6 +40,16 @@ impl TryFrom<u8> for Opcode {
     }
 }
 
+bitflags! {
+    /// Wire flags stored in [`FrameHeader::flags`].
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct FrameFlags: u8 {
+        const RELIABLE   = 0b0000_0001;
+        const COMPRESSED = 0b0000_0010;
+        const FRAGMENTED = 0b0000_0100;
+    }
+}
+
 /// 8-byte general DataChannel frame header.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Pod, Zeroable)]
@@ -64,6 +75,11 @@ impl FrameHeader {
     #[inline]
     pub fn opcode(&self) -> Result<Opcode, ProtocolError> {
         Opcode::try_from(self.opcode)
+    }
+
+    #[inline]
+    pub fn frame_flags(&self) -> FrameFlags {
+        FrameFlags::from_bits_truncate(self.flags)
     }
 }
 

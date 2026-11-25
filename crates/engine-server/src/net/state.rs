@@ -1,11 +1,11 @@
 use std::net::SocketAddr;
 
 use engine_bus::{Bus, PeerId, SimCommand};
-use engine_net::{MioPoller, MioWsConn, ReliableUdpState, WS_PEER_TOKEN_BASE, WebRtcPeer};
+use engine_net::{MioPoller, MioWsConn, ReliableUdpState, WebRtcPeer};
 use engine_webrtc_protocol::FragmentAssembler;
 use quinn_proto::ConnectionHandle;
 use rustc_hash::FxHashMap;
-use slotmap::{SlotMap, new_key_type};
+use slotmap::{Key, KeyData, SlotMap, new_key_type};
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 
@@ -33,8 +33,6 @@ pub(crate) struct NetState {
     pub addr_peers: FxHashMap<SocketAddr, PeerKey>,
     pub webrtc_addrs: FxHashMap<SocketAddr, PeerKey>,
     pub quic_handles: FxHashMap<ConnectionHandle, PeerKey>,
-    pub ws_tokens: FxHashMap<usize, PeerKey>,
-    pub ws_next_token: usize,
     pub webrtc_count: usize,
     pub reliable_count: usize,
 }
@@ -47,11 +45,19 @@ impl NetState {
             addr_peers: FxHashMap::default(),
             webrtc_addrs: FxHashMap::default(),
             quic_handles: FxHashMap::default(),
-            ws_tokens: FxHashMap::default(),
-            ws_next_token: WS_PEER_TOKEN_BASE,
             webrtc_count: 0,
             reliable_count: 0,
         }
+    }
+
+    #[inline]
+    pub fn ws_token(key: PeerKey) -> usize {
+        key.data().as_ffi() as usize
+    }
+
+    #[inline]
+    pub fn key_from_ws_token(tok: usize) -> PeerKey {
+        PeerKey::from(KeyData::from_ffi(tok as u64))
     }
 
     pub fn insert_peer(&mut self, peer_id: PeerId, route: PeerRoute, now_ms: u64) -> PeerKey {
@@ -81,18 +87,9 @@ impl NetState {
             PeerRoute::Quic(handle) => {
                 self.quic_handles.insert(handle, key);
             }
-            PeerRoute::Ws(tok) => {
-                self.ws_tokens.insert(tok, key);
-            }
-            PeerRoute::WebRtc => {}
+            PeerRoute::Ws | PeerRoute::WebRtc => {}
         }
         key
-    }
-
-    pub fn alloc_ws_token(&mut self) -> usize {
-        let tok = self.ws_next_token;
-        self.ws_next_token = self.ws_next_token.wrapping_add(1).max(WS_PEER_TOKEN_BASE);
-        tok
     }
 
     #[inline]
@@ -155,8 +152,7 @@ impl NetState {
             PeerRoute::Quic(handle) => {
                 self.quic_handles.remove(&handle);
             }
-            PeerRoute::Ws(tok) => {
-                self.ws_tokens.remove(&tok);
+            PeerRoute::Ws => {
                 if let Some(poller) = poller
                     && let Some(ref mut ws) = entry.ws
                     && let Some(stream) = ws.stream_mut()

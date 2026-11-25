@@ -3,7 +3,9 @@ use std::net::SocketAddr;
 use bytes::BytesMut;
 use engine_bus::{Bus, PeerId, SimCommand, Via};
 use engine_net::MioUdpTransport;
-use engine_webrtc_protocol::{AckFrame, DeltaFragHeader, Opcode, decode_frame, encode_frame};
+use engine_webrtc_protocol::{
+    AckFrame, DeltaFragHeader, FrameFlags, Opcode, decode_frame, encode_frame,
+};
 use tracing::{info, trace};
 
 use super::demux::PeerRoute;
@@ -50,7 +52,7 @@ pub(crate) fn handle_udp(
             }
             return;
         }
-        if (hdr.flags & 1) != 0 {
+        if hdr.frame_flags().contains(FrameFlags::RELIABLE) {
             let Some(rel) = state.ensure_reliable_udp(key) else {
                 return;
             };

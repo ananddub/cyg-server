@@ -20,22 +20,28 @@ pub(crate) fn accept_ws_connections(
     now_ms: u64,
 ) {
     while let Ok(Some((stream, remote))) = listener.try_accept() {
-        let tok = state.alloc_ws_token();
         let mut conn = MioWsConn::accept(stream);
         if conn.is_closed() {
             continue;
         }
+        let peer_id = PeerId::from(format!("ws_{}", remote.port()));
+        let key = state.insert_peer(peer_id, PeerRoute::Ws, now_ms);
+        let tok = NetState::ws_token(key);
+        if let Some(entry) = state.peers.get_mut(key) {
+            let old_id = std::mem::replace(&mut entry.peer_id, PeerId::from(format!("ws_{tok}")));
+            state.peer_keys.remove(&old_id);
+            state.peer_keys.insert(entry.peer_id.clone(), key);
+        }
         if let Some(stream_mut) = conn.stream_mut()
             && poller.register_readable(stream_mut, tok).is_err()
         {
+            state.evict_peer(key, bus, None);
             continue;
         }
-        let peer_id = PeerId::from(format!("ws_{tok}"));
-        let key = state.insert_peer(peer_id.clone(), PeerRoute::Ws(tok), now_ms);
         if let Some(entry) = state.peers.get_mut(key) {
             entry.ws = Some(conn);
+            info!(peer_id = %entry.peer_id, %remote, tok, "mio WebSocket TCP accepted");
         }
-        info!(%peer_id, %remote, tok, "mio WebSocket TCP accepted");
         if try_finalize_ws_handshake(state, key, rooms, default_room, bus, poller).is_err() {
             state.evict_peer(key, bus, Some(poller));
         }
@@ -101,9 +107,10 @@ pub(crate) fn handle_ws_token(
     bus: &Bus,
     now_ms: u64,
 ) {
-    let Some(&key) = state.ws_tokens.get(&tok) else {
+    let key = NetState::key_from_ws_token(tok);
+    if !state.peers.contains_key(key) {
         return;
-    };
+    }
     if try_finalize_ws_handshake(state, key, rooms, default_room, bus, poller).is_err() {
         state.evict_peer(key, bus, Some(poller));
         return;

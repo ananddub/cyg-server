@@ -6,6 +6,7 @@ license.workspace = true
 description = "WebRTC DataChannel zero-copy framing, MTU fragmentation, and quantization"
 
 [dependencies]
+bitflags = "2"
 bytemuck = { version = "1", features = ["derive"] }
 bytes = "1.10"
 engine-schema = { path = "../engine-schema" }

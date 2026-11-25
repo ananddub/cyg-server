@@ -13,7 +13,7 @@ use engine_net::{
     MioPoller, MioUdpTransport, MioWsListener, QuicEngine, RecvMeta, UDP_TOKEN, WS_LISTENER_TOKEN,
 };
 use engine_webrtc_protocol::{
-    FrameHeader, MAX_FRAME, Opcode, decode_frame, encode_frame, fragment_payload,
+    FrameFlags, FrameHeader, MAX_FRAME, Opcode, decode_frame, encode_frame, fragment_payload,
 };
 use smallvec::{SmallVec, smallvec};
 use str0m::Output as Str0mOutput;
@@ -234,7 +234,7 @@ pub fn run_mio_udp_pump_with_bridges(
             let Some(route) = state.peers.get(key).map(|e| e.route) else {
                 continue;
             };
-            if matches!(route, PeerRoute::Ws(_)) {
+            if matches!(route, PeerRoute::Ws) {
                 let closed = if let Some(entry) = state.peers.get_mut(key)
                     && let Some(ref mut ws) = entry.ws
                 {
@@ -251,7 +251,11 @@ pub fn run_mio_udp_pump_with_bridges(
 
             let reliable = frame.kind == FrameKind::Reliable;
             let is_raw_reliable = reliable && matches!(route, PeerRoute::Udp(_));
-            let flags = if is_raw_reliable { 1 } else { 0 };
+            let flags = if is_raw_reliable {
+                FrameFlags::RELIABLE.bits()
+            } else {
+                0
+            };
             let seq = if is_raw_reliable {
                 state
                     .ensure_reliable_udp(key)
@@ -318,7 +322,7 @@ pub fn run_mio_udp_pump_with_bridges(
                         }
                     }
                 }
-                PeerRoute::Ws(_) => {}
+                PeerRoute::Ws => {}
             }
         }
 

@@ -1,61 +1,226 @@
-// CYG Browser / JS Client SDK (Colyseus-style Room, State, Messages, Timed Sync)
-// Connects over WebSocket to `engine-server` binary FrameHeader protocol.
+// CYG Browser / Web Client SDK backed by shared `cyg_client.wasm` core.
+// Same protocol, schema, state, prediction, reconciliation, and interpolation as native `.so`.
 
-const OPCODE_INPUT = 1;
-const TAG_STATE = 0x01;
-const TAG_MESSAGE = 0x02;
-const TAG_STATE_TIMED = 0x03;
-const TAG_SCHEMA = 0x04;
-
-const OP_UPSERT = 1;
-const OP_REMOVE = 2;
+const EVENT_NONE = 0;
+const EVENT_SCHEMA_READY = 1;
+const EVENT_STATE_UPDATED = 2;
+const EVENT_ENTITY_REMOVED = 3;
+const EVENT_MESSAGE = 4;
+const EVENT_TIMED = 5;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
-export function encodeFrame(opcode, flags, seq, tick, payload) {
-  const body = payload instanceof Uint8Array ? payload : new Uint8Array(payload || 0);
-  const out = new Uint8Array(8 + body.byteLength);
-  const view = new DataView(out.buffer);
-  view.setUint8(0, opcode);
-  view.setUint8(1, flags);
-  view.setUint16(2, seq & 0xffff, true);
-  view.setUint32(4, tick >>> 0, true);
-  out.set(body, 8);
-  return out;
+let _wasmExports = null;
+
+export async function loadCygWasm(wasmUrlOrBytes) {
+  if (_wasmExports) return _wasmExports;
+  let bytes;
+  if (wasmUrlOrBytes instanceof Uint8Array || wasmUrlOrBytes instanceof ArrayBuffer) {
+    bytes = wasmUrlOrBytes;
+  } else {
+    const url = wasmUrlOrBytes || new URL("./cyg_client.wasm", import.meta.url);
+    if (typeof process !== "undefined" && process.versions?.node && url instanceof URL && url.protocol === "file:") {
+      const fs = await import("node:fs");
+      bytes = fs.readFileSync(url);
+    } else {
+      const res = await fetch(url);
+      bytes = await res.arrayBuffer();
+    }
+  }
+  const { instance } = await WebAssembly.instantiate(bytes, {});
+  _wasmExports = instance.exports;
+  return _wasmExports;
 }
 
-export function encodeMessagePayload(type, data) {
-  const k = textEncoder.encode(type);
-  const body =
-    typeof data === "string"
-      ? textEncoder.encode(data)
-      : data instanceof Uint8Array
-      ? data
-      : data
-      ? new Uint8Array(data)
-      : new Uint8Array(0);
-  const out = new Uint8Array(3 + k.byteLength + body.byteLength);
-  const view = new DataView(out.buffer);
-  out[0] = TAG_MESSAGE;
-  view.setUint16(1, k.byteLength, true);
-  out.set(k, 3);
-  out.set(body, 3 + k.byteLength);
-  return out;
+class WasmBridge {
+  constructor(exports) {
+    this.w = exports;
+    this.ptr = exports.cyg_client_new();
+    this.scratchCap = 4096;
+    this.inPtr = exports.cyg_client_alloc(this.scratchCap);
+    this.outPtr = exports.cyg_client_alloc(this.scratchCap);
+    this.namePtr = exports.cyg_client_alloc(256);
+    this.metaPtr = exports.cyg_client_alloc(32); // u32 a, b, nameLen, dataLen, f32[3]
+  }
+
+  _memU8() {
+    return new Uint8Array(this.w.memory.buffer);
+  }
+
+  _memDV() {
+    return new DataView(this.w.memory.buffer);
+  }
+
+  _writeIn(bytes) {
+    if (bytes.byteLength > this.scratchCap) {
+      throw new Error("packet exceeds scratch capacity");
+    }
+    this._memU8().set(bytes, this.inPtr);
+    return bytes.byteLength;
+  }
+
+  encodeInput(bytes, reliable, tick) {
+    const len = this._writeIn(bytes);
+    const n = this.w.cyg_client_encode_input(
+      this.ptr,
+      reliable ? 1 : 0,
+      tick >>> 0,
+      this.inPtr,
+      len,
+      this.outPtr,
+      this.scratchCap
+    );
+    return this._memU8().slice(this.outPtr, this.outPtr + n);
+  }
+
+  encodeMsg(type, bytes) {
+    const k = textEncoder.encode(type);
+    this._memU8().set(k, this.namePtr);
+    const len = this._writeIn(bytes);
+    const n = this.w.cyg_client_encode_msg(
+      this.ptr,
+      this.namePtr,
+      k.byteLength,
+      this.inPtr,
+      len,
+      this.outPtr,
+      this.scratchCap
+    );
+    return this._memU8().slice(this.outPtr, this.outPtr + n);
+  }
+
+  feedPacket(bytes) {
+    const len = this._writeIn(bytes);
+    this.w.cyg_client_feed_packet(this.ptr, this.inPtr, len);
+  }
+
+  popEvent() {
+    const aPtr = this.metaPtr;
+    const bPtr = this.metaPtr + 4;
+    const nLenPtr = this.metaPtr + 8;
+    const dLenPtr = this.metaPtr + 12;
+    const kind = this.w.cyg_client_pop_event(
+      this.ptr,
+      aPtr,
+      bPtr,
+      this.namePtr,
+      256,
+      nLenPtr,
+      this.outPtr,
+      this.scratchCap,
+      dLenPtr
+    );
+    if (kind === EVENT_NONE) return null;
+    const dv = this._memDV();
+    const u8 = this._memU8();
+    const a = dv.getUint32(aPtr, true);
+    const b = dv.getUint32(bPtr, true);
+    const nLen = dv.getInt32(nLenPtr, true);
+    const dLen = dv.getInt32(dLenPtr, true);
+    return {
+      kind,
+      a,
+      b,
+      name: nLen > 0 ? textDecoder.decode(u8.subarray(this.namePtr, this.namePtr + nLen)) : "",
+      data: dLen > 0 ? u8.slice(this.outPtr, this.outPtr + dLen) : new Uint8Array(0),
+    };
+  }
+
+  getF32(entityId, name) {
+    const k = textEncoder.encode(name);
+    this._memU8().set(k, this.namePtr);
+    if (this.w.cyg_client_get_f32(this.ptr, entityId, this.namePtr, k.byteLength, this.metaPtr)) {
+      return this._memDV().getFloat32(this.metaPtr, true);
+    }
+    return undefined;
+  }
+
+  getI32(entityId, name) {
+    const k = textEncoder.encode(name);
+    this._memU8().set(k, this.namePtr);
+    if (this.w.cyg_client_get_i32(this.ptr, entityId, this.namePtr, k.byteLength, this.metaPtr)) {
+      return this._memDV().getInt32(this.metaPtr, true);
+    }
+    return undefined;
+  }
+
+  getStr(entityId, name) {
+    const k = textEncoder.encode(name);
+    this._memU8().set(k, this.namePtr);
+    const n = this.w.cyg_client_get_str(
+      this.ptr,
+      entityId,
+      this.namePtr,
+      k.byteLength,
+      this.outPtr,
+      this.scratchCap
+    );
+    return n >= 0 ? textDecoder.decode(this._memU8().subarray(this.outPtr, this.outPtr + n)) : undefined;
+  }
+
+  predictInput(seq, dx, dy, dz, dt) {
+    this.w.cyg_client_predict_input(this.ptr, seq >>> 0, dx, dy, dz, dt);
+  }
+
+  reconcile(ackSeq, sx, sy, sz) {
+    this.w.cyg_client_reconcile(this.ptr, ackSeq >>> 0, sx, sy, sz);
+  }
+
+  stepVisual(dt, decayRate = 12.0) {
+    this.w.cyg_client_step_visual(this.ptr, dt, decayRate, this.metaPtr);
+    const dv = this._memDV();
+    return [
+      dv.getFloat32(this.metaPtr, true),
+      dv.getFloat32(this.metaPtr + 4, true),
+      dv.getFloat32(this.metaPtr + 8, true),
+    ];
+  }
+
+  interpPush(entityId, serverMs, x, y, z = 0) {
+    this.w.cyg_client_interp_push(this.ptr, entityId, serverMs >>> 0, x, y, z);
+  }
+
+  interpSample(entityId, renderMs) {
+    if (this.w.cyg_client_interp_sample(this.ptr, entityId, renderMs, this.metaPtr)) {
+      const dv = this._memDV();
+      return [
+        dv.getFloat32(this.metaPtr, true),
+        dv.getFloat32(this.metaPtr + 4, true),
+        dv.getFloat32(this.metaPtr + 8, true),
+      ];
+    }
+    return null;
+  }
+
+  destroy() {
+    if (this.ptr) {
+      this.w.cyg_client_free(this.ptr);
+      this.ptr = 0;
+    }
+  }
 }
 
 export class Room {
-  constructor(name, ws) {
+  constructor(name, ws, wasmExports) {
     this.name = name;
     this.ws = ws;
-    this.seq = 1;
-    this.state = { entities: new Map() };
-    this._fields = new Map(); // fieldId -> { name, kind }
+    this.core = new WasmBridge(wasmExports || _wasmExports);
+    this.state = {
+      getF32: (eid, field) => this.core.getF32(eid, field),
+      getI32: (eid, field) => this.core.getI32(eid, field),
+      getStr: (eid, field) => this.core.getStr(eid, field),
+    };
     this._msgHandlers = new Map();
     this._stateListeners = [];
     this._timedListeners = [];
     this._leaveListeners = [];
     this._attachSocket(ws);
+  }
+
+  static async create(name, ws, wasmUrlOrBytes) {
+    const exports = await loadCygWasm(wasmUrlOrBytes);
+    return new Room(name, ws, exports);
   }
 
   _attachSocket(ws) {
@@ -94,124 +259,71 @@ export class Room {
   }
 
   send(type, data) {
-    const payload = encodeMessagePayload(type, data);
-    const frame = encodeFrame(OPCODE_INPUT, 1, this.seq++, 0, payload);
+    const body =
+      typeof data === "string"
+        ? textEncoder.encode(data)
+        : data instanceof Uint8Array
+        ? data
+        : data
+        ? new Uint8Array(data)
+        : new Uint8Array(0);
+    const frame = this.core.encodeMsg(type, body);
     this.ws.send(frame);
   }
 
   sendInput(bytes, reliable = false, tick = 0) {
-    const frame = encodeFrame(OPCODE_INPUT, reliable ? 1 : 0, this.seq++, tick, bytes);
+    const body = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || 0);
+    const frame = this.core.encodeInput(body, reliable, tick);
     this.ws.send(frame);
   }
 
-  leave() {
-    if (this.ws) this.ws.close();
+  predictInput(seq, dx, dy, dz = 0, dt = 1 / 60) {
+    this.core.predictInput(seq, dx, dy, dz, dt);
+  }
+
+  stepVisual(dt, decayRate = 12.0) {
+    return this.core.stepVisual(dt, decayRate);
+  }
+
+  pushRemoteSnapshot(entityId, serverMs, x, y, z = 0) {
+    this.core.interpPush(entityId, serverMs, x, y, z);
+  }
+
+  sampleRemote(entityId, renderMs) {
+    return this.core.interpSample(entityId, renderMs);
   }
 
   handlePacket(bytes) {
     if (!bytes || bytes.length === 0) return;
-    const tag = bytes[0];
-    if (tag === TAG_SCHEMA) {
-      const desc = textDecoder.decode(bytes.subarray(1));
-      this._applySchemaDescriptor(desc);
-      return;
-    }
-    if (tag === TAG_MESSAGE) {
-      if (bytes.length < 3) return;
-      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      const kLen = view.getUint16(1, true);
-      if (bytes.length < 3 + kLen) return;
-      const type = textDecoder.decode(bytes.subarray(3, 3 + kLen));
-      const payload = bytes.subarray(3 + kLen);
-      const cb = this._msgHandlers.get(type);
-      if (cb) cb(payload);
-      return;
-    }
-    if (tag === TAG_STATE_TIMED) {
-      if (bytes.length < 9) return;
-      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      const serverMs = view.getUint32(1, true);
-      const inputSeq = view.getUint32(5, true);
-      const payload = bytes.subarray(9);
-      for (const cb of this._timedListeners) cb(serverMs, inputSeq, payload);
-      return;
-    }
-    if (tag === TAG_STATE) {
-      this._applyStateDelta(bytes.subarray(1));
-    }
-  }
-
-  _applySchemaDescriptor(desc) {
-    this._fields.clear();
-    if (!desc) return;
-    for (const part of desc.split(",")) {
-      const [idStr, kindStr, name] = part.split(":");
-      if (name) {
-        this._fields.set(Number(idStr), { kind: Number(kindStr), name });
+    this.core.feedPacket(bytes);
+    let ev;
+    while ((ev = this.core.popEvent()) !== null) {
+      if (ev.kind === EVENT_STATE_UPDATED) {
+        for (const cb of this._stateListeners) cb(this.state);
+      } else if (ev.kind === EVENT_MESSAGE) {
+        const cb = this._msgHandlers.get(ev.name);
+        if (cb) cb(ev.data);
+      } else if (ev.kind === EVENT_TIMED) {
+        for (const cb of this._timedListeners) cb(ev.a, ev.b, ev.data);
       }
     }
   }
 
-  _applyStateDelta(buf) {
-    const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-    let pos = 0;
-    while (pos < buf.length) {
-      const op = buf[pos++];
-      if (op === OP_REMOVE) {
-        if (pos + 4 > buf.length) break;
-        const eid = view.getInt32(pos, true);
-        pos += 4;
-        this.state.entities.delete(eid);
-      } else if (op === OP_UPSERT) {
-        if (pos + 6 > buf.length) break;
-        const eid = view.getInt32(pos, true);
-        pos += 4;
-        const fid = buf[pos++];
-        const tag = buf[pos++];
-        let val;
-        if (tag === 1) {
-          if (pos + 4 > buf.length) break;
-          val = view.getInt32(pos, true);
-          pos += 4;
-        } else if (tag === 2) {
-          if (pos + 4 > buf.length) break;
-          val = view.getFloat32(pos, true);
-          pos += 4;
-        } else if (tag === 3) {
-          if (pos + 1 > buf.length) break;
-          val = buf[pos++] !== 0;
-        } else if (tag === 4) {
-          if (pos + 2 > buf.length) break;
-          const sLen = view.getUint16(pos, true);
-          pos += 2;
-          if (pos + sLen > buf.length) break;
-          val = textDecoder.decode(buf.subarray(pos, pos + sLen));
-          pos += sLen;
-        } else {
-          break;
-        }
-        let ent = this.state.entities.get(eid);
-        if (!ent) {
-          ent = { id: eid };
-          this.state.entities.set(eid, ent);
-        }
-        const meta = this._fields.get(fid);
-        ent[meta ? meta.name : `f${fid}`] = val;
-      } else {
-        break;
-      }
-    }
-    for (const cb of this._stateListeners) cb(this.state);
+  leave() {
+    if (this.ws) this.ws.close();
+    this.core.destroy();
   }
 }
 
 export class Client {
-  constructor(url) {
+  constructor(url, wasmUrlOrBytes) {
     this.httpUrl = url.replace(/\/$/, "");
     this.wsUrl = this.httpUrl.replace(/^http/, "ws");
+    this.wasmUrlOrBytes = wasmUrlOrBytes;
   }
 
   async joinOrCreate(roomName) {
+    const wasmExports = await loadCygWasm(this.wasmUrlOrBytes);
     let targetWs = this.wsUrl;
     if (this.httpUrl.startsWith("http")) {
       const res = await fetch(`${this.httpUrl}/matchmake/joinOrCreate/${encodeURIComponent(roomName)}`, {
@@ -229,7 +341,7 @@ export class Client {
     }
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(targetWs);
-      ws.onopen = () => resolve(new Room(roomName, ws));
+      ws.onopen = () => resolve(new Room(roomName, ws, wasmExports));
       ws.onerror = (err) => reject(err);
     });
   }

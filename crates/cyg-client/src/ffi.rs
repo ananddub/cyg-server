@@ -267,6 +267,43 @@ pub unsafe extern "C" fn cyg_client_get_str(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_entity_ids(
+    ptr: *const ClientState,
+    out_ptr: *mut i32,
+    out_cap: i32,
+) -> i32 {
+    let Some(st) = (unsafe { ptr.as_ref() }) else {
+        return 0;
+    };
+    let ids = st.entity_ids();
+    if out_ptr.is_null() || out_cap <= 0 {
+        return ids.len() as i32;
+    }
+    let count = ids.len().min(out_cap as usize);
+    unsafe { std::ptr::copy_nonoverlapping(ids.as_ptr(), out_ptr, count) };
+    count as i32
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_schema_desc(
+    ptr: *const ClientState,
+    out_ptr: *mut u8,
+    out_cap: i32,
+) -> i32 {
+    let Some(st) = (unsafe { ptr.as_ref() }) else {
+        return -1;
+    };
+    let mut parts: Vec<String> = st
+        .schema_fields()
+        .into_iter()
+        .map(|(id, kind, name)| format!("{id}:{kind}:{name}"))
+        .collect();
+    parts.sort();
+    let s = parts.join(",");
+    unsafe { write_out(out_ptr, out_cap, s.as_bytes()) }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn cyg_client_predict_input(
     ptr: *mut ClientState,
     seq: u32,

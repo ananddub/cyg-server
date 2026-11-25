@@ -1,5 +1,5 @@
 // CYG Browser / Web Client SDK backed by shared `cyg_client.wasm` core.
-// Same protocol, schema, state, prediction, reconciliation, and interpolation as native `.so`.
+// Colyseus-style `room.state.entities`, `onAdd`/`onRemove`/`onChange`, `onMessage`, and `reconnect()`.
 
 const EVENT_NONE = 0;
 const EVENT_SCHEMA_READY = 1;
@@ -20,7 +20,12 @@ export async function loadCygWasm(wasmUrlOrBytes) {
     bytes = wasmUrlOrBytes;
   } else {
     const url = wasmUrlOrBytes || new URL("./cyg_client.wasm", import.meta.url);
-    if (typeof process !== "undefined" && process.versions?.node && url instanceof URL && url.protocol === "file:") {
+    if (
+      typeof process !== "undefined" &&
+      process.versions?.node &&
+      url instanceof URL &&
+      url.protocol === "file:"
+    ) {
       const fs = await import("node:fs");
       bytes = fs.readFileSync(url);
     } else {
@@ -41,7 +46,8 @@ class WasmBridge {
     this.inPtr = exports.cyg_client_alloc(this.scratchCap);
     this.outPtr = exports.cyg_client_alloc(this.scratchCap);
     this.namePtr = exports.cyg_client_alloc(256);
-    this.metaPtr = exports.cyg_client_alloc(32); // u32 a, b, nameLen, dataLen, f32[3]
+    this.metaPtr = exports.cyg_client_alloc(32);
+    this.idsPtr = exports.cyg_client_alloc(1024 * 4);
   }
 
   _memU8() {
@@ -127,6 +133,29 @@ class WasmBridge {
     };
   }
 
+  schemaFields() {
+    const n = this.w.cyg_client_schema_desc(this.ptr, this.outPtr, this.scratchCap);
+    if (n <= 0) return [];
+    const desc = textDecoder.decode(this._memU8().subarray(this.outPtr, this.outPtr + n));
+    return desc
+      .split(",")
+      .map((part) => {
+        const [id, kind, name] = part.split(":");
+        return { id: Number(id), kind: Number(kind), name };
+      })
+      .filter((f) => Boolean(f.name));
+  }
+
+  entityIds() {
+    const count = this.w.cyg_client_entity_ids(this.ptr, this.idsPtr, 1024);
+    const dv = this._memDV();
+    const ids = [];
+    for (let i = 0; i < count; i++) {
+      ids.push(dv.getInt32(this.idsPtr + i * 4, true));
+    }
+    return ids;
+  }
+
   getF32(entityId, name) {
     const k = textEncoder.encode(name);
     this._memU8().set(k, this.namePtr);
@@ -141,6 +170,15 @@ class WasmBridge {
     this._memU8().set(k, this.namePtr);
     if (this.w.cyg_client_get_i32(this.ptr, entityId, this.namePtr, k.byteLength, this.metaPtr)) {
       return this._memDV().getInt32(this.metaPtr, true);
+    }
+    return undefined;
+  }
+
+  getBool(entityId, name) {
+    const k = textEncoder.encode(name);
+    this._memU8().set(k, this.namePtr);
+    if (this.w.cyg_client_get_bool(this.ptr, entityId, this.namePtr, k.byteLength, this.metaPtr)) {
+      return this._memDV().getInt32(this.metaPtr, true) !== 0;
     }
     return undefined;
   }
@@ -201,12 +239,83 @@ class WasmBridge {
   }
 }
 
+class EntityView {
+  constructor(id) {
+    this.id = id;
+    this._changeListeners = [];
+  }
+
+  onChange(cb) {
+    this._changeListeners.push(cb);
+    return () => {
+      this._changeListeners = this._changeListeners.filter((f) => f !== cb);
+    };
+  }
+
+  _emitChange() {
+    for (const cb of this._changeListeners) cb(this);
+  }
+}
+
+class EntityCollection extends Map {
+  constructor() {
+    super();
+    this._addListeners = [];
+    this._removeListeners = [];
+  }
+
+  onAdd(cb, triggerExisting = true) {
+    this._addListeners.push(cb);
+    if (triggerExisting) {
+      for (const [id, ent] of this.entries()) cb(ent, id);
+    }
+    return () => {
+      this._addListeners = this._addListeners.filter((f) => f !== cb);
+    };
+  }
+
+  onRemove(cb) {
+    this._removeListeners.push(cb);
+    return () => {
+      this._removeListeners = this._removeListeners.filter((f) => f !== cb);
+    };
+  }
+
+  _emitAdd(ent, id) {
+    for (const cb of this._addListeners) cb(ent, id);
+  }
+
+  _emitRemove(ent, id) {
+    for (const cb of this._removeListeners) cb(ent, id);
+  }
+}
+
+function decodeMessageValue(bytes) {
+  if (!bytes || bytes.length === 0) return "";
+  try {
+    const str = textDecoder.decode(bytes, { fatal: true });
+    if (str.startsWith("{") || str.startsWith("[")) {
+      try {
+        return JSON.parse(str);
+      } catch {
+        return str;
+      }
+    }
+    return str;
+  } catch {
+    return bytes;
+  }
+}
+
 export class Room {
-  constructor(name, ws, wasmExports) {
+  constructor(name, ws, wasmExports, targetWsUrl = "") {
     this.name = name;
     this.ws = ws;
+    this.targetWsUrl = targetWsUrl;
     this.core = new WasmBridge(wasmExports || _wasmExports);
+    this._schema = [];
     this.state = {
+      entities: new EntityCollection(),
       getF32: (eid, field) => this.core.getF32(eid, field),
       getI32: (eid, field) => this.core.getI32(eid, field),
       getStr: (eid, field) => this.core.getStr(eid, field),
@@ -264,8 +373,8 @@ export class Room {
         ? textEncoder.encode(data)
         : data instanceof Uint8Array
         ? data
-        : data
-        ? new Uint8Array(data)
+        : data !== undefined
+        ? textEncoder.encode(JSON.stringify(data))
         : new Uint8Array(0);
     const frame = this.core.encodeMsg(type, body);
     this.ws.send(frame);
@@ -293,20 +402,69 @@ export class Room {
     return this.core.interpSample(entityId, renderMs);
   }
 
+  _syncEntities() {
+    const ids = this.core.entityIds();
+    for (const eid of ids) {
+      let ent = this.state.entities.get(eid);
+      const isNew = !ent;
+      if (isNew) {
+        ent = new EntityView(eid);
+        this.state.entities.set(eid, ent);
+      }
+      for (const f of this._schema) {
+        let val;
+        if (f.kind === 1) val = this.core.getI32(eid, f.name);
+        else if (f.kind === 2) val = this.core.getF32(eid, f.name);
+        else if (f.kind === 3) val = this.core.getBool(eid, f.name);
+        else if (f.kind === 4) val = this.core.getStr(eid, f.name);
+        if (val !== undefined) ent[f.name] = val;
+      }
+      if (isNew) {
+        this.state.entities._emitAdd(ent, eid);
+      } else {
+        ent._emitChange();
+      }
+    }
+  }
+
   handlePacket(bytes) {
     if (!bytes || bytes.length === 0) return;
     this.core.feedPacket(bytes);
     let ev;
     while ((ev = this.core.popEvent()) !== null) {
-      if (ev.kind === EVENT_STATE_UPDATED) {
+      if (ev.kind === EVENT_SCHEMA_READY) {
+        this._schema = this.core.schemaFields();
+      } else if (ev.kind === EVENT_ENTITY_REMOVED) {
+        const ent = this.state.entities.get(ev.a);
+        if (ent) {
+          this.state.entities.delete(ev.a);
+          this.state.entities._emitRemove(ent, ev.a);
+        }
+      } else if (ev.kind === EVENT_STATE_UPDATED) {
+        this._syncEntities();
         for (const cb of this._stateListeners) cb(this.state);
       } else if (ev.kind === EVENT_MESSAGE) {
         const cb = this._msgHandlers.get(ev.name);
-        if (cb) cb(ev.data);
+        if (cb) cb(decodeMessageValue(ev.data), ev.data);
       } else if (ev.kind === EVENT_TIMED) {
         for (const cb of this._timedListeners) cb(ev.a, ev.b, ev.data);
       }
     }
+  }
+
+  async reconnect() {
+    if (!this.targetWsUrl) {
+      throw new Error("no WebSocket URL recorded for reconnect");
+    }
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(this.targetWsUrl);
+      ws.onopen = () => {
+        this.ws = ws;
+        this._attachSocket(ws);
+        resolve(this);
+      };
+      ws.onerror = (err) => reject(err);
+    });
   }
 
   leave() {
@@ -341,7 +499,7 @@ export class Client {
     }
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(targetWs);
-      ws.onopen = () => resolve(new Room(roomName, ws, wasmExports));
+      ws.onopen = () => resolve(new Room(roomName, ws, wasmExports, targetWs));
       ws.onerror = (err) => reject(err);
     });
   }

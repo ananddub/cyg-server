@@ -90,6 +90,9 @@ int32_t cyg_client_get_str(
     int32_t out_cap
 );
 
+int32_t cyg_client_entity_ids(const CygClientState* client, int32_t* out_ptr, int32_t out_cap);
+int32_t cyg_client_schema_desc(const CygClientState* client, uint8_t* out_ptr, int32_t out_cap);
+
 void cyg_client_predict_input(
     CygClientState* client,
     uint32_t seq,

@@ -315,6 +315,17 @@ impl ClientState {
         self.entities.len()
     }
 
+    pub fn entity_ids(&self) -> Vec<i32> {
+        self.entities.keys().copied().collect()
+    }
+
+    pub fn schema_fields(&self) -> Vec<(u8, u8, &str)> {
+        self.fields
+            .iter()
+            .map(|(&id, m)| (id, m.kind, m.name.as_str()))
+            .collect()
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub fn connect_udp(&mut self, addr: &str) -> Result<(), std::io::Error> {
         self.udp = Some(crate::net::UdpTransport::connect(addr)?);

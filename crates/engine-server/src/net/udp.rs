@@ -1,77 +1,61 @@
 use std::net::SocketAddr;
 
 use bytes::BytesMut;
-use engine_bus::{Bus, PeerId, Via};
-use engine_net::{MioUdpTransport, ReliableUdpState};
-use engine_webrtc_protocol::{
-    AckFrame, DeltaFragHeader, FragmentAssembler, Opcode, decode_frame, encode_frame,
-};
-use rustc_hash::FxHashMap;
+use engine_bus::{Bus, PeerId, SimCommand, Via};
+use engine_net::MioUdpTransport;
+use engine_webrtc_protocol::{AckFrame, DeltaFragHeader, Opcode, decode_frame, encode_frame};
 use tracing::{info, trace};
 
-use super::demux::{PeerRoute, ensure_bound};
+use super::demux::PeerRoute;
 use super::pump::push_decoded_input;
+use super::state::NetState;
 
 pub(crate) fn handle_udp(
+    state: &mut NetState,
     pkt: &[u8],
     remote: SocketAddr,
     now_ms: u64,
     default_room: &str,
     udp: &MioUdpTransport,
     bus: &Bus,
-    addr_peers: &mut FxHashMap<SocketAddr, PeerId>,
-    routes: &mut FxHashMap<PeerId, PeerRoute>,
-    reliable_udp: &mut FxHashMap<PeerId, ReliableUdpState>,
-    frag_assemblers: &mut FxHashMap<PeerId, FragmentAssembler>,
-    bound_players: &mut FxHashMap<PeerId, i64>,
-    last_seen: &mut FxHashMap<PeerId, u64>,
     tx_scratch: &mut BytesMut,
 ) {
-    let peer_id = if let Some(existing) = addr_peers.get(&remote) {
-        let id = existing.clone();
-        if let Some(seen) = last_seen.get_mut(&id) {
-            *seen = now_ms;
-        } else {
-            last_seen.insert(id.clone(), now_ms);
+    let key = if let Some(&k) = state.addr_peers.get(&remote) {
+        if let Some(entry) = state.peers.get_mut(k) {
+            entry.last_seen = now_ms;
         }
-        id
+        k
     } else {
         let id = PeerId::from(format!("udp_{}", remote.port()));
         info!(peer_id = %id, %remote, "Raw UDP peer connected");
-        addr_peers.insert(remote, id.clone());
-        last_seen.insert(id.clone(), now_ms);
-        routes.insert(id.clone(), PeerRoute::Udp(remote));
-        id
+        state.insert_peer(id, PeerRoute::Udp(remote), now_ms)
     };
 
     if let Ok((hdr, payload)) = decode_frame(pkt) {
         if hdr.opcode == Opcode::Ack as u8 {
             if payload.len() >= AckFrame::SIZE
                 && let Ok(ack) = AckFrame::from_bytes(&payload[..AckFrame::SIZE])
+                && let Some(rel) = state.ensure_reliable_udp(key)
             {
-                let rel = reliable_udp.entry(peer_id.clone()).or_default();
                 rel.on_ack_at(ack.ack_seq, ack.ack_bitfield, now_ms);
-                let _ = bus.commands.tx.try_send(engine_bus::SimCommand::PeerRtt {
-                    peer_id,
-                    rtt_ms: rel.srtt_ms() as f32,
-                    jitter_ms: rel.rttvar_ms() as f32,
-                });
+                let rtt_ms = rel.srtt_ms() as f32;
+                let jitter_ms = rel.rttvar_ms() as f32;
+                if let Some(entry) = state.peers.get(key) {
+                    let _ = bus.commands.tx.try_send(SimCommand::PeerRtt {
+                        peer_id: entry.peer_id.clone(),
+                        rtt_ms,
+                        jitter_ms,
+                    });
+                }
             }
             return;
         }
         if (hdr.flags & 1) != 0 {
-            let (is_new, ack) = reliable_udp
-                .entry(peer_id.clone())
-                .or_default()
-                .on_receive(hdr.seq);
-            let ack_pkt = encode_frame(
-                Opcode::Ack,
-                0,
-                hdr.seq,
-                0,
-                ack.as_bytes(),
-                tx_scratch,
-            );
+            let Some(rel) = state.ensure_reliable_udp(key) else {
+                return;
+            };
+            let (is_new, ack) = rel.on_receive(hdr.seq);
+            let ack_pkt = encode_frame(Opcode::Ack, 0, hdr.seq, 0, ack.as_bytes(), tx_scratch);
             let _ = udp.try_send_to(remote, &ack_pkt);
             if !is_new {
                 return;
@@ -80,11 +64,12 @@ pub(crate) fn handle_udp(
         if hdr.opcode == Opcode::Delta as u8
             && hdr.flags == 0
             && pkt.len() >= DeltaFragHeader::SIZE
+            && let Some(entry) = state.peers.get_mut(key)
         {
-            let asm = frag_assemblers.entry(peer_id.clone()).or_default();
+            let asm = entry.frag_assembler.get_or_insert_with(Default::default);
             asm.prune_expired(now_ms);
             if let Ok(Some(full)) = asm.push(pkt, now_ms)
-                && let Some(pid) = ensure_bound(bus, &peer_id, default_room, bound_players)
+                && let Some(pid) = state.ensure_bound(key, bus, default_room)
             {
                 push_decoded_input(bus, pid, Via::NativeUdp, &full);
             }
@@ -92,30 +77,34 @@ pub(crate) fn handle_udp(
         }
     }
 
-    if let Some(pid) = ensure_bound(bus, &peer_id, default_room, bound_players) {
+    if let Some(pid) = state.ensure_bound(key, bus, default_room) {
         push_decoded_input(bus, pid, Via::NativeUdp, pkt);
     }
 }
 
-pub(crate) fn retransmit_reliable(
-    now_ms: u64,
-    udp: &MioUdpTransport,
-    routes: &FxHashMap<PeerId, PeerRoute>,
-    reliable_udp: &mut FxHashMap<PeerId, ReliableUdpState>,
-) {
-    if reliable_udp.is_empty() {
+pub(crate) fn retransmit_reliable(state: &mut NetState, now_ms: u64, udp: &MioUdpTransport) {
+    if state.reliable_count == 0 {
         return;
     }
-    for (peer_id, r_state) in reliable_udp {
-        if let Some(PeerRoute::Udp(addr)) = routes.get(peer_id) {
-            let rto = r_state.rto_ms();
-            let resends = r_state.collect_retransmits(now_ms, rto, 8);
-            if !resends.is_empty() {
-                trace!(%peer_id, count = resends.len(), rto_ms = rto, "Reliable UDP RTO retransmit");
-            }
-            for pkt in resends {
-                let _ = udp.try_send_to(*addr, &pkt);
-            }
+    for (_, entry) in &mut state.peers {
+        let PeerRoute::Udp(addr) = entry.route else {
+            continue;
+        };
+        let Some(ref mut r_state) = entry.reliable_udp else {
+            continue;
+        };
+        let rto = r_state.rto_ms();
+        let resends = r_state.collect_retransmits(now_ms, rto, 8);
+        if !resends.is_empty() {
+            trace!(
+                peer_id = %entry.peer_id,
+                count = resends.len(),
+                rto_ms = rto,
+                "Reliable UDP RTO retransmit"
+            );
+        }
+        for pkt in resends {
+            let _ = udp.try_send_to(addr, &pkt);
         }
     }
 }

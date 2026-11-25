@@ -22,11 +22,13 @@ quinn-proto = "0.11"
 rustc-hash = "2"
 scc = "3.8"
 serde = { version = "1.0", features = ["derive"] }
+slotmap = "1"
 smallvec = "1"
 smol_str = "0.3"
 str0m = "0.24.1"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "sync", "macros", "signal"] }
+tokio-util = "0.7"
 tracing = "0.1"
 tracing-tracy = { version = "0.11", optional = true }
 

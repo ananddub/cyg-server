@@ -4,14 +4,14 @@ use std::time::Instant;
 use bytes::BytesMut;
 use engine_bus::{Bus, PeerId, Via};
 use engine_net::{MioUdpTransport, QuicEngine, QuicEvent};
-use quinn_proto::ConnectionHandle;
-use rustc_hash::FxHashMap;
 use tracing::{info, warn};
 
-use super::demux::{PeerRoute, ensure_bound};
+use super::demux::PeerRoute;
 use super::pump::push_decoded_input;
+use super::state::NetState;
 
 pub(crate) fn handle_quic_packet(
+    state: &mut NetState,
     pkt: &[u8],
     remote: SocketAddr,
     now: Instant,
@@ -20,10 +20,6 @@ pub(crate) fn handle_quic_packet(
     udp: &MioUdpTransport,
     bus: &Bus,
     quic: &mut Option<QuicEngine>,
-    quic_handles: &mut FxHashMap<ConnectionHandle, PeerId>,
-    routes: &mut FxHashMap<PeerId, PeerRoute>,
-    bound_players: &mut FxHashMap<PeerId, i64>,
-    last_seen: &mut FxHashMap<PeerId, u64>,
 ) {
     let Some(q) = quic else { return };
     let events = q.handle_datagram(remote, BytesMut::from(pkt), now);
@@ -32,22 +28,20 @@ pub(crate) fn handle_quic_packet(
             QuicEvent::Connected(handle) => {
                 let peer_id = PeerId::from(format!("quic_{}", handle.0));
                 info!(%peer_id, ?handle, %remote, "QUIC peer connected");
-                quic_handles.insert(handle, peer_id.clone());
-                routes.insert(peer_id.clone(), PeerRoute::Quic(handle));
-                last_seen.insert(peer_id, now_ms);
+                state.insert_peer(peer_id, PeerRoute::Quic(handle), now_ms);
             }
             QuicEvent::Lost(handle, reason) => {
                 warn!(?handle, ?reason, "QUIC peer connection lost");
-                if let Some(peer_id) = quic_handles.remove(&handle) {
-                    routes.remove(&peer_id);
-                    bound_players.remove(&peer_id);
-                    last_seen.remove(&peer_id);
+                if let Some(&key) = state.quic_handles.get(&handle) {
+                    state.evict_peer(key, bus);
                 }
             }
             QuicEvent::Datagram { handle, bytes } | QuicEvent::StreamData { handle, bytes, .. } => {
-                if let Some(peer_id) = quic_handles.get(&handle) {
-                    last_seen.insert(peer_id.clone(), now_ms);
-                    if let Some(pid) = ensure_bound(bus, peer_id, default_room, bound_players) {
+                if let Some(&key) = state.quic_handles.get(&handle) {
+                    if let Some(entry) = state.peers.get_mut(key) {
+                        entry.last_seen = now_ms;
+                    }
+                    if let Some(pid) = state.ensure_bound(key, bus, default_room) {
                         push_decoded_input(bus, pid, Via::NativeUdp, &bytes);
                     }
                 }

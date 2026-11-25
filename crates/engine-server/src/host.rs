@@ -12,7 +12,7 @@ use engine_wasm::WasmRuntime;
 use tracing::{debug, info};
 
 use crate::error::ServerError;
-use crate::net_pump::{
+use crate::net::{
     WebRtcControl, WsPeers, push_decoded_input, run_mio_udp_pump_with_bridges,
 };
 use crate::sim::{SimLoopCtx, run_sim_loop, spawn_watchdog};

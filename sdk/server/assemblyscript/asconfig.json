@@ -1,0 +1,12 @@
+{
+  "entries": ["example.ts"],
+  "targets": {
+    "release": {
+      "outFile": "build/example.wasm",
+      "optimizeLevel": 3,
+      "shrinkLevel": 0,
+      "runtime": "stub",
+      "transform": ["./transform.mjs"]
+    }
+  }
+}

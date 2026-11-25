@@ -14,6 +14,8 @@ use rustc_hash::FxHashMap;
 use smol_str::SmolStr;
 use tracing::{debug, info, warn};
 
+use crate::rooms::BuiltinRoom;
+
 pub struct SimLoopCtx {
     pub config: SharedConfig,
     pub bus: Arc<Bus>,
@@ -34,6 +36,7 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
     let mut rate_limits = MessageRateLimits::new(cfg.max_messages_per_second, 10);
 
     let mut wasm_rooms: FxHashMap<SmolStr, WasmRoom> = FxHashMap::default();
+    let mut builtin_rooms: FxHashMap<SmolStr, BuiltinRoom> = FxHashMap::default();
     let mut peer_bindings: FxHashMap<PeerId, PeerBinding> = FxHashMap::default();
     let mut player_to_peer: FxHashMap<i64, PeerId> = FxHashMap::default();
     let mut room_peers: FxHashMap<SmolStr, Vec<PeerId>> = FxHashMap::default();
@@ -66,20 +69,23 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
                             now_ms,
                         );
                     }
-                    if !wasm_rooms.contains_key(&room)
-                        && let Some(ref key) = ctx.default_module_key
-                        && let Some(pre) = ctx.wasm.get_pre_instance(key)
-                    {
-                        if let Ok(mut wr) = WasmRoom::instantiate_pre(
-                            &ctx.wasm,
-                            &pre,
-                            room.as_str(),
-                            step.tick.max(1),
-                            epoch_deadline,
-                        ) {
-                            let _ = wr.call_on_create();
-                            debug!(room = %room, "WASM room component instantiated");
-                            wasm_rooms.insert(room.clone(), wr);
+                    if !builtin_rooms.contains_key(&room) && !wasm_rooms.contains_key(&room) {
+                        if let Some(br) = BuiltinRoom::from_name(room.as_str()) {
+                            builtin_rooms.insert(room.clone(), br);
+                        } else if let Some(ref key) = ctx.default_module_key
+                            && let Some(pre) = ctx.wasm.get_pre_instance(key)
+                        {
+                            if let Ok(mut wr) = WasmRoom::instantiate_pre(
+                                &ctx.wasm,
+                                &pre,
+                                room.as_str(),
+                                step.tick.max(1),
+                                epoch_deadline,
+                            ) {
+                                let _ = wr.call_on_create();
+                                debug!(room = %room, "WASM room component instantiated");
+                                wasm_rooms.insert(room.clone(), wr);
+                            }
                         }
                     }
 
@@ -94,8 +100,10 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
                             },
                         );
                         player_to_peer.insert(pid, peer_id.clone());
-                        room_peers.entry(room.clone()).or_default().push(peer_id);
-                        if let Some(wr) = wasm_rooms.get_mut(&room) {
+                        room_peers.entry(room.clone()).or_default().push(peer_id.clone());
+                        if let Some(br) = builtin_rooms.get_mut(&room) {
+                            br.on_join(&ctx.bus, &ctx.rooms, &peer_id, step.tick);
+                        } else if let Some(wr) = wasm_rooms.get_mut(&room) {
                             let _ = wr.call_on_join(pid as i32);
                         }
                         let _ = reply.send(pid);
@@ -110,7 +118,9 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
                         if let Some(list) = room_peers.get_mut(&binding.room) {
                             list.retain(|p| p != &peer_id);
                         }
-                        if let Some(wr) = wasm_rooms.get_mut(&binding.room) {
+                        if let Some(br) = builtin_rooms.get_mut(&binding.room) {
+                            br.on_leave(&peer_id);
+                        } else if let Some(wr) = wasm_rooms.get_mut(&binding.room) {
                             let _ = wr.call_on_leave(binding.player_id as i32);
                         }
                     }
@@ -126,10 +136,14 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
             };
             match rate_limits.check(peer_id) {
                 RateDecision::Allow => {
-                    if let Some(binding) = peer_bindings.get(peer_id)
-                        && let Some(wr) = wasm_rooms.get_mut(&binding.room)
-                    {
-                        let _ = wr.call_on_input(input.player_id as i32, &input.payload);
+                    if let Some(binding) = peer_bindings.get(peer_id) {
+                        if let Some(br) = builtin_rooms.get(&binding.room) {
+                            if let Some(peers) = room_peers.get(&binding.room) {
+                                br.on_input(&ctx.bus, peer_id, peers, &input.payload);
+                            }
+                        } else if let Some(wr) = wasm_rooms.get_mut(&binding.room) {
+                            let _ = wr.call_on_input(input.player_id as i32, &input.payload);
+                        }
                     }
                 }
                 RateDecision::Drop => continue,
@@ -141,7 +155,10 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
             }
         }
 
-        // 3. Step all active WASM rooms & fan out outbound deltas
+        // 3. Step all active built-in & WASM rooms & fan out outbound deltas
+        for br in builtin_rooms.values_mut() {
+            br.on_tick(&ctx.bus, step.tick);
+        }
         for (room_id, wr) in &mut wasm_rooms {
             if let Err(err) = wr.call_on_tick(step.tick as i32, step.dt) {
                 warn!(room = %room_id, ?err, "WASM tick error");
@@ -205,6 +222,7 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
         if step.tick % 128 == 0 {
             for room_id in ctx.rooms.reap_idle(now_ms, &cfg.lifecycle) {
                 room_peers.remove(&room_id);
+                builtin_rooms.remove(&room_id);
                 if let Some(mut wr) = wasm_rooms.remove(&room_id) {
                     let _ = wr.call_on_dispose();
                 }

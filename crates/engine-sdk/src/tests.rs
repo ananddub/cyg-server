@@ -104,3 +104,88 @@ fn typed_postcard_and_bytemuck_codecs_roundtrip() {
     assert_eq!(raw.len(), 8);
     assert_eq!(*from_bytes::<Vec2Pod>(raw), pos);
 }
+
+#[test]
+fn define_state_auto_diffs_reliable_and_unreliable_fields() {
+    define_state! {
+        pub struct PlayerState {
+            pub hp: i32 => reliable,
+            pub x: f32 => unreliable,
+            pub y: f32 => unreliable,
+        }
+    }
+
+    assert_eq!(
+        PlayerState::descriptor(),
+        &[("hp", true), ("x", false), ("y", false)]
+    );
+
+    let mut tracker = StateTracker::new(PlayerState {
+        hp: 100,
+        x: 0.0,
+        y: 0.0,
+    });
+    assert!(tracker.take_split().is_empty());
+
+    // Only unreliable x changes
+    tracker.state.x = 12.5;
+    let p1 = tracker.take_split();
+    assert!(p1.reliable.is_none());
+    assert!(p1.unreliable.is_some());
+
+    // Both reliable hp and unreliable y change
+    tracker.state.hp = 80;
+    tracker.state.y = -4.0;
+    let p2 = tracker.take_split();
+    assert!(p2.reliable.is_some());
+    assert!(p2.unreliable.is_some());
+
+    // Snapshot encodes all 3 fields; TIMED envelope roundtrips
+    let snap = tracker.state.snapshot();
+    assert!(!snap.is_empty());
+    let timed = encode_state_timed(1500, 42, &snap);
+    assert_eq!(
+        decode_envelope(&timed),
+        Some(Envelope::StateTimed {
+            s_now_ms: 1500,
+            input_seq: 42,
+            payload: &snap,
+        })
+    );
+}
+
+#[test]
+fn map_tracker_emits_reliable_adds_removes_and_unreliable_updates() {
+    define_state! {
+        pub struct Unit {
+            pub hp: i32 => reliable,
+            pub x: f32 => unreliable,
+        }
+    }
+
+    let mut units = MapTracker::new();
+    units.insert(1, Unit { hp: 100, x: 0.0 });
+    units.insert(2, Unit { hp: 100, x: 5.0 });
+    assert_eq!(units.len(), 2);
+
+    // Initial flush emits reliable Upserts for both new units
+    let p1 = units.take_split();
+    assert!(p1.reliable.is_some());
+    assert!(p1.unreliable.is_none());
+
+    // Only unit 1 moves (unreliable) -> only unreliable patch emitted
+    units.get_mut(1).unwrap().x = 9.5;
+    let p2 = units.take_split();
+    assert!(p2.reliable.is_none());
+    assert!(p2.unreliable.is_some());
+
+    // Unit 2 removed + unit 1 hp drops -> reliable patch emitted with OP_REMOVE + OP_UPSERT
+    units.remove(2);
+    units.get_mut(1).unwrap().hp = 75;
+    let p3 = units.take_split();
+    let rel = p3.reliable.unwrap();
+    assert_eq!(rel[0], OP_REMOVE);
+    assert!(p3.unreliable.is_none());
+    assert_eq!(units.len(), 1);
+    assert!(!units.snapshot().is_empty());
+}

@@ -1,10 +1,10 @@
-//! Wasmtime sandbox runtime, pooling allocator, epoch watchdog, and LZ4 memory snapshots.
+//! Wasmtime Core WASM sandbox runtime, pooling allocator, epoch watchdog, and host bridges.
 
 pub mod error;
+pub mod host;
 pub mod room;
 pub mod runtime;
 pub mod state;
-pub mod wit_host;
 
 pub use error::WasmError;
 pub use room::WasmRoom;

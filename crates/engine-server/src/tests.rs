@@ -15,41 +15,13 @@ fn host_boot_bind_peer_tick_and_graceful_shutdown() {
 
     let wat_bytes = wat::parse_str(
         r#"
-        (component
-          (import "cyg:game/host@0.1.0" (instance $host
-            (export "host-send-delta" (func (param "data" (list u8))))
-          ))
-          (core module $mem_mod
-            (memory (export "memory") 1)
-            (data (i32.const 0) "\aa\bb\cc\dd")
+        (module
+          (import "env" "host_broadcast" (func $bcast (param i32 i32 i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "\aa\bb\cc\dd")
+          (func (export "on_tick") (param i32 f32)
+            (call $bcast (i32.const 0) (i32.const 0) (i32.const 4))
           )
-          (core instance $mem_inst (instantiate $mem_mod))
-          (core func $delta_lower (canon lower (func $host "host-send-delta") (memory (core memory $mem_inst "memory"))))
-          (core module $m
-            (import "host" "host-send-delta" (func $send_delta (param i32 i32)))
-            (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
-              (i32.const 1024)
-            )
-            (func (export "on-create"))
-            (func (export "on-join") (param i32))
-            (func (export "on-tick") (param i32 f32)
-              (call $send_delta (i32.const 0) (i32.const 4))
-            )
-            (func (export "on-input") (param i32 i32 i32))
-            (func (export "on-leave") (param i32))
-            (func (export "on-dispose"))
-          )
-          (core instance $mi (instantiate $m
-            (with "host" (instance (export "host-send-delta" (func $delta_lower))))
-          ))
-          (func (export "on-create") (canon lift (core func $mi "on-create")))
-          (func (export "on-join") (param "player-id" s32) (canon lift (core func $mi "on-join")))
-          (func (export "on-tick") (param "tick" s32) (param "dt" f32) (canon lift (core func $mi "on-tick")))
-          (func (export "on-input") (param "player-id" s32) (param "payload" (list u8))
-            (canon lift (core func $mi "on-input") (memory (core memory $mem_inst "memory")) (realloc (core func $mi "cabi_realloc")))
-          )
-          (func (export "on-leave") (param "player-id" s32) (canon lift (core func $mi "on-leave")))
-          (func (export "on-dispose") (canon lift (core func $mi "on-dispose")))
         )
         "#,
     )
@@ -118,42 +90,15 @@ fn live_mio_udp_netcode_roundtrip_client_to_wasm_and_back() {
 
     let echo_wat = wat::parse_str(
         r#"
-        (component
-          (import "cyg:game/host@0.1.0" (instance $host
-            (export "host-send-delta" (func (param "data" (list u8))))
-          ))
-          (core module $mem_mod
-            (memory (export "memory") 1)
+        (module
+          (import "env" "host_broadcast" (func $bcast (param i32 i32 i32)))
+          (memory (export "memory") 1)
+          (func (export "alloc") (param i32) (result i32)
+            (i32.const 1024)
           )
-          (core instance $mem_inst (instantiate $mem_mod))
-          (core func $delta_lower (canon lower (func $host "host-send-delta") (memory (core memory $mem_inst "memory"))))
-          (core module $m
-            (import "mem" "memory" (memory 1))
-            (import "host" "host-send-delta" (func $send_delta (param i32 i32)))
-            (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
-              (i32.const 1024)
-            )
-            (func (export "on-create"))
-            (func (export "on-join") (param i32))
-            (func (export "on-tick") (param i32 f32))
-            (func (export "on-input") (param $pid i32) (param $ptr i32) (param $len i32)
-              (call $send_delta (local.get $ptr) (local.get $len))
-            )
-            (func (export "on-leave") (param i32))
-            (func (export "on-dispose"))
+          (func (export "on_input") (param $pid i32) (param $ptr i32) (param $len i32)
+            (call $bcast (i32.const 0) (local.get $ptr) (local.get $len))
           )
-          (core instance $mi (instantiate $m
-            (with "mem" (instance $mem_inst))
-            (with "host" (instance (export "host-send-delta" (func $delta_lower))))
-          ))
-          (func (export "on-create") (canon lift (core func $mi "on-create")))
-          (func (export "on-join") (param "player-id" s32) (canon lift (core func $mi "on-join")))
-          (func (export "on-tick") (param "tick" s32) (param "dt" f32) (canon lift (core func $mi "on-tick")))
-          (func (export "on-input") (param "player-id" s32) (param "payload" (list u8))
-            (canon lift (core func $mi "on-input") (memory (core memory $mem_inst "memory")) (realloc (core func $mi "cabi_realloc")))
-          )
-          (func (export "on-leave") (param "player-id" s32) (canon lift (core func $mi "on-leave")))
-          (func (export "on-dispose") (canon lift (core func $mi "on-dispose")))
         )
         "#,
     )
@@ -167,9 +112,10 @@ fn live_mio_udp_netcode_roundtrip_client_to_wasm_and_back() {
     let server_addr = server_udp.local_addr();
     let bus_net = host.bus.clone();
 
-    host.supervisor.spawn_pinned("cyg-net-mio", 1, move |shutdown| {
-        run_mio_udp_pump(server_udp, bus_net, "arena_live".into(), shutdown);
-    });
+    host.supervisor
+        .spawn_pinned("cyg-net-mio", 1, move |shutdown| {
+            run_mio_udp_pump(server_udp, bus_net, "arena_live".into(), shutdown);
+        });
 
     // Real mio UDP client sends Opcode::Input frame
     let mut client =
@@ -212,7 +158,7 @@ fn live_mio_udp_netcode_roundtrip_client_to_wasm_and_back() {
 fn packet_demux_classifies_raw_webrtc_and_quic() {
     // 1. Raw CYG Wire frame (Opcode::Input = 1, 8+ bytes)
     let raw = [1u8, 0, 1, 0, 0, 0, 0, 0, 42];
-    assert_eq!(classify_packet(&raw), PacketKind::RawCyg);
+    assert_eq!(classify_packet(&raw), PacketKind::Udp);
 
     // 2. STUN Binding Request (first byte 0x00, magic cookie 0x2112A442 at [4..8])
     let mut stun = [0u8; 20];
@@ -221,7 +167,10 @@ fn packet_demux_classifies_raw_webrtc_and_quic() {
     assert_eq!(classify_packet(&stun), PacketKind::WebRtc);
 
     // 3. DTLS packet (first byte in 20..=63)
-    assert_eq!(classify_packet(&[22u8, 0xfe, 0xff, 0x00]), PacketKind::WebRtc);
+    assert_eq!(
+        classify_packet(&[22u8, 0xfe, 0xff, 0x00]),
+        PacketKind::WebRtc
+    );
 
     // 4. QUIC Long Header (bit 0x80 set, e.g. 0xC0)
     assert_eq!(classify_packet(&[0xC0, 0x00, 0x00, 0x01]), PacketKind::Quic);
@@ -240,9 +189,10 @@ fn live_reliable_udp_acks_and_deduplicates_inputs() {
     let server_addr = server_udp.local_addr();
     let bus_net = host.bus.clone();
 
-    host.supervisor.spawn_pinned("cyg-net-mio", 1, move |shutdown| {
-        run_mio_udp_pump(server_udp, bus_net, "arena_rel".into(), shutdown);
-    });
+    host.supervisor
+        .spawn_pinned("cyg-net-mio", 1, move |shutdown| {
+            run_mio_udp_pump(server_udp, bus_net, "arena_rel".into(), shutdown);
+        });
 
     let mut client =
         engine_net::MioUdpTransport::bind("127.0.0.1:0".parse().unwrap(), 65536, 65536, false)
@@ -313,26 +263,27 @@ fn ws_fallback_delta_routing_and_webrtc_ctrl_channel() {
             .unwrap();
     let bus_net = host.bus.clone();
     let (webrtc_tx, webrtc_rx) = std::sync::mpsc::channel();
-    let ws_peers: crate::net_pump::WsPeers = std::sync::Arc::new(scc::HashMap::new());
+    let ws_peers: crate::net::WsPeers = std::sync::Arc::new(scc::HashMap::new());
     let (ws_tx, mut ws_rx) = tokio::sync::mpsc::channel(8);
     let _ = ws_peers.upsert_sync(engine_bus::PeerId::from("ws_test"), ws_tx);
     let ws_peers_pump = ws_peers.clone();
 
-    host.supervisor.spawn_pinned("cyg-net-mio", 1, move |shutdown| {
-        crate::net_pump::run_mio_udp_pump_with_bridges(
-            server_udp,
-            bus_net,
-            "arena_ws".into(),
-            shutdown,
-            Some(webrtc_rx),
-            Some(ws_peers_pump),
-        );
-    });
+    host.supervisor
+        .spawn_pinned("cyg-net-mio", 1, move |shutdown| {
+            crate::net::run_mio_udp_pump_with_bridges(
+                server_udp,
+                bus_net,
+                "arena_ws".into(),
+                shutdown,
+                Some(webrtc_rx),
+                Some(ws_peers_pump),
+            );
+        });
 
     // 1. WebRTC control channel handles invalid SDP cleanly
     let (reply_tx, reply_rx) = oneshot::channel();
     webrtc_tx
-        .send(crate::net_pump::WebRtcControl::Offer {
+        .send(crate::net::WebRtcControl::Offer {
             peer_id: "rtc_1".into(),
             sdp: "not-a-valid-sdp".into(),
             reply: reply_tx,
@@ -342,12 +293,15 @@ fn ws_fallback_delta_routing_and_webrtc_ctrl_channel() {
     assert!(res.is_err());
 
     // 2. Outbound delta for a WS peer is routed to ws_rx
-    host.bus.deltas.tx.try_send(engine_bus::OutFrame {
-        peer_id: engine_bus::PeerId::from("ws_test"),
-        kind: engine_bus::FrameKind::Reliable,
-        bytes: bytes::Bytes::from_static(b"ws-delta"),
-    })
-    .unwrap();
+    host.bus
+        .deltas
+        .tx
+        .try_send(engine_bus::OutFrame {
+            peer_id: engine_bus::PeerId::from("ws_test"),
+            kind: engine_bus::FrameKind::Reliable,
+            bytes: bytes::Bytes::from_static(b"ws-delta"),
+        })
+        .unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(1);
     let mut got = None;
@@ -359,6 +313,79 @@ fn ws_fallback_delta_routing_and_webrtc_ctrl_channel() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(got.unwrap(), bytes::Bytes::from_static(b"ws-delta"));
+
+    host.shutdown();
+}
+
+#[test]
+fn builtin_relay_queue_and_lobby_rooms_work_without_wasm() {
+    let mut cfg = GameConfig::default();
+    cfg.port = 0;
+    cfg.web_port = 0;
+    let host = GameHost::boot(cfg).unwrap();
+    host.start_simulation(None); // No WASM loaded!
+
+    // 1. Join "queue" with 2 peers -> emits "match_ready" to both
+    let (r1, rx1) = oneshot::channel();
+    let (r2, rx2) = oneshot::channel();
+    host.bus
+        .commands
+        .tx
+        .try_send(SimCommand::BindPeer {
+            peer_id: "q1".into(),
+            room: "queue".into(),
+            reply: r1,
+        })
+        .unwrap();
+    host.bus
+        .commands
+        .tx
+        .try_send(SimCommand::BindPeer {
+            peer_id: "q2".into(),
+            room: "queue".into(),
+            reply: r2,
+        })
+        .unwrap();
+    assert!(rx1.recv().unwrap() > 0);
+    assert!(rx2.recv().unwrap() > 0);
+
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut matched = Vec::new();
+    while Instant::now() < deadline && matched.len() < 2 {
+        if let Ok(frame) = host.bus.deltas.rx.try_recv() {
+            matched.push(frame);
+        } else {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert_eq!(matched.len(), 2);
+    assert!(
+        matched
+            .iter()
+            .all(|f| f.kind == engine_bus::FrameKind::Reliable)
+    );
+
+    // 2. Join "lobby" -> receives room count snapshot
+    let (r3, rx3) = oneshot::channel();
+    host.bus
+        .commands
+        .tx
+        .try_send(SimCommand::BindPeer {
+            peer_id: "l1".into(),
+            room: "lobby".into(),
+            reply: r3,
+        })
+        .unwrap();
+    assert!(rx3.recv().unwrap() > 0);
+
+    let lobby_snap = host
+        .bus
+        .deltas
+        .rx
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(lobby_snap.peer_id, "l1");
+    assert_eq!(lobby_snap.bytes[0], 0x01); // TAG_STATE
 
     host.shutdown();
 }

@@ -2,10 +2,16 @@
 
 pub const TAG_STATE: u8 = 0x01;
 pub const TAG_MESSAGE: u8 = 0x02;
+pub const TAG_STATE_TIMED: u8 = 0x03;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Envelope<'a> {
     State(&'a [u8]),
+    StateTimed {
+        s_now_ms: u32,
+        input_seq: u32,
+        payload: &'a [u8],
+    },
     Message {
         msg_type: &'a str,
         payload: &'a [u8],
@@ -16,6 +22,16 @@ pub enum Envelope<'a> {
 pub fn encode_state(state_bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(1 + state_bytes.len());
     out.push(TAG_STATE);
+    out.extend_from_slice(state_bytes);
+    out
+}
+
+/// Encode a TIMED state frame: `[0x03][s_now_ms: u32 LE][input_seq: u32 LE][state_bytes...]`.
+pub fn encode_state_timed(s_now_ms: u32, input_seq: u32, state_bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(9 + state_bytes.len());
+    out.push(TAG_STATE_TIMED);
+    out.extend_from_slice(&s_now_ms.to_le_bytes());
+    out.extend_from_slice(&input_seq.to_le_bytes());
     out.extend_from_slice(state_bytes);
     out
 }
@@ -37,6 +53,18 @@ pub fn decode_envelope(raw: &[u8]) -> Option<Envelope<'_>> {
     let &tag = raw.first()?;
     match tag {
         TAG_STATE => Some(Envelope::State(&raw[1..])),
+        TAG_STATE_TIMED => {
+            if raw.len() < 9 {
+                return None;
+            }
+            let s_now_ms = u32::from_le_bytes([raw[1], raw[2], raw[3], raw[4]]);
+            let input_seq = u32::from_le_bytes([raw[5], raw[6], raw[7], raw[8]]);
+            Some(Envelope::StateTimed {
+                s_now_ms,
+                input_seq,
+                payload: &raw[9..],
+            })
+        }
         TAG_MESSAGE => {
             if raw.len() < 3 {
                 return None;

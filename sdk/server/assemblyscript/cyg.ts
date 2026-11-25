@@ -1,0 +1,403 @@
+// @ts-nocheck — AssemblyScript Room SDK (compile with: asc --runtime stub --transform ./transform.mjs)
+// Colyseus-style Schema, MapSchema, Room, Client, Reader, and `this.ctx`.
+
+// --- Internal Host C-ABI Imports (hidden from room authors) ---
+
+@external("env", "host_log")
+declare function _log(level: i32, ptr: usize, len: i32): void;
+
+@external("env", "host_send_to")
+declare function _sendTo(playerId: i32, reliable: i32, ptr: usize, len: i32): void;
+
+@external("env", "host_broadcast")
+declare function _broadcast(reliable: i32, ptr: usize, len: i32): void;
+
+@external("env", "host_send_msg")
+declare function _sendMsg(playerId: i32, kindPtr: usize, kindLen: i32, ptr: usize, len: i32): void;
+
+@external("env", "host_emit_msg")
+declare function _emitMsg(kindPtr: usize, kindLen: i32, ptr: usize, len: i32): void;
+
+@external("env", "host_sync_state")
+declare function _syncState(reliable: i32, ptr: usize, len: i32): void;
+
+@external("env", "host_sync_timed")
+declare function _syncTimed(playerId: i32, sNowMs: u32, inputSeq: u32, reliable: i32, ptr: usize, len: i32): void;
+
+@external("env", "host_entity_remove")
+declare function _entityRemove(entityId: i32): void;
+
+@external("env", "host_entity_set_i32")
+declare function _entitySetI32(entityId: i32, fieldId: i32, reliable: i32, val: i32): void;
+
+@external("env", "host_entity_set_f32")
+declare function _entitySetF32(entityId: i32, fieldId: i32, reliable: i32, val: f32): void;
+
+@external("env", "host_entity_set_bool")
+declare function _entitySetBool(entityId: i32, fieldId: i32, reliable: i32, val: i32): void;
+
+@external("env", "host_entity_flush")
+declare function _entityFlush(): void;
+
+@external("env", "host_random_u32")
+declare function _randomU32(): u32;
+
+@external("env", "host_kick_player")
+declare function _kickPlayer(playerId: i32): void;
+
+@external("env", "host_finish_match")
+declare function _finishMatch(winnerId: i32): void;
+
+@external("env", "host_spatial_upsert")
+declare function _spatialUpsert(entityId: i32, x: f32, y: f32): void;
+
+@external("env", "host_spatial_remove")
+declare function _spatialRemove(entityId: i32): void;
+
+@external("env", "host_spatial_query")
+declare function _spatialQuery(x: f32, y: f32, radius: f32, outPtr: usize, maxResults: i32): i32;
+
+@external("env", "host_physics_spawn_body")
+declare function _physicsSpawn(entityId: i32, kind: i32, x: f32, y: f32, radius: f32): i32;
+
+@external("env", "host_physics_step")
+declare function _physicsStep(dt: f32): void;
+
+// --- Schema & MapSchema (Colyseus-style State) ---
+
+let _nextEntityId: i32 = 1;
+
+export class Schema {
+  readonly _entityId: i32 = _nextEntityId++;
+
+  protected _syncI32(fieldId: u8, val: i32, reliable: bool): void {
+    _entitySetI32(this._entityId, <i32>fieldId, reliable ? 1 : 0, val);
+  }
+
+  protected _syncF32(fieldId: u8, val: f32, reliable: bool): void {
+    _entitySetF32(this._entityId, <i32>fieldId, reliable ? 1 : 0, val);
+  }
+
+  protected _syncBool(fieldId: u8, val: bool, reliable: bool): void {
+    _entitySetBool(this._entityId, <i32>fieldId, reliable ? 1 : 0, val ? 1 : 0);
+  }
+
+  _syncAll(): void {}
+
+  _remove(): void {
+    _entityRemove(this._entityId);
+  }
+}
+
+export class MapSchema<V extends Schema> {
+  private inner: Map<string, V> = new Map<string, V>();
+
+  get size(): i32 {
+    return this.inner.size;
+  }
+
+  has(key: string): bool {
+    return this.inner.has(key);
+  }
+
+  get(key: string): V | null {
+    return this.inner.has(key) ? this.inner.get(key) : null;
+  }
+
+  set(key: string, value: V): void {
+    if (this.inner.has(key)) {
+      const prev = this.inner.get(key);
+      if (prev._entityId != value._entityId) {
+        prev._remove();
+      }
+    }
+    this.inner.set(key, value);
+    value._syncAll();
+  }
+
+  delete(key: string): bool {
+    if (!this.inner.has(key)) return false;
+    const prev = this.inner.get(key);
+    prev._remove();
+    return this.inner.delete(key);
+  }
+
+  clear(): void {
+    const vals = this.inner.values();
+    for (let i = 0; i < vals.length; i++) {
+      vals[i]._remove();
+    }
+    this.inner.clear();
+  }
+
+  keys(): string[] {
+    return this.inner.keys();
+  }
+
+  values(): V[] {
+    return this.inner.values();
+  }
+}
+
+// --- Binary Payload Reader ---
+
+export class Reader {
+  private data: Uint8Array;
+  private view: DataView;
+  private pos: i32 = 0;
+
+  constructor(data: Uint8Array) {
+    this.data = data;
+    this.view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  }
+
+  get remaining(): i32 {
+    return this.data.length - this.pos;
+  }
+
+  u8(): u8 {
+    if (this.pos + 1 > this.data.length) return 0;
+    const v = this.data[this.pos];
+    this.pos += 1;
+    return v;
+  }
+
+  bool(): bool {
+    return this.u8() != 0;
+  }
+
+  i32(): i32 {
+    if (this.pos + 4 > this.data.length) return 0;
+    const v = this.view.getInt32(this.pos, true);
+    this.pos += 4;
+    return v;
+  }
+
+  u32(): u32 {
+    if (this.pos + 4 > this.data.length) return 0;
+    const v = this.view.getUint32(this.pos, true);
+    this.pos += 4;
+    return v;
+  }
+
+  f32(): f32 {
+    if (this.pos + 4 > this.data.length) return 0.0;
+    const v = this.view.getFloat32(this.pos, true);
+    this.pos += 4;
+    return v;
+  }
+
+  str(): string {
+    const len = <i32>this.u32();
+    if (len <= 0 || this.pos + len > this.data.length) return "";
+    const s = String.UTF8.decodeUnsafe(this.data.dataStart + this.pos, len);
+    this.pos += len;
+    return s;
+  }
+
+  bytes(): Uint8Array {
+    return this.data.subarray(this.pos);
+  }
+}
+
+// --- Client & Subsystems ---
+
+export class Client {
+  readonly id: i32;
+  readonly sessionId: string;
+
+  constructor(id: i32) {
+    this.id = id;
+    this.sessionId = id.toString();
+  }
+
+  send(type: string, data: Uint8Array): void {
+    const k = String.UTF8.encode(type);
+    _sendMsg(this.id, changetype<usize>(k), k.byteLength, data.dataStart, data.byteLength);
+  }
+
+  sendRaw(data: Uint8Array, reliable: bool = true): void {
+    _sendTo(this.id, reliable ? 1 : 0, data.dataStart, data.byteLength);
+  }
+
+  sendTimed(serverMs: u32, inputSeq: u32, data: Uint8Array, reliable: bool = false): void {
+    _syncTimed(this.id, serverMs, inputSeq, reliable ? 1 : 0, data.dataStart, data.byteLength);
+  }
+
+  leave(): void {
+    _kickPlayer(this.id);
+  }
+}
+
+export class LogCtx {
+  info(msg: string): void {
+    const buf = String.UTF8.encode(msg);
+    _log(2, changetype<usize>(buf), buf.byteLength);
+  }
+  warn(msg: string): void {
+    const buf = String.UTF8.encode(msg);
+    _log(3, changetype<usize>(buf), buf.byteLength);
+  }
+  error(msg: string): void {
+    const buf = String.UTF8.encode(msg);
+    _log(4, changetype<usize>(buf), buf.byteLength);
+  }
+}
+
+export class RngCtx {
+  nextU32(): u32 {
+    return _randomU32();
+  }
+  nextF32(): f32 {
+    return <f32>_randomU32() / <f32>4294967296.0;
+  }
+}
+
+export class SpatialCtx {
+  upsert(client: Client, x: f32, y: f32): void {
+    _spatialUpsert(client.id, x, y);
+  }
+  upsertId(entityId: i32, x: f32, y: f32): void {
+    _spatialUpsert(entityId, x, y);
+  }
+  remove(client: Client): void {
+    _spatialRemove(client.id);
+  }
+  removeId(entityId: i32): void {
+    _spatialRemove(entityId);
+  }
+  query(x: f32, y: f32, radius: f32, out: Int32Array): i32 {
+    return _spatialQuery(x, y, radius, out.dataStart, out.length);
+  }
+}
+
+export class PhysicsCtx {
+  spawnBall(client: Client, kind: i32, x: f32, y: f32, radius: f32): bool {
+    return _physicsSpawn(client.id, kind, x, y, radius) != 0;
+  }
+  spawnBallId(entityId: i32, kind: i32, x: f32, y: f32, radius: f32): bool {
+    return _physicsSpawn(entityId, kind, x, y, radius) != 0;
+  }
+  step(dt: f32): void {
+    _physicsStep(dt);
+  }
+}
+
+export class RoomCtx {
+  readonly log: LogCtx = new LogCtx();
+  readonly rng: RngCtx = new RngCtx();
+  readonly spatial: SpatialCtx = new SpatialCtx();
+  readonly physics: PhysicsCtx = new PhysicsCtx();
+}
+
+export type MessageHandler = (client: Client, msg: Reader, room: Room) => void;
+
+export class Room {
+  readonly ctx: RoomCtx = new RoomCtx();
+  protected clients: Map<i32, Client> = new Map<i32, Client>();
+  private msgHandlers: Map<string, MessageHandler> = new Map<string, MessageHandler>();
+
+  onCreate(): void {}
+  onJoin(_client: Client): void {}
+  onTick(_tick: i32, _dt: f32): void {}
+  onInput(_client: Client, _msg: Reader): void {}
+  onLeave(_client: Client): void {}
+  onDispose(): void {}
+
+  onMessage(type: string, handler: MessageHandler): void {
+    this.msgHandlers.set(type, handler);
+  }
+
+  broadcast(type: string, data: Uint8Array): void {
+    const k = String.UTF8.encode(type);
+    _emitMsg(changetype<usize>(k), k.byteLength, data.dataStart, data.byteLength);
+  }
+
+  broadcastRaw(data: Uint8Array, reliable: bool = false): void {
+    _broadcast(reliable ? 1 : 0, data.dataStart, data.byteLength);
+  }
+
+  syncState(data: Uint8Array, reliable: bool = false): void {
+    _syncState(reliable ? 1 : 0, data.dataStart, data.byteLength);
+  }
+
+  finishMatch(winner: Client): void {
+    _finishMatch(winner.id);
+  }
+
+  /** @internal */
+  _handleJoin(id: i32): void {
+    const client = new Client(id);
+    this.clients.set(id, client);
+    this.onJoin(client);
+  }
+
+  /** @internal */
+  _handleLeave(id: i32): void {
+    if (this.clients.has(id)) {
+      const client = this.clients.get(id);
+      this.onLeave(client);
+      this.clients.delete(id);
+    }
+  }
+
+  /** @internal */
+  _dispatchInput(id: i32, ptr: usize, len: i32): void {
+    const client = this.clients.has(id) ? this.clients.get(id) : new Client(id);
+    const bytes = new Uint8Array(len);
+    memory.copy(bytes.dataStart, ptr, len);
+    if (len >= 3 && bytes[0] == 0x02) {
+      const kLen = (<i32>bytes[1]) | ((<i32>bytes[2]) << 8);
+      if (len >= 3 + kLen) {
+        const type = String.UTF8.decodeUnsafe(bytes.dataStart + 3, kLen);
+        if (this.msgHandlers.has(type)) {
+          const handler = this.msgHandlers.get(type);
+          const payload = bytes.subarray(3 + kLen);
+          handler(client, new Reader(payload), this);
+          return;
+        }
+      }
+    }
+    this.onInput(client, new Reader(bytes));
+  }
+}
+
+// --- Guest Entrypoint Wiring ---
+
+let _activeRoom: Room | null = null;
+
+export function mountRoom(room: Room): void {
+  _activeRoom = room;
+}
+
+export function alloc(len: i32): usize {
+  return heap.alloc(<usize>len);
+}
+
+export function on_create(): void {
+  if (_activeRoom !== null) (_activeRoom as Room).onCreate();
+}
+
+export function on_join(id: i32): void {
+  if (_activeRoom !== null) (_activeRoom as Room)._handleJoin(id);
+}
+
+export function on_tick(tick: i32, dt: f32): void {
+  if (_activeRoom !== null) {
+    const r = _activeRoom as Room;
+    r.onTick(tick, dt);
+    _entityFlush();
+  }
+}
+
+export function on_input(id: i32, ptr: usize, len: i32): void {
+  if (_activeRoom !== null) (_activeRoom as Room)._dispatchInput(id, ptr, len);
+}
+
+export function on_leave(id: i32): void {
+  if (_activeRoom !== null) (_activeRoom as Room)._handleLeave(id);
+}
+
+export function on_dispose(): void {
+  if (_activeRoom !== null) (_activeRoom as Room).onDispose();
+}

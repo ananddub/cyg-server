@@ -11,6 +11,8 @@ pub trait GameRoom: Default + 'static {
     fn on_create(&mut self, _ctx: &RoomContext) {}
     fn on_join(&mut self, _ctx: &RoomContext, _player_id: i32) {}
     fn on_tick(&mut self, _ctx: &RoomContext, _tick: i32, _dt: f32) {}
+    /// Optional Colyseus-style post-tick auto-sync hook invoked after `on_tick`.
+    fn auto_sync(&mut self, _ctx: &RoomContext) {}
     fn on_message(
         &mut self,
         _ctx: &RoomContext,

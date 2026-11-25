@@ -1,4 +1,4 @@
-use crate::bindings::cyg::game::host::nav_find_path;
+use crate::abi::nav_find_path;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NavCtx;

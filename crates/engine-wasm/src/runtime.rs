@@ -1,23 +1,25 @@
-//! Shared `wasmtime::Engine`, pooling allocator, epoch watchdog, and WIT Component cache.
+//! Shared `wasmtime::Engine`, pooling allocator, epoch watchdog, and Core WASM `Module` cache.
 
 use std::path::Path;
 
 use engine_config::GameConfig;
 use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
-use wasmtime::component::{Component, Linker as ComponentLinker};
-use wasmtime::{Config, Engine, InstanceAllocationStrategy, OptLevel, PoolingAllocationConfig};
+use wasmtime::{
+    Config, Engine, InstanceAllocationStrategy, InstancePre, Linker, Module, OptLevel,
+    PoolingAllocationConfig,
+};
 
 use crate::error::WasmError;
+use crate::host::register_core_host;
 use crate::state::HostState;
-use crate::wit_host::{GameWorldPre, register_component_host};
 
 pub struct WasmRuntime {
     pub engine: Engine,
-    pub linker: ComponentLinker<HostState>,
+    pub linker: Linker<HostState>,
     max_memory_bytes: usize,
-    components: RwLock<FxHashMap<String, Component>>,
-    pre_worlds: RwLock<FxHashMap<String, GameWorldPre<HostState>>>,
+    modules: RwLock<FxHashMap<String, Module>>,
+    pre_instances: RwLock<FxHashMap<String, InstancePre<HostState>>>,
 }
 
 impl WasmRuntime {
@@ -26,7 +28,7 @@ impl WasmRuntime {
         wasmtime_cfg.epoch_interruption(true);
         wasmtime_cfg.cranelift_opt_level(OptLevel::Speed);
         wasmtime_cfg.wasm_simd(true);
-        wasmtime_cfg.wasm_component_model(true);
+        wasmtime_cfg.wasm_component_model(false);
 
         let max_bytes = (cfg.wasm_max_memory_mb.max(1) as usize) * 1024 * 1024;
         if cfg.wasm_pooling {
@@ -40,15 +42,15 @@ impl WasmRuntime {
         }
 
         let engine = Engine::new(&wasmtime_cfg)?;
-        let mut linker = ComponentLinker::new(&engine);
-        register_component_host(&mut linker)?;
+        let mut linker = Linker::new(&engine);
+        register_core_host(&mut linker)?;
 
         Ok(Self {
             engine,
             linker,
             max_memory_bytes: max_bytes,
-            components: RwLock::new(FxHashMap::default()),
-            pre_worlds: RwLock::new(FxHashMap::default()),
+            modules: RwLock::new(FxHashMap::default()),
+            pre_instances: RwLock::new(FxHashMap::default()),
         })
     }
 
@@ -57,82 +59,74 @@ impl WasmRuntime {
         self.max_memory_bytes
     }
 
-    fn cache_component(&self, key: &str, component: Component) -> Result<Component, WasmError> {
-        let pre = self.linker.instantiate_pre(&component)?;
-        let world_pre = GameWorldPre::new(pre)?;
-        self.components
-            .write()
-            .insert(key.to_string(), component.clone());
-        self.pre_worlds.write().insert(key.to_string(), world_pre);
-        Ok(component)
+    fn cache_module(&self, key: &str, module: Module) -> Result<Module, WasmError> {
+        let pre = self.linker.instantiate_pre(&module)?;
+        self.modules.write().insert(key.to_string(), module.clone());
+        self.pre_instances.write().insert(key.to_string(), pre);
+        Ok(module)
     }
 
-    /// Compile a WIT Component binary/WAT once and cache `GameWorldPre` for microsecond room spawn.
-    pub fn compile_and_cache(
-        &self,
-        key: &str,
-        component_bytes: &[u8],
-    ) -> Result<Component, WasmError> {
-        let component = Component::new(&self.engine, component_bytes)?;
-        self.cache_component(key, component)
+    /// Compile a Core WASM binary/WAT once and cache `InstancePre` for microsecond room spawn.
+    pub fn compile_and_cache(&self, key: &str, wasm_bytes: &[u8]) -> Result<Module, WasmError> {
+        let module = Module::new(&self.engine, wasm_bytes)?;
+        self.cache_module(key, module)
     }
 
-    pub fn get_component(&self, key: &str) -> Option<Component> {
-        self.components.read().get(key).cloned()
+    pub fn get_module(&self, key: &str) -> Option<Module> {
+        self.modules.read().get(key).cloned()
     }
 
-    pub fn get_pre_instance(&self, key: &str) -> Option<GameWorldPre<HostState>> {
-        self.pre_worlds.read().get(key).cloned()
+    pub fn get_pre_instance(&self, key: &str) -> Option<InstancePre<HostState>> {
+        self.pre_instances.read().get(key).cloned()
     }
 
-    /// Export a cached compiled `Component` as `.cwasm` bytes for instant 0ms boot on restart.
-    pub fn serialize_component(&self, key: &str) -> Result<Option<Vec<u8>>, WasmError> {
-        let guard = self.components.read();
-        let Some(component) = guard.get(key) else {
+    /// Export a cached compiled `Module` as `.cwasm` bytes for instant 0ms boot on restart.
+    pub fn serialize_module(&self, key: &str) -> Result<Option<Vec<u8>>, WasmError> {
+        let guard = self.modules.read();
+        let Some(module) = guard.get(key) else {
             return Ok(None);
         };
-        Ok(Some(component.serialize()?))
+        Ok(Some(module.serialize()?))
     }
 
-    /// Load trusted `.cwasm` bytes previously produced by [`Self::serialize_component`].
+    /// Load trusted `.cwasm` bytes previously produced by [`Self::serialize_module`].
     ///
     /// # Safety
-    /// `cwasm_bytes` must come from a trusted `Component::serialize` call on this Wasmtime version.
+    /// `cwasm_bytes` must come from a trusted `Module::serialize` call on this Wasmtime version.
     pub unsafe fn load_precompiled(
         &self,
         key: &str,
         cwasm_bytes: &[u8],
-    ) -> Result<Component, WasmError> {
-        let component = unsafe { Component::deserialize(&self.engine, cwasm_bytes)? };
-        self.cache_component(key, component)
+    ) -> Result<Module, WasmError> {
+        let module = unsafe { Module::deserialize(&self.engine, cwasm_bytes)? };
+        self.cache_module(key, module)
     }
 
-    /// Load pre-compiled `.cwasm` keyed by `blake3(component_bytes)`, or compile and persist it.
+    /// Load pre-compiled `.cwasm` keyed by `blake3(wasm_bytes)`, or compile and persist it.
     ///
     /// # Safety
     /// Any pre-existing `.cwasm` file must be a trusted artifact from this Wasmtime version.
     pub unsafe fn compile_or_load_cached(
         &self,
         key: &str,
-        component_bytes: &[u8],
+        wasm_bytes: &[u8],
         cache_path: &Path,
-    ) -> Result<Component, WasmError> {
-        let hash = blake3::hash(component_bytes).to_hex();
+    ) -> Result<Module, WasmError> {
+        let hash = blake3::hash(wasm_bytes).to_hex();
         let hashed_path = cache_path.with_extension(format!("{}.cwasm", &hash[..16]));
         if hashed_path.exists()
-            && let Ok(component) =
-                unsafe { Component::deserialize_file(&self.engine, &hashed_path) }
+            && let Ok(module) = unsafe { Module::deserialize_file(&self.engine, &hashed_path) }
         {
-            return self.cache_component(key, component);
+            return self.cache_module(key, module);
         }
-        let component = self.compile_and_cache(key, component_bytes)?;
-        if let Ok(serialized) = component.serialize() {
+        let module = self.compile_and_cache(key, wasm_bytes)?;
+        if let Ok(serialized) = module.serialize() {
             if let Some(parent) = hashed_path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
             let _ = std::fs::write(&hashed_path, serialized);
         }
-        Ok(component)
+        Ok(module)
     }
 
     /// Advance the global epoch counter (called periodically by watchdog thread).

@@ -1,16 +1,21 @@
-//! Sandboxed per-room WIT Component Model instance (`GameWorld`).
+//! Sandboxed per-room Core WASM instance (`WasmRoom`).
 
-use wasmtime::Store;
-use wasmtime::component::Component;
+use wasmtime::{Instance, InstancePre, Memory, Module, Store, TypedFunc};
 
 use crate::error::WasmError;
-use crate::state::{HostState, OutboundDelta};
 use crate::runtime::WasmRuntime;
-use crate::wit_host::{GameWorld, GameWorldPre};
+use crate::state::{HostState, OutboundDelta};
 
 pub struct WasmRoom {
     store: Store<HostState>,
-    world: GameWorld,
+    memory: Memory,
+    alloc_fn: Option<TypedFunc<i32, i32>>,
+    on_create_fn: Option<TypedFunc<(), ()>>,
+    on_join_fn: Option<TypedFunc<i32, ()>>,
+    on_tick_fn: Option<TypedFunc<(i32, f32), ()>>,
+    on_input_fn: Option<TypedFunc<(i32, i32, i32), ()>>,
+    on_leave_fn: Option<TypedFunc<i32, ()>>,
+    on_dispose_fn: Option<TypedFunc<(), ()>>,
     epoch_deadline: u64,
 }
 
@@ -31,73 +36,138 @@ impl WasmRoom {
         (store, deadline)
     }
 
-    pub fn instantiate(
-        runtime: &WasmRuntime,
-        component: &Component,
-        room_id: impl Into<String>,
-        seed: u64,
+    fn from_instance(
+        mut store: Store<HostState>,
+        instance: Instance,
         epoch_deadline: u64,
     ) -> Result<Self, WasmError> {
-        let (mut store, deadline) = Self::new_store(runtime, room_id, seed, epoch_deadline);
-        let world = GameWorld::instantiate(&mut store, component, &runtime.linker)?;
+        let memory = instance
+            .get_memory(&mut store, "memory")
+            .ok_or(WasmError::MissingExport("memory"))?;
+
+        let alloc_fn = instance
+            .get_typed_func::<i32, i32>(&mut store, "alloc")
+            .ok();
+        let on_create_fn = instance
+            .get_typed_func::<(), ()>(&mut store, "on_create")
+            .ok();
+        let on_join_fn = instance
+            .get_typed_func::<i32, ()>(&mut store, "on_join")
+            .ok();
+        let on_tick_fn = instance
+            .get_typed_func::<(i32, f32), ()>(&mut store, "on_tick")
+            .ok();
+        let on_input_fn = instance
+            .get_typed_func::<(i32, i32, i32), ()>(&mut store, "on_input")
+            .ok();
+        let on_leave_fn = instance
+            .get_typed_func::<i32, ()>(&mut store, "on_leave")
+            .ok();
+        let on_dispose_fn = instance
+            .get_typed_func::<(), ()>(&mut store, "on_dispose")
+            .ok();
+
         Ok(Self {
             store,
-            world,
-            epoch_deadline: deadline,
+            memory,
+            alloc_fn,
+            on_create_fn,
+            on_join_fn,
+            on_tick_fn,
+            on_input_fn,
+            on_leave_fn,
+            on_dispose_fn,
+            epoch_deadline,
         })
     }
 
-    /// Fast microsecond instantiation from a cached [`GameWorldPre<HostState>`].
-    pub fn instantiate_pre(
+    pub fn instantiate(
         runtime: &WasmRuntime,
-        pre: &GameWorldPre<HostState>,
+        module: &Module,
         room_id: impl Into<String>,
         seed: u64,
         epoch_deadline: u64,
     ) -> Result<Self, WasmError> {
         let (mut store, deadline) = Self::new_store(runtime, room_id, seed, epoch_deadline);
-        let world = pre.instantiate(&mut store)?;
-        Ok(Self {
-            store,
-            world,
-            epoch_deadline: deadline,
-        })
+        let instance = runtime.linker.instantiate(&mut store, module)?;
+        Self::from_instance(store, instance, deadline)
+    }
+
+    /// Fast microsecond instantiation from a cached [`InstancePre<HostState>`].
+    pub fn instantiate_pre(
+        runtime: &WasmRuntime,
+        pre: &InstancePre<HostState>,
+        room_id: impl Into<String>,
+        seed: u64,
+        epoch_deadline: u64,
+    ) -> Result<Self, WasmError> {
+        let (mut store, deadline) = Self::new_store(runtime, room_id, seed, epoch_deadline);
+        let instance = pre.instantiate(&mut store)?;
+        Self::from_instance(store, instance, deadline)
     }
 
     pub fn call_on_create(&mut self) -> Result<(), WasmError> {
-        self.store.set_epoch_deadline(self.epoch_deadline);
-        self.world.call_on_create(&mut self.store)?;
+        if let Some(ref f) = self.on_create_fn {
+            self.store.set_epoch_deadline(self.epoch_deadline);
+            f.call(&mut self.store, ())?;
+        }
         Ok(())
     }
 
     pub fn call_on_join(&mut self, player_id: i32) -> Result<(), WasmError> {
-        self.store.set_epoch_deadline(self.epoch_deadline);
-        self.world.call_on_join(&mut self.store, player_id)?;
+        if let Some(ref f) = self.on_join_fn {
+            self.store.set_epoch_deadline(self.epoch_deadline);
+            f.call(&mut self.store, player_id)?;
+        }
         Ok(())
     }
 
     pub fn call_on_tick(&mut self, tick: i32, dt: f32) -> Result<(), WasmError> {
-        self.store.set_epoch_deadline(self.epoch_deadline);
-        self.world.call_on_tick(&mut self.store, tick, dt)?;
+        if let Some(ref f) = self.on_tick_fn {
+            self.store.set_epoch_deadline(self.epoch_deadline);
+            f.call(&mut self.store, (tick, dt))?;
+        }
         Ok(())
     }
 
-    pub fn call_on_input(&mut self, _player_id: i32, payload: &[u8]) -> Result<(), WasmError> {
+    pub fn call_on_input(&mut self, player_id: i32, payload: &[u8]) -> Result<(), WasmError> {
+        let Some(ref on_input) = self.on_input_fn else {
+            return Ok(());
+        };
         self.store.set_epoch_deadline(self.epoch_deadline);
-        self.world
-            .call_on_input(&mut self.store, _player_id, payload)?;
+        if payload.is_empty() {
+            on_input.call(&mut self.store, (player_id, 0, 0))?;
+            return Ok(());
+        }
+        let alloc = self
+            .alloc_fn
+            .as_ref()
+            .ok_or(WasmError::MissingExport("alloc"))?;
+        let len = payload.len() as i32;
+        let ptr = alloc.call(&mut self.store, len)?;
+        if ptr < 0 {
+            return Err(WasmError::MemoryOutOfBounds);
+        }
+        self.memory
+            .write(&mut self.store, ptr as usize, payload)
+            .map_err(|_| WasmError::MemoryOutOfBounds)?;
+        on_input.call(&mut self.store, (player_id, ptr, len))?;
         Ok(())
     }
 
     pub fn call_on_leave(&mut self, player_id: i32) -> Result<(), WasmError> {
-        self.store.set_epoch_deadline(self.epoch_deadline);
-        self.world.call_on_leave(&mut self.store, player_id)?;
+        if let Some(ref f) = self.on_leave_fn {
+            self.store.set_epoch_deadline(self.epoch_deadline);
+            f.call(&mut self.store, player_id)?;
+        }
         Ok(())
     }
 
     pub fn call_on_dispose(&mut self) -> Result<(), WasmError> {
-        self.store.set_epoch_deadline(self.epoch_deadline);
-        self.world.call_on_dispose(&mut self.store)?;
+        if let Some(ref f) = self.on_dispose_fn {
+            self.store.set_epoch_deadline(self.epoch_deadline);
+            f.call(&mut self.store, ())?;
+        }
         Ok(())
     }
 

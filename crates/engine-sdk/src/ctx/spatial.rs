@@ -1,4 +1,4 @@
-use crate::bindings::cyg::game::host::{
+use crate::abi::{
     spatial_nearest_count, spatial_remove, spatial_upsert, spatial3d_nearest_count,
     spatial3d_remove, spatial3d_upsert,
 };

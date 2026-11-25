@@ -1,4 +1,4 @@
-use crate::bindings::cyg::game::host::{
+use crate::abi::{
     RayHit, physics_raycast, physics_spawn_body, physics_step, physics3d_raycast,
     physics3d_spawn_body, physics3d_step,
 };

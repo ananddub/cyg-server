@@ -1,4 +1,4 @@
-use crate::bindings::cyg::game::host::{finish_match, host_random_u32, kick_player, room_id};
+use crate::abi::{finish_match, host_random_u32, kick_player, room_id};
 use crate::ctx::{NavCtx, NetCtx, Physics2dCtx, Physics3dCtx, Spatial2dCtx, Spatial3dCtx};
 
 #[derive(Debug, Clone, Copy, Default)]

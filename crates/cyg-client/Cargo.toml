@@ -15,5 +15,4 @@ smallvec = "1"
 smol_str = "0.3"
 
 [build-dependencies]
-cbindgen = "0.29"
 csbindgen = "1"

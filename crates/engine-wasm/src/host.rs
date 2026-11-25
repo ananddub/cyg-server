@@ -3,6 +3,7 @@
 use engine_core::{EntityId, TransformSnapshot};
 use engine_physics::{BodyKind, ColliderShape2D, ColliderShape3D};
 use glam::{Quat, Vec2, Vec3};
+use smallvec::{SmallVec, smallvec};
 use tracing::{debug, error, info, trace, warn};
 use wasmtime::{Caller, Extern, Linker, Result as WasmtimeResult};
 
@@ -17,16 +18,20 @@ fn get_memory(caller: &mut Caller<'_, HostState>) -> Option<wasmtime::Memory> {
     }
 }
 
-fn read_guest(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32) -> Option<Vec<u8>> {
+fn read_guest(
+    caller: &mut Caller<'_, HostState>,
+    ptr: i32,
+    len: i32,
+) -> Option<SmallVec<[u8; 256]>> {
     if ptr < 0 || len < 0 {
         return None;
     }
     let len = len as usize;
     if len == 0 {
-        return Some(Vec::new());
+        return Some(SmallVec::new());
     }
     let mem = get_memory(caller)?;
-    let mut buf = vec![0u8; len];
+    let mut buf = smallvec![0u8; len];
     mem.read(caller, ptr as usize, &mut buf).ok()?;
     Some(buf)
 }
@@ -54,7 +59,7 @@ fn write_guest_i32s(
         return 0;
     }
     let count = vals.len().min(max_items as usize);
-    let mut bytes = Vec::with_capacity(count * 4);
+    let mut bytes: SmallVec<[u8; 256]> = SmallVec::with_capacity(count * 4);
     for &v in &vals[..count] {
         bytes.extend_from_slice(&v.to_le_bytes());
     }
@@ -155,7 +160,7 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
                 caller.data_mut().outbound_deltas.push(OutboundDelta {
                     target_player: Some(player_id),
                     reliable: reliable != 0,
-                    data,
+                    data: data.into_vec(),
                 });
             }
         },
@@ -169,7 +174,7 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
                 caller.data_mut().outbound_deltas.push(OutboundDelta {
                     target_player: None,
                     reliable: reliable != 0,
-                    data,
+                    data: data.into_vec(),
                 });
             }
         },
@@ -447,7 +452,7 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
          out_ptr: i32,
          max_results: i32|
          -> i32 {
-            let hits: Vec<i32> = caller
+            let hits: SmallVec<[i32; 64]> = caller
                 .data_mut()
                 .spatial2d
                 .query_radius([x as f64, y as f64], radius as f64)
@@ -491,7 +496,7 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
          out_ptr: i32,
          max_results: i32|
          -> i32 {
-            let hits: Vec<i32> = caller
+            let hits: SmallVec<[i32; 64]> = caller
                 .data_mut()
                 .spatial3d
                 .query_radius([x as f64, y as f64, z as f64], radius as f64)
@@ -581,7 +586,7 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
          out_ptr: i32,
          max_points: i32|
          -> i32 {
-            let flat: Vec<i32> = {
+            let flat: SmallVec<[i32; 64]> = {
                 let Some(grid) = &caller.data().nav_grid2d else {
                     return 0;
                 };
@@ -696,7 +701,7 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         "host_register_schema",
         |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| {
             if let Some(bytes) = read_guest(&mut caller, ptr, len) {
-                caller.data_mut().schema_descriptor = Some(bytes);
+                caller.data_mut().schema_descriptor = Some(bytes.into_vec());
             }
         },
     )?;

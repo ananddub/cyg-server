@@ -31,6 +31,58 @@ struct PeerBinding {
     room: SmolStr,
 }
 
+#[inline]
+fn remove_room_peer(room_peers: &mut FxHashMap<SmolStr, Vec<PeerId>>, room: &SmolStr, peer_id: &PeerId) {
+    if let Some(list) = room_peers.get_mut(room)
+        && let Some(pos) = list.iter().position(|p| p == peer_id)
+    {
+        list.swap_remove(pos);
+    }
+}
+
+#[inline]
+fn dispatch_wasm_deltas(
+    bus: &Bus,
+    deltas: Vec<engine_wasm::OutboundDelta>,
+    peers: Option<&Vec<PeerId>>,
+    player_to_peer: &FxHashMap<i64, PeerId>,
+) {
+    if deltas.is_empty() {
+        return;
+    }
+    let Some(peers) = peers else {
+        return;
+    };
+    if peers.is_empty() {
+        return;
+    }
+    for delta in deltas {
+        let kind = if delta.reliable {
+            FrameKind::Reliable
+        } else {
+            FrameKind::Unreliable
+        };
+        let shared = Bytes::from(delta.data);
+        if let Some(target_pid) = delta.target_player {
+            if let Some(peer_id) = player_to_peer.get(&(target_pid as i64)) {
+                let _ = bus.deltas.tx.try_send(OutFrame {
+                    peer_id: peer_id.clone(),
+                    kind,
+                    bytes: shared,
+                });
+            }
+        } else {
+            for peer_id in peers {
+                let _ = bus.deltas.tx.try_send(OutFrame {
+                    peer_id: peer_id.clone(),
+                    kind,
+                    bytes: shared.clone(),
+                });
+            }
+        }
+    }
+}
+
 pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
     let cfg = ctx.config.load();
     let mut clock = FixedClock::new(cfg.tick_rate);
@@ -46,6 +98,10 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
 
     let epoch_deadline = cfg.watchdog.epoch_deadline_ticks;
     let default_max_clients = cfg.max_clients;
+    let default_pre = ctx
+        .default_module_key
+        .as_deref()
+        .and_then(|key| ctx.wasm.get_pre_instance(key));
 
     info!(tick_rate = cfg.tick_rate, "Simulation loop started");
 
@@ -74,12 +130,10 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
                     if !builtin_rooms.contains_key(&room) && !wasm_rooms.contains_key(&room) {
                         if let Some(br) = BuiltinRoom::from_name(room.as_str()) {
                             builtin_rooms.insert(room.clone(), br);
-                        } else if let Some(ref key) = ctx.default_module_key
-                            && let Some(pre) = ctx.wasm.get_pre_instance(key)
-                        {
+                        } else if let Some(ref pre) = default_pre {
                             if let Ok(mut wr) = WasmRoom::instantiate_pre(
                                 &ctx.wasm,
-                                &pre,
+                                pre,
                                 room.as_str(),
                                 step.tick.max(1),
                                 epoch_deadline,
@@ -143,9 +197,7 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
                 SimCommand::DropPeer { peer_id } => {
                     if let Some(binding) = peer_bindings.remove(&peer_id) {
                         player_to_peer.remove(&binding.player_id);
-                        if let Some(list) = room_peers.get_mut(&binding.room) {
-                            list.retain(|p| p != &peer_id);
-                        }
+                        remove_room_peer(&mut room_peers, &binding.room, &peer_id);
                         if let Some(br) = builtin_rooms.get_mut(&binding.room) {
                             ctx.rooms.leave_peer(binding.room.as_str(), now_ms);
                             br.on_leave(&peer_id);
@@ -216,39 +268,12 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
                 warn!(room = %room_id, ?err, "WASM tick error");
                 continue;
             }
-            if let Some(peers) = room_peers.get(room_id) {
-                for delta in wr.take_outbound() {
-                    let kind = if delta.reliable {
-                        FrameKind::Reliable
-                    } else {
-                        FrameKind::Unreliable
-                    };
-                    let shared = Bytes::from(delta.data);
-                    if let Some(target_pid) = delta.target_player {
-                        if let Some(peer_id) = player_to_peer.get(&(target_pid as i64)) {
-                            let _ = ctx.bus.deltas.tx.try_send(OutFrame {
-                                peer_id: peer_id.clone(),
-                                kind,
-                                bytes: shared,
-                            });
-                        }
-                    } else {
-                        for peer_id in peers {
-                            let _ = ctx.bus.deltas.tx.try_send(OutFrame {
-                                peer_id: peer_id.clone(),
-                                kind,
-                                bytes: shared.clone(),
-                            });
-                        }
-                    }
-                }
-            }
+            let deltas = wr.take_outbound();
+            dispatch_wasm_deltas(&ctx.bus, deltas, room_peers.get(room_id), &player_to_peer);
             for kicked_pid in wr.take_kicked() {
                 if let Some(peer_id) = player_to_peer.remove(&(kicked_pid as i64)) {
                     peer_bindings.remove(&peer_id);
-                    if let Some(list) = room_peers.get_mut(room_id) {
-                        list.retain(|p| p != &peer_id);
-                    }
+                    remove_room_peer(&mut room_peers, room_id, &peer_id);
                     let _ = wr.call_on_leave(kicked_pid);
                     ctx.rooms.leave_peer(room_id.as_str(), now_ms);
                     debug!(room = %room_id, pid = kicked_pid, "Peer kicked by WASM room");
@@ -276,20 +301,23 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
             let _ = req.reply.send(snap);
         }
 
-        // 5. Periodic idle room & expired reconnection seat GC (~1s)
+        // 5. Periodic idle room & expired seat GC (~1s)
         if step.tick % 128 == 0 {
-            let expired: SmallVec<[PeerId; 16]> = held_seats
-                .iter()
-                .filter_map(|(pid, (_, _, exp))| (now_ms > *exp).then(|| pid.clone()))
-                .collect();
-            for peer_id in expired {
-                if let Some((room_id, pid, _)) = held_seats.remove(&peer_id) {
-                    ctx.rooms.leave_peer(room_id.as_str(), now_ms);
-                    if let Some(wr) = wasm_rooms.get_mut(&room_id) {
-                        let _ = wr.call_on_leave(pid as i32);
+            if !held_seats.is_empty() {
+                let expired: SmallVec<[PeerId; 16]> = held_seats
+                    .iter()
+                    .filter_map(|(pid, (_, _, exp))| (now_ms > *exp).then(|| pid.clone()))
+                    .collect();
+                for peer_id in expired {
+                    if let Some((room_id, pid, _)) = held_seats.remove(&peer_id) {
+                        ctx.rooms.leave_peer(room_id.as_str(), now_ms);
+                        if let Some(wr) = wasm_rooms.get_mut(&room_id) {
+                            let _ = wr.call_on_leave(pid as i32);
+                        }
                     }
                 }
             }
+            let _ = ctx.rooms.reap_expired_seats(now_ms);
             for room_id in ctx.rooms.reap_idle(now_ms, &cfg.lifecycle) {
                 room_peers.remove(&room_id);
                 builtin_rooms.remove(&room_id);

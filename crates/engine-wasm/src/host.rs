@@ -373,11 +373,14 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
 
     linker.func_wrap(ENV, "host_entity_flush", |mut caller: Caller<'_, HostState>| {
         let host = caller.data_mut();
-        let mut rel = Vec::new();
-        let mut unrel = Vec::new();
+        let mut rel: SmallVec<[u8; 256]> = SmallVec::new();
+        let mut unrel: SmallVec<[u8; 256]> = SmallVec::new();
         for (&(eid, fid), tf) in &mut host.entity_fields {
             if tf.prev.as_ref() != Some(&tf.current) {
                 let dst = if tf.reliable { &mut rel } else { &mut unrel };
+                if dst.is_empty() {
+                    dst.push(0x01); // TAG_STATE
+                }
                 dst.push(1); // OP_UPSERT
                 dst.extend_from_slice(&eid.to_le_bytes());
                 dst.push(fid);
@@ -406,10 +409,18 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
             }
         }
         if !rel.is_empty() {
-            push_state(host, true, &rel);
+            host.outbound_deltas.push(OutboundDelta {
+                target_player: None,
+                reliable: true,
+                data: rel.into_vec(),
+            });
         }
         if !unrel.is_empty() {
-            push_state(host, false, &unrel);
+            host.outbound_deltas.push(OutboundDelta {
+                target_player: None,
+                reliable: false,
+                data: unrel.into_vec(),
+            });
         }
     })?;
 

@@ -11,6 +11,7 @@ use engine_core::{FixedClock, MessageRateLimits, RateDecision};
 use engine_manager::{RoomRegistry, ThreadState, ThreadSupervisor, TickTelemetry};
 use engine_wasm::{WasmRoom, WasmRuntime};
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 use smol_str::SmolStr;
 use tracing::{debug, info, warn};
 
@@ -277,7 +278,7 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
 
         // 5. Periodic idle room & expired reconnection seat GC (~1s)
         if step.tick % 128 == 0 {
-            let expired: Vec<PeerId> = held_seats
+            let expired: SmallVec<[PeerId; 16]> = held_seats
                 .iter()
                 .filter_map(|(pid, (_, _, exp))| (now_ms > *exp).then(|| pid.clone()))
                 .collect();

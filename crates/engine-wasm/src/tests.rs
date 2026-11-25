@@ -4,6 +4,36 @@ use engine_config::GameConfig;
 
 use crate::{WasmRoom, WasmRuntime};
 
+// ─── ADVERSARIAL: snapshot must capture guest linear memory, not just room id ─
+#[test]
+fn bug17_snapshot_captures_guest_memory_not_only_room_id() {
+    let mut cfg = GameConfig::default();
+    cfg.wasm_pooling = false;
+    let rt = WasmRuntime::new(&cfg).expect("runtime");
+
+    let wat = r#"
+        (module
+            (memory (export "memory") 1)
+            (func (export "on_create")
+                (i32.store (i32.const 0) (i32.const 0xDEADBEEF))
+                (i32.store (i32.const 4096) (i32.const 0xCAFEBABE))
+            )
+        )
+    "#;
+    let _module = rt.compile_and_cache("snap_v1", wat.as_bytes()).expect("compile");
+    let pre = rt.get_pre_instance("snap_v1").expect("pre");
+    let mut room = WasmRoom::instantiate_pre(&rt, &pre, "room-1", 42, 4).expect("spawn");
+    room.call_on_create().expect("on_create");
+
+    let snap = room.snapshot_memory();
+    let raw = lz4_flex::decompress_size_prepended(&snap).expect("decompress");
+    assert!(
+        raw.len() >= 4096,
+        "BUG-17: snapshot omitted guest memory (only {} bytes, expected full linear memory)",
+        raw.len()
+    );
+}
+
 #[test]
 fn core_wasm_lifecycle_input_and_outbound() {
     let mut cfg = GameConfig::default();

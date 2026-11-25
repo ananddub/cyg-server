@@ -43,6 +43,9 @@ impl<const K: usize> SpatialIndex<K> {
 
     /// Insert or move `entity_id` to `pos`.
     pub fn upsert(&mut self, entity_id: u32, pos: [f64; K]) {
+        if !pos.iter().all(|v| v.is_finite()) {
+            return;
+        }
         if let Some(old) = self.positions.insert(entity_id, pos) {
             if old == pos {
                 return;

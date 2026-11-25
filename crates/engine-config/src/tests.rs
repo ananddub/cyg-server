@@ -1,6 +1,19 @@
 use super::*;
 use std::path::Path;
 
+// ─── ADVERSARIAL: dev seat secret must never pass a public production audit ──
+#[test]
+fn adversarial_default_seat_secret_is_rejected_on_public_bind() {
+    let mut cfg = GameConfig::default();
+    cfg.control.bind_addr = "0.0.0.0:7777".into();
+    cfg.control.dev_mode = false;
+    let issues = audit_secrets(&cfg);
+    assert!(
+        issues.iter().any(|i| i.field == "seat_secret"),
+        "default seat_secret passed production audit: {issues:?}"
+    );
+}
+
 #[test]
 fn defaults_and_clamping_work() {
     let cfg = parse_config("").expect("empty TOML should yield valid defaults");

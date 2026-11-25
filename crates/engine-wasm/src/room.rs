@@ -274,6 +274,6 @@ impl WasmRoom {
     }
 
     pub fn snapshot_memory(&self) -> Vec<u8> {
-        lz4_flex::compress_prepend_size(self.store.data().room_id.as_bytes())
+        lz4_flex::compress_prepend_size(self.memory.data(&self.store))
     }
 }

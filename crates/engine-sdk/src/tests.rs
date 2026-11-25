@@ -1,5 +1,26 @@
 use super::*;
 
+// ─── ADVERSARIAL: envelope decoder must never panic on hostile packets ───────
+#[test]
+fn adversarial_envelope_decoder_fuzz_never_panics() {
+    let mut state = 0x0BAD_F00D_1234_5678u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for len in 0..512usize {
+        let buf: Vec<u8> = (0..len).map(|_| (next() & 0xFF) as u8).collect();
+        let _ = decode_envelope(&buf);
+    }
+    // Truncated tagged envelopes must return None, never panic.
+    for tag in 0u8..=255 {
+        let _ = decode_envelope(&[tag]);
+        let _ = decode_envelope(&[tag, 0, 0, 0]);
+    }
+}
+
 #[test]
 fn envelope_roundtrips_state_and_named_messages() {
     let state = encode_state(b"pos:1,2");

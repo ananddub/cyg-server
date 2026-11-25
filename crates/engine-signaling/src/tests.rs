@@ -1,5 +1,30 @@
 use super::*;
 
+// ADVERSARIAL: signaling sender identity is client-controlled, never authenticated.
+#[tokio::test]
+async fn bug16_unregistered_sender_cannot_inject_into_server_sink() {
+    let hub = SignalHub::new();
+    let mut sink = hub.attach_server_sink();
+
+    // "ghost" never registered; the hub has no authenticated sender identity.
+    let res = hub
+        .send_to(
+            "server",
+            SignalMsg::Offer {
+                from: "ghost".into(),
+                to: "server".into(),
+                sdp: "v=0-spoof".into(),
+            },
+        )
+        .await;
+
+    assert!(
+        res.is_err(),
+        "BUG-16: unregistered peer injected a signaling Offer into the server sink (from=ghost)"
+    );
+    assert!(sink.try_recv().is_err());
+}
+
 #[test]
 fn signal_msg_tagged_json_roundtrip() {
     let offer = SignalMsg::Offer {
@@ -65,6 +90,7 @@ async fn hub_register_route_and_unregister() {
 async fn server_sink_receives_offer_and_ice() {
     let hub = SignalHub::new();
     let mut server_rx = hub.attach_server_sink();
+    let _rx_p1 = hub.register("player_1".into(), "room_1".into(), 16).await.unwrap();
 
     hub.send_to(
         "server",

@@ -111,9 +111,16 @@ impl RoomRegistry {
         now_ms: u64,
     ) -> Result<(), ManagerError> {
         let id = id.into();
-        if self.count.load(Ordering::Relaxed) >= self.max_rooms as usize {
-            return Err(ManagerError::MaxRoomsReached(self.max_rooms));
-        }
+        // Atomically reserve a room slot before inserting to prevent max_rooms TOCTOU race.
+        self.count
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| {
+                if c >= self.max_rooms as usize {
+                    None
+                } else {
+                    Some(c + 1)
+                }
+            })
+            .map_err(|_| ManagerError::MaxRoomsReached(self.max_rooms))?;
         let meta = RoomMeta {
             id: id.clone(),
             variant: variant.into(),
@@ -129,9 +136,9 @@ impl RoomRegistry {
         };
         let summary = meta.summary();
         if self.rooms.insert_sync(id.clone(), meta).is_err() {
+            self.count.fetch_sub(1, Ordering::AcqRel);
             return Err(ManagerError::RoomAlreadyExists(id));
         }
-        self.count.fetch_add(1, Ordering::Relaxed);
         self.emit(RoomEvent::Created(summary));
         Ok(())
     }
@@ -183,7 +190,10 @@ impl RoomRegistry {
             }
             return Err(ManagerError::RoomNotFound(ticket.room_id));
         }
-        self.join_peer(&ticket.room_id, now_ms)?;
+        if let Some(mut entry) = self.rooms.get_sync(&ticket.room_id) {
+            entry.reserved_seats = entry.reserved_seats.saturating_sub(1);
+            entry.last_active_ms = now_ms;
+        }
         Ok(ticket.room_id)
     }
 
@@ -266,12 +276,11 @@ impl RoomRegistry {
         let mut to_remove: SmallVec<[RoomId; 32]> = SmallVec::new();
 
         self.rooms.iter_sync(|_, r| {
+            let empty = r.connected == 0 && r.reserved_seats == 0;
             let expired_lifetime =
-                max_life_ms > 0 && now_ms.saturating_sub(r.created_ms) >= max_life_ms;
-            let expired_idle = !r.persistent
-                && r.connected == 0
-                && r.reserved_seats == 0
-                && now_ms.saturating_sub(r.last_active_ms) >= idle_ms;
+                empty && max_life_ms > 0 && now_ms.saturating_sub(r.created_ms) >= max_life_ms;
+            let expired_idle =
+                !r.persistent && empty && now_ms.saturating_sub(r.last_active_ms) >= idle_ms;
 
             if expired_lifetime || expired_idle {
                 to_remove.push(r.id.clone());

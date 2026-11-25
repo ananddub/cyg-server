@@ -1,5 +1,31 @@
 use super::*;
 use bevy_ecs::prelude::*;
+
+// ─── ADVERSARIAL: non-finite velocity must be rejected/sanitized ────────────
+#[test]
+fn bug19_non_finite_velocity_must_not_poison_body_position() {
+    let mut world = PhysicsWorld2D::new(Vec2::new(0.0, -10.0), 1.0 / 60.0);
+    world.spawn_body(
+        1,
+        BodyKind::Dynamic,
+        Vec2::ZERO,
+        ColliderShape2D::Ball { radius: 0.5 },
+        false,
+    );
+    world.set_velocity(1, Vec2::new(f32::NAN, f32::INFINITY));
+    for _ in 0..120 {
+        world.step();
+    }
+    let p = world.position(1).expect("body exists");
+    assert!(
+        p.is_finite(),
+        "BUG-19: NaN/Inf velocity poisoned body position: {p:?}"
+    );
+    assert!(
+        world.velocity(1).unwrap().is_finite(),
+        "BUG-19: NaN/Inf velocity was stored back into the world"
+    );
+}
 use bevy_ecs::system::RunSystemOnce;
 use engine_core::{EntityId, Position3D};
 use glam::{Vec2, Vec3};

@@ -80,6 +80,7 @@ fn seat_tickets_and_room_events_work() {
     reg.create_room("arena", "pvp", 2, false, 1_000).unwrap();
     let ticket = reg.reserve_seat_ticket("arena", 1_100, 5_000).unwrap();
     assert_eq!(reg.consume_seat_ticket(&ticket.token, 2_000).unwrap(), "arena");
+    reg.join_peer("arena", 2_000).unwrap();
     assert_eq!(reg.get("arena").unwrap().connected, 1);
 
     // Expired ticket is reaped and releases reserved_seats
@@ -115,11 +116,58 @@ fn bug6_consume_seat_ticket_does_not_double_increment_connected() {
 
     let meta = reg.get("arena").unwrap();
     assert_eq!(
-        meta.connected, 2,
-        "BUG-6 unfixed: consume_seat_ticket + join_peer = 2 (double-count exposed)"
+        meta.connected, 1,
+        "BUG-6: consume_seat_ticket + sim BindPeer join_peer must count ONE player, not two"
     );
-    // TODO: Once BUG-6 is fixed by removing join_peer from consume_seat_ticket,
-    // the assert should become: assert_eq!(meta.connected, 1);
+}
+
+// ─── ADVERSARIAL: lifecycle must never kill a room that still has players ────
+#[test]
+fn bug13_reap_idle_must_not_reap_occupied_room_on_lifetime_expiry() {
+    let reg = RoomRegistry::new(4);
+    reg.create_room("live", "duo", 4, false, 1_000).unwrap();
+    reg.join_peer("live", 1_100).unwrap();
+
+    let mut cfg = LifecycleConfig::default();
+    cfg.room_max_seconds = 1; // lifetime expires after 1 second
+
+    let reaped = reg.reap_idle(10_000, &cfg);
+    assert!(
+        reaped.is_empty(),
+        "BUG-13: reap_idle destroyed an occupied room: {reaped:?}"
+    );
+    assert!(reg.get("live").is_some(), "BUG-13: live room vanished");
+}
+
+// ─── ADVERSARIAL: max_rooms check-then-insert is a TOCTOU race ───────────────
+#[test]
+fn bug14_concurrent_create_room_never_exceeds_max_rooms() {
+    use std::sync::{Arc, Barrier};
+
+    for round in 0..20 {
+        let reg = Arc::new(RoomRegistry::new(1));
+        let barrier = Arc::new(Barrier::new(16));
+        let mut handles = Vec::new();
+        for i in 0..16 {
+            let reg = Arc::clone(&reg);
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                reg.create_room(format!("r{i}").as_str(), "duo", 2, false, 0)
+                    .is_ok()
+            }));
+        }
+        let created = handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .filter(|ok| *ok)
+            .count();
+        assert_eq!(
+            created, 1,
+            "BUG-14: max_rooms=1 but {created} rooms were created (round {round})"
+        );
+        assert_eq!(reg.room_count(), 1);
+    }
 }
 
 // ─── BUG-7: Seat token predictability ────────────────────────────────────────

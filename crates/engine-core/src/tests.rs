@@ -1,4 +1,24 @@
 use super::*;
+
+// ─── ADVERSARIAL: flood disconnect + strike reset must be deterministic ──────
+#[test]
+fn adversarial_rate_limiter_disconnects_flooder_and_remove_resets_strikes() {
+    use crate::rate_limit::{MessageRateLimits, RateDecision};
+
+    let mut rl = MessageRateLimits::new(1, 2);
+    let session: crate::SessionId = "flooder".into();
+    assert_eq!(rl.check(&session), RateDecision::Allow);
+    assert_eq!(rl.check(&session), RateDecision::Drop);
+    assert_eq!(rl.check(&session), RateDecision::Disconnect);
+    assert_eq!(rl.check(&session), RateDecision::Disconnect);
+
+    rl.remove(&session);
+    assert_eq!(
+        rl.check(&session),
+        RateDecision::Drop,
+        "BUG-21: remove() must clear the strike counter (first post-reset check is Drop, not Disconnect)"
+    );
+}
 use bevy_ecs::prelude::*;
 use glam::{Quat, Vec3};
 

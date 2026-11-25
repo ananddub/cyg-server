@@ -12,11 +12,11 @@ use crate::{
 };
 
 impl Bus {
-    pub fn new(input_cap: usize, delta_cap: usize) -> Arc<Bus> {
+    pub fn new(input_cap: usize, _delta_cap: usize) -> Arc<Bus> {
         Arc::new(Bus {
             inputs: RingChannel::new(input_cap),
             commands: Channel::new(COMMAND_CAP),
-            deltas: Channel::new(delta_cap),
+            deltas: Channel::unbounded(),
             voice_cmds: Channel::new(VOICE_CMD_CAP),
             reloads: Channel::new(RELOAD_CAP),
             map_reloads: Channel::new(MAP_RELOAD_CAP),

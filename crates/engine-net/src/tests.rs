@@ -1,4 +1,27 @@
 use super::*;
+use bytes::Bytes;
+
+// ─── ADVERSARIAL: ARQ must give up after max_retries and free the slot ───────
+#[test]
+fn adversarial_reliable_udp_retransmit_cap_frees_inflight_slot() {
+    let mut st = ReliableUdpState::new();
+    let seq = st.next_tx_seq();
+    st.track_sent(seq, Bytes::from_static(b"never-acked"), 0);
+    assert_eq!(st.in_flight_count(), 1);
+
+    let mut resent = 0usize;
+    let mut now = 0u64;
+    for _ in 0..20 {
+        now += 1_000;
+        resent += st.collect_retransmits(now, 1_000, 3).len();
+    }
+    assert_eq!(resent, 3, "retransmit cap must be exactly max_retries");
+    assert_eq!(
+        st.in_flight_count(),
+        0,
+        "BUG-22: permanently un-acked packet leaked in the in-flight queue"
+    );
+}
 use bytes::BytesMut;
 use engine_webrtc_protocol::{MAX_FRAME, Opcode, decode_frame, encode_frame};
 

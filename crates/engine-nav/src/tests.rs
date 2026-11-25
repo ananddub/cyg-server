@@ -1,5 +1,20 @@
 use super::*;
 
+// ─── ADVERSARIAL: out-of-bounds A* must never panic or wrap coordinates ──────
+#[test]
+fn adversarial_out_of_bounds_path_queries_are_rejected() {
+    let grid = NavGrid2D::new(3, 3, vec![0; 9]);
+    assert!(grid.find_path((-5, -5), (0, 0)).is_none());
+    assert!(grid.find_path((0, 0), (100, 100)).is_none());
+    assert!(grid.find_path((i32::MIN, 0), (0, i32::MAX)).is_none());
+    assert!(!grid.is_walkable(-1, 0));
+    assert!(!grid.is_walkable(i32::MAX, i32::MIN));
+
+    // Malformed JSON with wrong solid length must be an error, not a panic.
+    let bad = r#"{"width":4,"height":4,"solid":[0,0,0]}"#;
+    assert!(NavGrid2D::from_json(bad).is_err());
+}
+
 #[test]
 fn nav_grid_2d_astar_avoids_walls() {
     // 4x3 grid with a wall at (1,0) and (1,1)

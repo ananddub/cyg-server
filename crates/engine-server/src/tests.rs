@@ -1,5 +1,38 @@
 use super::*;
 use engine_bus::clock::mono_ns;
+
+// ─── ADVERSARIAL: only Opcode::Input may enter the simulation input queue ────
+#[test]
+fn bug15_decoded_message_frame_is_not_injected_as_movement_input() {
+    use crate::net::demux::PeerRoute;
+    use crate::net::pump::push_decoded_input;
+    use crate::net::state::NetState;
+
+    let bus = engine_bus::Bus::new(64, 64);
+    let mut state = NetState::new();
+    let key = state.insert_peer(
+        "peer_msg".into(),
+        PeerRoute::Udp("127.0.0.1:9100".parse().unwrap()),
+        0,
+    );
+
+    let mut scratch = bytes::BytesMut::new();
+    let frame = engine_webrtc_protocol::encode_frame(
+        engine_webrtc_protocol::Opcode::Event,
+        0,
+        7,
+        0,
+        &[4, b'c', b'h', b'a', b't'],
+        &mut scratch,
+    );
+
+    push_decoded_input(&bus, &mut state, key, 1, Via::NativeUdp, &frame);
+
+    assert!(
+        bus.inputs.rx.try_recv().is_err(),
+        "BUG-15: a Message frame was injected as movement input"
+    );
+}
 use engine_bus::{InputMsg, SimCommand, Via};
 use engine_config::GameConfig;
 use std::time::{Duration, Instant};

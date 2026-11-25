@@ -2,6 +2,38 @@ use super::*;
 use bytes::Bytes;
 use glam::Vec3;
 
+// ─── ADVERSARIAL: exact max_distance boundary must not emit zero-gain frames ─
+#[test]
+fn adversarial_zero_gain_and_muted_peers_are_never_routed() {
+    let mut room = VoiceRoom::new(VoiceConfig {
+        ref_distance: 5.0,
+        max_distance: 50.0,
+        rolloff: 1.0,
+    });
+    room.join("a", Vec3::ZERO);
+    room.join("b", Vec3::new(50.0, 0.0, 0.0)); // exactly max_distance
+    room.join("c", Vec3::new(10.0, 0.0, 0.0));
+
+    let pkt = VoicePacket {
+        sender: "a".into(),
+        seq: 1,
+        opus_payload: Bytes::from_static(b"opus"),
+    };
+    let routed = room.route_packet(&pkt);
+    assert!(
+        routed.iter().all(|r| r.gain > 0.0),
+        "BUG-23: zero-gain packet routed: {routed:?}"
+    );
+    assert!(routed.iter().all(|r| r.target != "b"));
+
+    room.set_peer_mute("c", "a", true);
+    let routed = room.route_packet(&pkt);
+    assert!(
+        routed.iter().all(|r| r.target != "c"),
+        "BUG-24: per-peer mute ignored for c"
+    );
+}
+
 #[test]
 fn proximity_voice_routes_nearby_and_zero_copy_bytes() {
     let mut room = VoiceRoom::new(VoiceConfig {

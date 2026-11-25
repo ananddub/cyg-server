@@ -6,6 +6,28 @@ use crate::core::{
 };
 use crate::ffi::*;
 
+// ADVERSARIAL: FFI alloc/dealloc + hostile packet must be memory-safe.
+#[test]
+fn adversarial_ffi_lifecycle_and_hostile_packets() {
+    for len in [1i32, 2, 7, 1024, 64 * 1024] {
+        let p = cyg_client_alloc(len);
+        assert!(!p.is_null(), "alloc({len}) returned null");
+        // SAFETY: p came from cyg_client_alloc with the same len.
+        unsafe { cyg_client_dealloc(p, len) };
+    }
+
+    let c = cyg_client_new();
+    assert!(!c.is_null());
+    // Hostile/garbage packet: must not panic or read out of bounds.
+    let junk = [0xFFu8; 256];
+    // SAFETY: c is a valid ClientState pointer; junk is a valid 256-byte buffer.
+    unsafe { cyg_client_feed_packet(c, junk.as_ptr(), junk.len() as i32) };
+    // SAFETY: c is still valid.
+    assert_eq!(unsafe { cyg_client_pending_events(c) }, 0);
+    // SAFETY: c is freed exactly once.
+    unsafe { cyg_client_free(c) };
+}
+
 #[test]
 fn schema_state_message_and_timed_roundtrip() {
     let mut c = ClientState::new();

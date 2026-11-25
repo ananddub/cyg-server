@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicU64, Ordering};
-use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
+use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, unbounded};
 use crossbeam_utils::CachePadded;
 use rtrb::{Consumer, Producer, RingBuffer};
 
@@ -12,6 +12,11 @@ pub struct Channel<T> {
 impl<T> Channel<T> {
     pub fn new(cap: usize) -> Self {
         let (tx, rx) = bounded(cap);
+        Self { tx, rx }
+    }
+
+    pub fn unbounded() -> Self {
+        let (tx, rx) = unbounded();
         Self { tx, rx }
     }
 }

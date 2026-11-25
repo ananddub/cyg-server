@@ -74,7 +74,7 @@ pub(crate) fn push_decoded_input(
                     .push((key, hdr.seq, Bytes::copy_from_slice(body)));
                 return;
             }
-            _ => {}
+            _ => return,
         }
     }
     // Direct binary / Colyseus-style 0x02 message input without FrameHeader (e.g. standard WebSocket)

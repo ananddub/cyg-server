@@ -1,6 +1,27 @@
 use super::*;
 use bytes::BytesMut;
 
+// ─── ADVERSARIAL: every decoder must survive arbitrary wire bytes ────────────
+#[test]
+fn adversarial_random_wire_bytes_never_panic() {
+    let mut state = 0x1234_5678_9ABC_DEF0u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+
+    let mut asm = FragmentAssembler::new();
+    for len in 0..512usize {
+        let buf: Vec<u8> = (0..len).map(|_| (next() & 0xFF) as u8).collect();
+        let _ = decode_frame(&buf);
+        let _ = AckFrame::from_bytes(&buf);
+        let _ = ChecksumFrame::from_bytes(&buf);
+        let _ = asm.push(&buf, len as u64);
+    }
+}
+
 // ─── existing passing tests (unchanged) ──────────────────────────────────────
 
 #[test]

@@ -1,5 +1,21 @@
 use super::*;
 
+// ─── ADVERSARIAL: schema descriptor decoder must survive arbitrary bytes ─────
+#[test]
+fn adversarial_schema_descriptor_fuzz_never_panics() {
+    let mut state = 0xDEAD_BEEF_CAFE_1234u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for len in 0..1024usize {
+        let buf: Vec<u8> = (0..len).map(|_| (next() & 0xFF) as u8).collect();
+        let _ = SchemaDescriptor::decode(&buf);
+    }
+}
+
 #[test]
 fn dirty_mask_zero_alloc_bit_tracking() {
     let mut mask = DirtyMask::default();

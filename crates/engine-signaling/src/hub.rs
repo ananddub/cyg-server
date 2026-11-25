@@ -61,6 +61,18 @@ impl SignalHub {
         if target == "server"
             && let Some(sink) = self.server_sink.get()
         {
+            let from = match &msg {
+                SignalMsg::Offer { from, .. }
+                | SignalMsg::Answer { from, .. }
+                | SignalMsg::Ice { from, .. } => Some(from.as_str()),
+                _ => None,
+            };
+            if let Some(sender) = from
+                && sender != "server"
+                && !self.peers.contains_async(sender).await
+            {
+                return Err(SignalError::PeerNotFound(PeerId::from(sender)));
+            }
             let _ = sink.send(msg);
             return Ok(());
         }

@@ -1,6 +1,26 @@
 use super::*;
 use engine_config::AoiConfig;
 
+// ─── ADVERSARIAL: NaN must never enter (or poison) the spatial index ────────
+#[test]
+fn bug18_nan_position_must_not_corrupt_spatial_index() {
+    let mut idx = SpatialIndex2D::new();
+    idx.upsert(1, [0.0, 0.0]);
+    idx.upsert(2, [f64::NAN, 0.0]);
+    idx.upsert(3, [f64::INFINITY, 1.0]);
+
+    // A NaN/Inf entity must not show up in any query, and queries must not panic.
+    let hits = idx.query_radius([0.0, 0.0], 10.0);
+    assert!(
+        hits.iter().all(|h| h.entity_id == 1),
+        "BUG-18: non-finite entity leaked into radius query: {hits:?}"
+    );
+    idx.for_each_within([0.0, 0.0], 10.0, |id, _| {
+        assert_eq!(id, 1, "BUG-18: non-finite entity leaked into for_each_within");
+    });
+    assert_eq!(idx.len(), 1, "BUG-18: index kept non-finite entities");
+}
+
 #[test]
 fn spatial_index_2d_and_3d_upsert_remove_and_nearest() {
     let mut idx2 = SpatialIndex2D::new();

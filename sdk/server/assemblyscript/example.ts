@@ -2,8 +2,9 @@
 import { Client, MapSchema, Messages, Room, Schema, schema, t } from "./cyg";
 
 const Player = schema({
-  x: t.number().default(0),
-  y: t.number().default(0),
+  x: t.number().default(0).unreliable(),
+  y: t.number().default(0).unreliable(),
+  hp: t.int32().default(100),
 });
 
 const MyRoomState = schema({

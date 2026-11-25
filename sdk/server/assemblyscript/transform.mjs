@@ -92,8 +92,8 @@ function mapReaderMethod(typeNode) {
 }
 
 function parseSchemaFieldExpr(expr) {
-  // Unwrap chains like `t.number().default(0).reliable()`
-  let reliable = false;
+  // Unwrap chains like `t.number().default(0).unreliable()` or `.reliable()`
+  let reliable = true;
   let defaultVal = null;
   let cur = expr;
   while (cur && cur.kind === NodeKind.Call) {
@@ -109,6 +109,11 @@ function parseSchemaFieldExpr(expr) {
         } else if (arg.kind === NodeKind.False) {
           defaultVal = "false";
         }
+        cur = callee.expression;
+        continue;
+      }
+      if (method === "unreliable") {
+        reliable = false;
         cur = callee.expression;
         continue;
       }

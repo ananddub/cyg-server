@@ -1,0 +1,301 @@
+//! Pure Rust client protocol, schema descriptor, state cache, and timed-sync core.
+
+use std::collections::VecDeque;
+
+use rustc_hash::FxHashMap;
+
+pub const OPCODE_INPUT: u8 = 1;
+pub const OPCODE_DELTA: u8 = 3;
+
+pub const TAG_STATE: u8 = 0x01;
+pub const TAG_MESSAGE: u8 = 0x02;
+pub const TAG_STATE_TIMED: u8 = 0x03;
+pub const TAG_SCHEMA: u8 = 0x04;
+
+pub const OP_UPSERT: u8 = 1;
+pub const OP_REMOVE: u8 = 2;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldMeta {
+    pub kind: u8,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum EntityValue {
+    I32(i32),
+    F32(f32),
+    Bool(bool),
+    Str(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClientEvent {
+    SchemaReady,
+    StateUpdated,
+    EntityRemoved(i32),
+    Message {
+        kind: String,
+        payload: Vec<u8>,
+    },
+    Timed {
+        server_ms: u32,
+        input_seq: u32,
+        payload: Vec<u8>,
+    },
+}
+
+pub struct ClientState {
+    seq: u16,
+    fields: FxHashMap<u8, FieldMeta>,
+    entities: FxHashMap<i32, FxHashMap<String, EntityValue>>,
+    events: VecDeque<ClientEvent>,
+}
+
+impl Default for ClientState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ClientState {
+    pub fn new() -> Self {
+        Self {
+            seq: 1,
+            fields: FxHashMap::default(),
+            entities: FxHashMap::default(),
+            events: VecDeque::new(),
+        }
+    }
+
+    fn next_seq(&mut self) -> u16 {
+        let s = self.seq;
+        self.seq = self.seq.wrapping_add(1).max(1);
+        s
+    }
+
+    pub fn encode_frame(opcode: u8, flags: u8, seq: u16, tick: u32, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + payload.len());
+        out.push(opcode);
+        out.push(flags);
+        out.extend_from_slice(&seq.to_le_bytes());
+        out.extend_from_slice(&tick.to_le_bytes());
+        out.extend_from_slice(payload);
+        out
+    }
+
+    pub fn encode_input(&mut self, reliable: bool, tick: u32, payload: &[u8]) -> Vec<u8> {
+        let seq = self.next_seq();
+        Self::encode_frame(OPCODE_INPUT, u8::from(reliable), seq, tick, payload)
+    }
+
+    pub fn encode_message(&mut self, kind: &str, payload: &[u8]) -> Vec<u8> {
+        let k = kind.as_bytes();
+        let k_len = k.len().min(u16::MAX as usize) as u16;
+        let mut msg = Vec::with_capacity(3 + k_len as usize + payload.len());
+        msg.push(TAG_MESSAGE);
+        msg.extend_from_slice(&k_len.to_le_bytes());
+        msg.extend_from_slice(&k[..k_len as usize]);
+        msg.extend_from_slice(payload);
+        let seq = self.next_seq();
+        Self::encode_frame(OPCODE_INPUT, 1, seq, 0, &msg)
+    }
+
+    /// Feed either a raw server payload (`[tag][body]`) or an 8-byte `OPCODE_DELTA` frame.
+    pub fn feed_packet(&mut self, raw: &[u8]) {
+        if raw.is_empty() {
+            return;
+        }
+        let body = if raw.len() >= 9 && raw[0] == OPCODE_DELTA && matches!(raw[9], 0x01..=0x04) {
+            &raw[8..]
+        } else {
+            raw
+        };
+
+        match body[0] {
+            TAG_SCHEMA => {
+                if let Ok(desc) = std::str::from_utf8(&body[1..]) {
+                    self.apply_schema_descriptor(desc);
+                }
+            }
+            TAG_MESSAGE => {
+                if body.len() < 3 {
+                    return;
+                }
+                let k_len = u16::from_le_bytes([body[1], body[2]]) as usize;
+                if body.len() < 3 + k_len {
+                    return;
+                }
+                let kind = String::from_utf8_lossy(&body[3..3 + k_len]).into_owned();
+                let payload = body[3 + k_len..].to_vec();
+                self.events.push_back(ClientEvent::Message { kind, payload });
+            }
+            TAG_STATE_TIMED => {
+                if body.len() < 9 {
+                    return;
+                }
+                let server_ms = u32::from_le_bytes([body[1], body[2], body[3], body[4]]);
+                let input_seq = u32::from_le_bytes([body[5], body[6], body[7], body[8]]);
+                let payload = body[9..].to_vec();
+                self.events.push_back(ClientEvent::Timed {
+                    server_ms,
+                    input_seq,
+                    payload,
+                });
+            }
+            TAG_STATE => {
+                self.apply_state_delta(&body[1..]);
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_schema_descriptor(&mut self, desc: &str) {
+        self.fields.clear();
+        for part in desc.split(',') {
+            let mut it = part.split(':');
+            let (Some(id_s), Some(kind_s), Some(name)) = (it.next(), it.next(), it.next()) else {
+                continue;
+            };
+            if let (Ok(id), Ok(kind)) = (id_s.parse::<u8>(), kind_s.parse::<u8>()) {
+                self.fields.insert(
+                    id,
+                    FieldMeta {
+                        kind,
+                        name: name.to_string(),
+                    },
+                );
+            }
+        }
+        self.events.push_back(ClientEvent::SchemaReady);
+    }
+
+    fn apply_state_delta(&mut self, buf: &[u8]) {
+        let mut pos = 0usize;
+        while pos < buf.len() {
+            let op = buf[pos];
+            pos += 1;
+            if op == OP_REMOVE {
+                if pos + 4 > buf.len() {
+                    break;
+                }
+                let eid = i32::from_le_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]);
+                pos += 4;
+                self.entities.remove(&eid);
+                self.events.push_back(ClientEvent::EntityRemoved(eid));
+            } else if op == OP_UPSERT {
+                if pos + 6 > buf.len() {
+                    break;
+                }
+                let eid = i32::from_le_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]);
+                pos += 4;
+                let fid = buf[pos];
+                let tag = buf[pos + 1];
+                pos += 2;
+                let val = match tag {
+                    1 => {
+                        if pos + 4 > buf.len() {
+                            break;
+                        }
+                        let v = i32::from_le_bytes([
+                            buf[pos],
+                            buf[pos + 1],
+                            buf[pos + 2],
+                            buf[pos + 3],
+                        ]);
+                        pos += 4;
+                        EntityValue::I32(v)
+                    }
+                    2 => {
+                        if pos + 4 > buf.len() {
+                            break;
+                        }
+                        let v = f32::from_le_bytes([
+                            buf[pos],
+                            buf[pos + 1],
+                            buf[pos + 2],
+                            buf[pos + 3],
+                        ]);
+                        pos += 4;
+                        EntityValue::F32(v)
+                    }
+                    3 => {
+                        if pos + 1 > buf.len() {
+                            break;
+                        }
+                        let v = buf[pos] != 0;
+                        pos += 1;
+                        EntityValue::Bool(v)
+                    }
+                    4 => {
+                        if pos + 2 > buf.len() {
+                            break;
+                        }
+                        let s_len = u16::from_le_bytes([buf[pos], buf[pos + 1]]) as usize;
+                        pos += 2;
+                        if pos + s_len > buf.len() {
+                            break;
+                        }
+                        let s = String::from_utf8_lossy(&buf[pos..pos + s_len]).into_owned();
+                        pos += s_len;
+                        EntityValue::Str(s)
+                    }
+                    _ => break,
+                };
+                let key = self
+                    .fields
+                    .get(&fid)
+                    .map(|m| m.name.clone())
+                    .unwrap_or_else(|| format!("f{fid}"));
+                self.entities.entry(eid).or_default().insert(key, val);
+            } else {
+                break;
+            }
+        }
+        self.events.push_back(ClientEvent::StateUpdated);
+    }
+
+    pub fn pop_event(&mut self) -> Option<ClientEvent> {
+        self.events.pop_front()
+    }
+
+    pub fn pending_events(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn get_field(&self, entity_id: i32, name: &str) -> Option<&EntityValue> {
+        self.entities.get(&entity_id)?.get(name)
+    }
+
+    pub fn get_f32(&self, entity_id: i32, name: &str) -> Option<f32> {
+        match self.get_field(entity_id, name)? {
+            EntityValue::F32(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    pub fn get_i32(&self, entity_id: i32, name: &str) -> Option<i32> {
+        match self.get_field(entity_id, name)? {
+            EntityValue::I32(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    pub fn get_bool(&self, entity_id: i32, name: &str) -> Option<bool> {
+        match self.get_field(entity_id, name)? {
+            EntityValue::Bool(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    pub fn get_str(&self, entity_id: i32, name: &str) -> Option<&str> {
+        match self.get_field(entity_id, name)? {
+            EntityValue::Str(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn entity_count(&self) -> usize {
+        self.entities.len()
+    }
+}

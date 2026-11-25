@@ -1243,6 +1243,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cyg-client"
+version = "0.1.0"
+dependencies = [
+ "rustc-hash",
+]
+
+[[package]]
 name = "cyg-server"
 version = "0.1.0"
 dependencies = [

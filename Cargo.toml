@@ -17,6 +17,7 @@ members = [
     "crates/engine-manager",
     "crates/engine-server",
     "crates/engine-sdk",
+    "crates/cyg-client",
 ]
 
 [workspace.package]

@@ -1,0 +1,267 @@
+//! C-ABI (`extern "C"`) exports for Godot, Unity, Unreal, C/C++, and WebAssembly.
+
+use std::slice;
+
+use crate::core::{ClientEvent, ClientState};
+
+pub const EVENT_NONE: i32 = 0;
+pub const EVENT_SCHEMA_READY: i32 = 1;
+pub const EVENT_STATE_UPDATED: i32 = 2;
+pub const EVENT_ENTITY_REMOVED: i32 = 3;
+pub const EVENT_MESSAGE: i32 = 4;
+pub const EVENT_TIMED: i32 = 5;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cyg_client_alloc(len: i32) -> *mut u8 {
+    let mut buf = Vec::<u8>::with_capacity(len.max(0) as usize);
+    let ptr = buf.as_mut_ptr();
+    std::mem::forget(buf);
+    ptr
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_dealloc(ptr: *mut u8, len: i32) {
+    if !ptr.is_null() && len > 0 {
+        unsafe { drop(Vec::from_raw_parts(ptr, 0, len as usize)) };
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cyg_client_new() -> *mut ClientState {
+    Box::into_raw(Box::new(ClientState::new()))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_free(ptr: *mut ClientState) {
+    if !ptr.is_null() {
+        unsafe { drop(Box::from_raw(ptr)) };
+    }
+}
+
+unsafe fn read_slice<'a>(ptr: *const u8, len: i32) -> &'a [u8] {
+    if ptr.is_null() || len <= 0 {
+        &[]
+    } else {
+        unsafe { slice::from_raw_parts(ptr, len as usize) }
+    }
+}
+
+unsafe fn write_out(dst: *mut u8, cap: i32, src: &[u8]) -> i32 {
+    if dst.is_null() || cap < src.len() as i32 {
+        return -(src.len() as i32);
+    }
+    if !src.is_empty() {
+        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst, src.len()) };
+    }
+    src.len() as i32
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_encode_input(
+    ptr: *mut ClientState,
+    reliable: i32,
+    tick: u32,
+    in_ptr: *const u8,
+    in_len: i32,
+    out_ptr: *mut u8,
+    out_cap: i32,
+) -> i32 {
+    let Some(st) = (unsafe { ptr.as_mut() }) else {
+        return -1;
+    };
+    let payload = unsafe { read_slice(in_ptr, in_len) };
+    let encoded = st.encode_input(reliable != 0, tick, payload);
+    unsafe { write_out(out_ptr, out_cap, &encoded) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_encode_msg(
+    ptr: *mut ClientState,
+    kind_ptr: *const u8,
+    kind_len: i32,
+    in_ptr: *const u8,
+    in_len: i32,
+    out_ptr: *mut u8,
+    out_cap: i32,
+) -> i32 {
+    let Some(st) = (unsafe { ptr.as_mut() }) else {
+        return -1;
+    };
+    let kind_bytes = unsafe { read_slice(kind_ptr, kind_len) };
+    let kind = std::str::from_utf8(kind_bytes).unwrap_or("");
+    let payload = unsafe { read_slice(in_ptr, in_len) };
+    let encoded = st.encode_message(kind, payload);
+    unsafe { write_out(out_ptr, out_cap, &encoded) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_feed_packet(
+    ptr: *mut ClientState,
+    in_ptr: *const u8,
+    in_len: i32,
+) {
+    let Some(st) = (unsafe { ptr.as_mut() }) else {
+        return;
+    };
+    let raw = unsafe { read_slice(in_ptr, in_len) };
+    st.feed_packet(raw);
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_pending_events(ptr: *const ClientState) -> i32 {
+    let Some(st) = (unsafe { ptr.as_ref() }) else {
+        return 0;
+    };
+    st.pending_events() as i32
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_pop_event(
+    ptr: *mut ClientState,
+    out_a: *mut u32,
+    out_b: *mut u32,
+    out_name_ptr: *mut u8,
+    out_name_cap: i32,
+    out_name_len: *mut i32,
+    out_data_ptr: *mut u8,
+    out_data_cap: i32,
+    out_data_len: *mut i32,
+) -> i32 {
+    let Some(st) = (unsafe { ptr.as_mut() }) else {
+        return EVENT_NONE;
+    };
+    let Some(ev) = st.pop_event() else {
+        return EVENT_NONE;
+    };
+    match ev {
+        ClientEvent::SchemaReady => EVENT_SCHEMA_READY,
+        ClientEvent::StateUpdated => EVENT_STATE_UPDATED,
+        ClientEvent::EntityRemoved(eid) => {
+            if !out_a.is_null() {
+                unsafe { *out_a = eid as u32 };
+            }
+            EVENT_ENTITY_REMOVED
+        }
+        ClientEvent::Message { kind, payload } => {
+            let n_res = unsafe { write_out(out_name_ptr, out_name_cap, kind.as_bytes()) };
+            if !out_name_len.is_null() {
+                unsafe { *out_name_len = n_res };
+            }
+            let d_res = unsafe { write_out(out_data_ptr, out_data_cap, &payload) };
+            if !out_data_len.is_null() {
+                unsafe { *out_data_len = d_res };
+            }
+            EVENT_MESSAGE
+        }
+        ClientEvent::Timed {
+            server_ms,
+            input_seq,
+            payload,
+        } => {
+            if !out_a.is_null() {
+                unsafe { *out_a = server_ms };
+            }
+            if !out_b.is_null() {
+                unsafe { *out_b = input_seq };
+            }
+            let d_res = unsafe { write_out(out_data_ptr, out_data_cap, &payload) };
+            if !out_data_len.is_null() {
+                unsafe { *out_data_len = d_res };
+            }
+            EVENT_TIMED
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_get_f32(
+    ptr: *const ClientState,
+    entity_id: i32,
+    name_ptr: *const u8,
+    name_len: i32,
+    out_val: *mut f32,
+) -> i32 {
+    let Some(st) = (unsafe { ptr.as_ref() }) else {
+        return 0;
+    };
+    let Ok(name) = std::str::from_utf8(unsafe { read_slice(name_ptr, name_len) }) else {
+        return 0;
+    };
+    if let Some(v) = st.get_f32(entity_id, name) {
+        if !out_val.is_null() {
+            unsafe { *out_val = v };
+        }
+        1
+    } else {
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_get_i32(
+    ptr: *const ClientState,
+    entity_id: i32,
+    name_ptr: *const u8,
+    name_len: i32,
+    out_val: *mut i32,
+) -> i32 {
+    let Some(st) = (unsafe { ptr.as_ref() }) else {
+        return 0;
+    };
+    let Ok(name) = std::str::from_utf8(unsafe { read_slice(name_ptr, name_len) }) else {
+        return 0;
+    };
+    if let Some(v) = st.get_i32(entity_id, name) {
+        if !out_val.is_null() {
+            unsafe { *out_val = v };
+        }
+        1
+    } else {
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_get_bool(
+    ptr: *const ClientState,
+    entity_id: i32,
+    name_ptr: *const u8,
+    name_len: i32,
+    out_val: *mut i32,
+) -> i32 {
+    let Some(st) = (unsafe { ptr.as_ref() }) else {
+        return 0;
+    };
+    let Ok(name) = std::str::from_utf8(unsafe { read_slice(name_ptr, name_len) }) else {
+        return 0;
+    };
+    if let Some(v) = st.get_bool(entity_id, name) {
+        if !out_val.is_null() {
+            unsafe { *out_val = i32::from(v) };
+        }
+        1
+    } else {
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_get_str(
+    ptr: *const ClientState,
+    entity_id: i32,
+    name_ptr: *const u8,
+    name_len: i32,
+    out_ptr: *mut u8,
+    out_cap: i32,
+) -> i32 {
+    let Some(st) = (unsafe { ptr.as_ref() }) else {
+        return -1;
+    };
+    let Ok(name) = std::str::from_utf8(unsafe { read_slice(name_ptr, name_len) }) else {
+        return -1;
+    };
+    let Some(s) = st.get_str(entity_id, name) else {
+        return -1;
+    };
+    unsafe { write_out(out_ptr, out_cap, s.as_bytes()) }
+}

@@ -1,0 +1,12 @@
+[package]
+name = "cyg-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared CYG client core (C-ABI .so/.dll/.dylib for Godot/Unity/Unreal + wasm32 for Web)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rustc-hash = "2"

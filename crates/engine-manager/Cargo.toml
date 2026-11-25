@@ -1,0 +1,16 @@
+[package]
+name = "engine-manager"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Central room lifecycle, hibernation, managed thread supervisor, and tick telemetry"
+
+[dependencies]
+dashmap = "6"
+engine-bus = { path = "../engine-bus" }
+engine-config = { path = "../engine-config" }
+hdrhistogram = "7"
+parking_lot = "0.12"
+smol_str = "0.3"
+thiserror = "2"
+tracing = "0.1"

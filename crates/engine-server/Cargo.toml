@@ -1,0 +1,28 @@
+[package]
+name = "engine-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Authoritative game host, simulation loop, watchdog, and transport orchestration"
+
+[dependencies]
+axum = "0.8"
+bytes = "1.10"
+engine-bus = { path = "../engine-bus" }
+engine-config = { path = "../engine-config" }
+engine-core = { path = "../engine-core" }
+engine-manager = { path = "../engine-manager" }
+engine-net = { path = "../engine-net" }
+engine-signaling = { path = "../engine-signaling" }
+engine-wasm = { path = "../engine-wasm" }
+engine-webrtc-protocol = { path = "../engine-webrtc-protocol" }
+oneshot = "0.1"
+quanta = "0.12"
+rustc-hash = "2"
+smol_str = "0.3"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "sync", "macros", "signal"] }
+tracing = "0.1"
+
+[dev-dependencies]
+wat = "1"

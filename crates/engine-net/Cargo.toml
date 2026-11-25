@@ -1,0 +1,24 @@
+[package]
+name = "engine-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Multi-transport network plane: socket2/tokio UDP, str0m WebRTC, and concurrent peer registry"
+
+[dependencies]
+bytes = "1.12.1"
+engine-bus = { path = "../engine-bus" }
+engine-config = { path = "../engine-config" }
+engine-webrtc-protocol = { path = "../engine-webrtc-protocol" }
+futures-util = "0.3"
+quinn-proto = "0.11"
+rcgen = "0.14.10"
+rustc-hash = "2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "log"] }
+scc = "3.8"
+smol_str = "0.3"
+socket2 = { version = "0.6.5", features = ["all"] }
+str0m = "0.24.1"
+thiserror = "2"
+tokio = { version = "1", features = ["net", "sync", "time", "macros", "rt"] }
+tokio-tungstenite = "0.29"

@@ -1,0 +1,14 @@
+[package]
+name = "engine-webrtc-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WebRTC DataChannel zero-copy framing, MTU fragmentation, and quantization"
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+bytes = "1.10"
+engine-schema = { path = "../engine-schema" }
+rustc-hash = "2"
+strum.workspace = true
+thiserror = "2"

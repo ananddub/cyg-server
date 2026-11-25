@@ -1,0 +1,17 @@
+[package]
+name = "engine-physics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rapier 2D & 3D authoritative physics, JSON map loader, raycasting, and ECS sync"
+
+[dependencies]
+bevy_ecs = { version = "0.15", default-features = false }
+engine-core = { path = "../engine-core" }
+glam = "0.32"
+rapier2d = "0.36"
+rapier3d = "0.36"
+rustc-hash = "2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2"

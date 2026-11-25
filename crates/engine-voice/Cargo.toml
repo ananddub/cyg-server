@@ -1,0 +1,14 @@
+[package]
+name = "engine-voice"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "3D Spatial Proximity Voice router using engine-spatial and zero-copy Bytes"
+
+[dependencies]
+bytes = "1.10"
+engine-spatial = { path = "../engine-spatial" }
+glam = "0.32"
+rustc-hash = "2"
+serde = { version = "1.0", features = ["derive"] }
+smol_str = { version = "0.3", features = ["serde"] }

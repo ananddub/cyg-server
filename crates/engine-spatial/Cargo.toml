@@ -1,0 +1,13 @@
+[package]
+name = "engine-spatial"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Generic 2D/3D KD-Tree spatial index and hysteresis AOI filtering"
+
+[dependencies]
+engine-config = { path = "../engine-config" }
+kiddo = "6.3.0"
+rustc-hash = "2"
+serde = { version = "1.0", features = ["derive"] }
+smallvec = "1"

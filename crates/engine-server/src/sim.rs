@@ -1,0 +1,202 @@
+//! Pinned fixed-timestep simulation loop bridging `engine-bus`, `engine-core`, `engine-wasm`, and `engine-manager`.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use bytes::Bytes;
+use engine_bus::clock::mono_ns;
+use engine_bus::{Bus, FrameKind, OutFrame, PeerId, RoomSnapshot, SimCommand};
+use engine_config::SharedConfig;
+use engine_core::{FixedClock, MessageRateLimits, RateDecision};
+use engine_manager::{RoomRegistry, ThreadState, ThreadSupervisor, TickTelemetry};
+use engine_wasm::{WasmRoom, WasmRuntime};
+use rustc_hash::FxHashMap;
+use smol_str::SmolStr;
+use tracing::{info, warn};
+
+pub struct SimLoopCtx {
+    pub config: SharedConfig,
+    pub bus: Arc<Bus>,
+    pub rooms: Arc<RoomRegistry>,
+    pub wasm: Arc<WasmRuntime>,
+    pub telemetry: Arc<TickTelemetry>,
+    pub default_module_key: Option<String>,
+}
+
+struct PeerBinding {
+    player_id: i64,
+    room: SmolStr,
+}
+
+pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
+    let cfg = ctx.config.load();
+    let mut clock = FixedClock::new(cfg.tick_rate);
+    let mut rate_limits = MessageRateLimits::new(cfg.max_messages_per_second, 10);
+
+    let mut wasm_rooms: FxHashMap<SmolStr, WasmRoom> = FxHashMap::default();
+    let mut peer_bindings: FxHashMap<PeerId, PeerBinding> = FxHashMap::default();
+    let mut player_to_peer: FxHashMap<i64, PeerId> = FxHashMap::default();
+    let mut room_peers: FxHashMap<SmolStr, Vec<PeerId>> = FxHashMap::default();
+    let mut next_player_id: i64 = 1;
+
+    let epoch_deadline = cfg.watchdog.epoch_deadline_ticks;
+    let default_max_clients = cfg.max_clients;
+
+    info!(tick_rate = cfg.tick_rate, "Simulation loop started");
+
+    while !shutdown.load(Ordering::Relaxed) && !ctx.bus.is_draining() {
+        let tick_start = quanta::Instant::now();
+        let step = clock.advance();
+        let now_ms = mono_ns() / 1_000_000;
+
+        // 1. Drain control commands (BindPeer / DropPeer / Event)
+        while let Ok(cmd) = ctx.bus.commands.rx.try_recv() {
+            match cmd {
+                SimCommand::BindPeer {
+                    peer_id,
+                    room,
+                    reply,
+                } => {
+                    if ctx.rooms.get(room.as_str()).is_none() {
+                        let _ = ctx.rooms.create_room(
+                            room.clone(),
+                            "default",
+                            default_max_clients,
+                            false,
+                            now_ms,
+                        );
+                    }
+                    if !wasm_rooms.contains_key(&room)
+                        && let Some(ref key) = ctx.default_module_key
+                        && let Some(module) = ctx.wasm.get_module(key)
+                    {
+                        if let Ok(mut wr) = WasmRoom::instantiate(
+                            &ctx.wasm,
+                            &module,
+                            room.as_str(),
+                            step.tick.max(1),
+                            epoch_deadline,
+                        ) {
+                            let _ = wr.call_on_create();
+                            wasm_rooms.insert(room.clone(), wr);
+                        }
+                    }
+
+                    if ctx.rooms.join_peer(room.as_str(), now_ms).is_ok() {
+                        let pid = next_player_id;
+                        next_player_id += 1;
+                        peer_bindings.insert(
+                            peer_id.clone(),
+                            PeerBinding {
+                                player_id: pid,
+                                room: room.clone(),
+                            },
+                        );
+                        player_to_peer.insert(pid, peer_id.clone());
+                        room_peers.entry(room.clone()).or_default().push(peer_id);
+                        if let Some(wr) = wasm_rooms.get_mut(&room) {
+                            let _ = wr.call_on_join(pid as i32);
+                        }
+                        let _ = reply.send(pid);
+                    } else {
+                        let _ = reply.send(-1);
+                    }
+                }
+                SimCommand::DropPeer { peer_id } => {
+                    if let Some(binding) = peer_bindings.remove(&peer_id) {
+                        player_to_peer.remove(&binding.player_id);
+                        ctx.rooms.leave_peer(binding.room.as_str(), now_ms);
+                        if let Some(list) = room_peers.get_mut(&binding.room) {
+                            list.retain(|p| p != &peer_id);
+                        }
+                        if let Some(wr) = wasm_rooms.get_mut(&binding.room) {
+                            let _ = wr.call_on_leave(binding.player_id as i32);
+                        }
+                    }
+                }
+                SimCommand::Event { .. } => {}
+            }
+        }
+
+        // 2. Drain player inputs (rate-limited via governor)
+        while let Ok(input) = ctx.bus.inputs.rx.try_recv() {
+            let Some(peer_id) = player_to_peer.get(&input.player_id) else {
+                continue;
+            };
+            match rate_limits.check(peer_id) {
+                RateDecision::Allow => {
+                    if let Some(binding) = peer_bindings.get(peer_id)
+                        && let Some(wr) = wasm_rooms.get_mut(&binding.room)
+                    {
+                        let _ = wr.call_on_input(input.player_id as i32, &input.payload);
+                    }
+                }
+                RateDecision::Drop => continue,
+                RateDecision::Disconnect => {
+                    let _ = ctx.bus.commands.tx.try_send(SimCommand::DropPeer {
+                        peer_id: peer_id.clone(),
+                    });
+                }
+            }
+        }
+
+        // 3. Step all active WASM rooms & fan out outbound deltas
+        for (room_id, wr) in &mut wasm_rooms {
+            if let Err(err) = wr.call_on_tick(step.tick as i32, step.dt) {
+                warn!(room = %room_id, ?err, "WASM tick error");
+                continue;
+            }
+            let deltas = wr.take_deltas();
+            if deltas.is_empty() {
+                continue;
+            }
+            if let Some(peers) = room_peers.get(room_id) {
+                for delta in deltas {
+                    let shared = Bytes::from(delta);
+                    for peer_id in peers {
+                        let _ = ctx.bus.deltas.tx.try_send(OutFrame {
+                            peer_id: peer_id.clone(),
+                            kind: FrameKind::Unreliable,
+                            bytes: shared.clone(),
+                        });
+                    }
+                }
+            }
+        }
+
+        // 4. Serve one-shot snapshot fetches
+        while let Ok(req) = ctx.bus.fetches.rx.try_recv() {
+            let snap = wasm_rooms.get(&req.room).map(|wr| RoomSnapshot {
+                room: req.room.clone(),
+                backend: "wasm".into(),
+                seq: step.tick as i64,
+                bytes: wr.snapshot_memory(),
+            });
+            let _ = req.reply.send(snap);
+        }
+
+        let elapsed_us = tick_start.elapsed().as_micros() as u64;
+        ctx.telemetry.record_us(elapsed_us);
+
+        clock.pace();
+    }
+
+    for (_, mut wr) in wasm_rooms {
+        let _ = wr.call_on_dispose();
+    }
+    info!("Simulation loop exited cleanly");
+}
+
+pub fn spawn_watchdog(
+    supervisor: &ThreadSupervisor,
+    wasm: Arc<WasmRuntime>,
+    period: std::time::Duration,
+) {
+    supervisor.spawn("cyg-watchdog", move |shutdown| {
+        while !shutdown.load(Ordering::Relaxed) {
+            std::thread::sleep(period);
+            wasm.tick_epoch();
+        }
+    });
+    supervisor.mark_thread("cyg-watchdog", ThreadState::Running);
+}

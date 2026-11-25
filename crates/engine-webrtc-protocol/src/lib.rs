@@ -1,0 +1,23 @@
+//! WebRTC DataChannel zero-copy framing, MTU fragmentation, and quantization.
+
+pub mod error;
+pub mod fragment;
+pub mod frames;
+pub mod quantize;
+
+pub use engine_schema::{WireMessage, decode_wire, encode_wire};
+pub use error::ProtocolError;
+pub use fragment::{
+    DeltaFragHeader, FRAGMENT_TTL_MS, FragmentAssembler, MAX_FRAG_BODY, MAX_FRAGMENTS,
+    fragment_payload,
+};
+pub use frames::{
+    AckFrame, ChecksumFrame, FrameHeader, MAX_FRAME, Opcode, decode_frame, encode_frame,
+    is_newer_seq,
+};
+pub use quantize::{
+    ANGLE_SCALE, LEN_SCALE, dequantize_angle, dequantize_len, quantize_angle, quantize_len,
+};
+
+#[cfg(test)]
+mod tests;

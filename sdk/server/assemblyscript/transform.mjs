@@ -4,9 +4,7 @@ import {
   Node,
   NodeKind,
   Parser,
-  Source,
   SourceKind,
-  Tokenizer,
 } from "/home/das/.nvm/versions/node/v22.23.2/lib/node_modules/assemblyscript/dist/assemblyscript.js";
 
 function rebindSource(node, targetSource) {
@@ -61,6 +59,7 @@ function mapSyncMethod(kind) {
       return { tsType: "f32", sync: "_syncF32" };
     case "i32":
     case "int32":
+    case "uint32":
       return { tsType: "i32", sync: "_syncI32" };
     case "bool":
     case "boolean":
@@ -74,6 +73,7 @@ function mapReaderMethod(typeNode) {
   if (!typeNode || !typeNode.name || !typeNode.name.identifier) return null;
   switch (typeNode.name.identifier.text) {
     case "f32":
+    case "number":
       return "f32()";
     case "i32":
       return "i32()";
@@ -82,12 +82,113 @@ function mapReaderMethod(typeNode) {
     case "u8":
       return "u8()";
     case "bool":
+    case "boolean":
       return "bool()";
     case "string":
       return "str()";
     default:
       return null;
   }
+}
+
+function parseSchemaFieldExpr(expr) {
+  // Unwrap chains like `t.number().default(0).reliable()`
+  let reliable = false;
+  let defaultVal = null;
+  let cur = expr;
+  while (cur && cur.kind === NodeKind.Call) {
+    const callee = cur.expression;
+    if (callee && callee.kind === NodeKind.PropertyAccess) {
+      const method = callee.property.text;
+      if (method === "default" && cur.args && cur.args.length >= 1) {
+        const arg = cur.args[0];
+        if (arg.kind === NodeKind.Literal && arg.value !== undefined) {
+          defaultVal = String(arg.value);
+        } else if (arg.kind === NodeKind.True) {
+          defaultVal = "true";
+        } else if (arg.kind === NodeKind.False) {
+          defaultVal = "false";
+        }
+        cur = callee.expression;
+        continue;
+      }
+      if (method === "reliable") {
+        reliable = true;
+        cur = callee.expression;
+        continue;
+      }
+      if (method === "map" && cur.args && cur.args.length >= 1 && cur.args[0].kind === NodeKind.Identifier) {
+        return { kind: "map", elemType: cur.args[0].text };
+      }
+      if (method === "number" || method === "float32") {
+        return { kind: "f32", defaultVal: defaultVal ?? "0", reliable };
+      }
+      if (method === "int32" || method === "uint32" || method === "i32") {
+        return { kind: "i32", defaultVal: defaultVal ?? "0", reliable };
+      }
+      if (method === "boolean" || method === "bool") {
+        return { kind: "bool", defaultVal: defaultVal ?? "false", reliable };
+      }
+    }
+    break;
+  }
+  return null;
+}
+
+function tryTransformSchemaVar(stmt, source) {
+  if (stmt.kind !== NodeKind.Variable || !stmt.declarations || stmt.declarations.length !== 1) {
+    return null;
+  }
+  const decl = stmt.declarations[0];
+  const init = decl.initializer;
+  if (
+    !init ||
+    init.kind !== NodeKind.Call ||
+    !init.expression ||
+    init.expression.kind !== NodeKind.Identifier ||
+    init.expression.text !== "schema" ||
+    !init.args ||
+    init.args.length < 1 ||
+    init.args[0].kind !== NodeKind.Literal
+  ) {
+    return null;
+  }
+  const obj = init.args[0];
+  if (!obj.names || !obj.values) return null;
+
+  const className = decl.name.text;
+  const membersCode = [];
+  const syncAllLines = [];
+  let fieldId = 0;
+
+  for (let i = 0; i < obj.names.length; i++) {
+    const fieldName = obj.names[i].text;
+    const spec = parseSchemaFieldExpr(obj.values[i]);
+    if (!spec) continue;
+    if (spec.kind === "map") {
+      membersCode.push(`${fieldName}: MapSchema<${spec.elemType}> = new MapSchema<${spec.elemType}>();`);
+    } else {
+      const { tsType, sync } = mapSyncMethod(spec.kind);
+      const id = fieldId++;
+      const backing = `_${fieldName}`;
+      membersCode.push(`${backing}: ${tsType} = ${spec.defaultVal};`);
+      membersCode.push(`get ${fieldName}(): ${tsType} { return this.${backing}; }`);
+      membersCode.push(
+        `set ${fieldName}(v: ${tsType}) { this.${backing} = v; this.${sync}(${id}, v, ${spec.reliable}); }`
+      );
+      syncAllLines.push(`this.${sync}(${id}, this.${backing}, ${spec.reliable});`);
+    }
+  }
+
+  if (syncAllLines.length > 0) {
+    membersCode.push(`_syncAll(): void { super._syncAll(); ${syncAllLines.join(" ")} }`);
+  }
+
+  const clsStmt = parseStatements(
+    source,
+    `class ${className} extends Schema { ${membersCode.join("\n")} }`
+  )[0];
+  return clsStmt;
 }
 
 function replaceThisInNode(node, replacementName) {
@@ -120,6 +221,50 @@ function replaceThisInNode(node, replacementName) {
   return replaced;
 }
 
+function rewriteCallbackFn(fnExpr, enclosingClassName, source, messageClassesNeeded) {
+  const decl = fnExpr.declaration;
+  const sig = decl && decl.signature;
+  if (!sig || !sig.parameters || sig.parameters.length < 2) return fnExpr;
+
+  const clientParam = sig.parameters[0].name.text;
+  const msgParamNode = sig.parameters[1];
+  const msgParamName = msgParamNode.name.text;
+  const msgTypeName =
+    msgParamNode.type &&
+    msgParamNode.type.name &&
+    msgParamNode.type.name.identifier &&
+    msgParamNode.type.name.identifier.text !== "Reader"
+      ? msgParamNode.type.name.identifier.text
+      : null;
+
+  const usedThis = enclosingClassName ? replaceThisInNode(decl.body, "__cygRoom") : false;
+
+  const rawParamName = msgTypeName ? "__cygReader" : msgParamName;
+  const newFnStmt = parseStatements(
+    source,
+    `const __tmp = (${clientParam}: Client, ${rawParamName}: Reader, __cygRoomArg: Room): void => {};`
+  )[0];
+  const newFnExpr = newFnStmt.declarations[0].initializer;
+  newFnExpr.declaration.body = decl.body;
+
+  const prefix = [];
+  if (msgTypeName) {
+    messageClassesNeeded.add(msgTypeName);
+    prefix.push(
+      parseStatements(source, `const ${msgParamName} = ${msgTypeName}._decode(__cygReader);`)[0]
+    );
+  }
+  if (usedThis && enclosingClassName) {
+    prefix.push(
+      parseStatements(source, `const __cygRoom = __cygRoomArg as ${enclosingClassName};`)[0]
+    );
+  }
+  if (prefix.length > 0 && newFnExpr.declaration.body && Array.isArray(newFnExpr.declaration.body.statements)) {
+    newFnExpr.declaration.body.statements.unshift(...prefix);
+  }
+  return newFnExpr;
+}
+
 function rewriteOnMessageCalls(node, enclosingClassName, source, messageClassesNeeded) {
   if (!node || typeof node !== "object") return;
   if (Array.isArray(node)) {
@@ -136,55 +281,7 @@ function rewriteOnMessageCalls(node, enclosingClassName, source, messageClassesN
     node.args.length >= 2 &&
     node.args[1].kind === NodeKind.Function
   ) {
-    const fnExpr = node.args[1];
-    const decl = fnExpr.declaration;
-    const sig = decl && decl.signature;
-    if (sig && sig.parameters && sig.parameters.length >= 2) {
-      const clientParam = sig.parameters[0].name.text;
-      const msgParamNode = sig.parameters[1];
-      const msgParamName = msgParamNode.name.text;
-      const msgTypeName =
-        msgParamNode.type &&
-        msgParamNode.type.name &&
-        msgParamNode.type.name.identifier &&
-        msgParamNode.type.name.identifier.text !== "Reader"
-          ? msgParamNode.type.name.identifier.text
-          : null;
-
-      // Replace `this` inside callback body with `__cygRoom`
-      const usedThis = enclosingClassName ? replaceThisInNode(decl.body, "__cygRoom") : false;
-
-      // Rewrite entire callback as `(client: Client, __cygReader: Reader, __cygRoomArg: Room): void => { ... }`
-      const rawParamName = msgTypeName ? "__cygReader" : msgParamName;
-      const newFnStmt = parseStatements(
-        source,
-        `const __tmp = (${clientParam}: Client, ${rawParamName}: Reader, __cygRoomArg: Room): void => {};`
-      )[0];
-      const newFnExpr = newFnStmt.declarations[0].initializer;
-      newFnExpr.declaration.body = decl.body;
-      node.args[1] = newFnExpr;
-
-      // Prepend `const msg = MoveMsg._decode(__cygReader);` and `const __cygRoom = __cygRoomArg as ArenaRoom;`
-      const prefix = [];
-      if (msgTypeName) {
-        messageClassesNeeded.add(msgTypeName);
-        const decodeVar = parseStatements(
-          source,
-          `const ${msgParamName} = ${msgTypeName}._decode(__cygReader);`
-        )[0];
-        prefix.push(decodeVar);
-      }
-      if (usedThis && enclosingClassName) {
-        const roomVar = parseStatements(
-          source,
-          `const __cygRoom = __cygRoomArg as ${enclosingClassName};`
-        )[0];
-        prefix.push(roomVar);
-      }
-      if (prefix.length > 0 && newFnExpr.declaration.body && Array.isArray(newFnExpr.declaration.body.statements)) {
-        newFnExpr.declaration.body.statements.unshift(...prefix);
-      }
-    }
+    node.args[1] = rewriteCallbackFn(node.args[1], enclosingClassName, source, messageClassesNeeded);
   }
   for (const key of Object.keys(node)) {
     if (key === "range" || key === "parent" || key === "source") continue;
@@ -205,28 +302,81 @@ export default class CygSchemaTransform extends Transform {
       let roomClassName = null;
       let cygImportPath = null;
 
+      // Pass 1: transform `schema({ ... })` variables into `class ... extends Schema`
+      for (let i = 0; i < source.statements.length; i++) {
+        const clsStmt = tryTransformSchemaVar(source.statements[i], source);
+        if (clsStmt) {
+          source.statements[i] = clsStmt;
+        }
+      }
+
+      // Pass 2: classes, `messages = { ... }`, `onMessage(...)`, and `@type(...)`
       for (const stmt of source.statements) {
         if (stmt.kind === NodeKind.Import && stmt.path && stmt.path.value.endsWith("cyg")) {
           cygImportPath = stmt.path.value;
           if (stmt.declarations) {
             stmt.declarations = stmt.declarations.filter(
-              (d) => !(d.foreignName && d.foreignName.text === "type")
+              (d) =>
+                !(
+                  d.foreignName &&
+                  (d.foreignName.text === "type" ||
+                    d.foreignName.text === "schema" ||
+                    d.foreignName.text === "t")
+                )
             );
           }
         }
         if (stmt.kind !== NodeKind.ClassDeclaration) continue;
         classesByName.set(stmt.name.text, stmt);
 
-        if (
+        const isRoom =
           stmt.extendsType &&
           stmt.extendsType.name &&
           stmt.extendsType.name.identifier &&
-          stmt.extendsType.name.identifier.text === "Room"
-        ) {
+          stmt.extendsType.name.identifier.text === "Room";
+
+        if (isRoom) {
           roomClassName = stmt.name.text;
-          // Remove `export` from Room class to avoid AS235 warning
           stmt.flags &= ~CommonFlags.Export;
           rewriteOnMessageCalls(stmt, roomClassName, source, messageClassesNeeded);
+
+          // Handle `messages = { move: (client, message) => { ... } }`
+          const msgFieldIdx = stmt.members.findIndex(
+            (m) =>
+              m.kind === NodeKind.FieldDeclaration &&
+              m.name.text === "messages" &&
+              m.initializer &&
+              m.initializer.kind === NodeKind.Literal
+          );
+          if (msgFieldIdx !== -1) {
+            const msgObj = stmt.members[msgFieldIdx].initializer;
+            stmt.members.splice(msgFieldIdx, 1);
+
+            if (msgObj.names && msgObj.values) {
+              const onCreateStmts = [];
+              for (let j = 0; j < msgObj.names.length; j++) {
+                const msgName = msgObj.names[j].text;
+                const fnVal = msgObj.values[j];
+                if (fnVal.kind !== NodeKind.Function) continue;
+                const rewrittenFn = rewriteCallbackFn(fnVal, roomClassName, source, messageClassesNeeded);
+                const callStmt = parseStatements(source, `this.onMessage("${msgName}", __cb);`)[0];
+                callStmt.expression.args[1] = rewrittenFn;
+                onCreateStmts.push(callStmt);
+              }
+              if (onCreateStmts.length > 0) {
+                const existingOnCreate = stmt.members.find(
+                  (m) => m.kind === NodeKind.MethodDeclaration && m.name.text === "onCreate"
+                );
+                if (existingOnCreate && existingOnCreate.body && existingOnCreate.body.statements) {
+                  existingOnCreate.body.statements.unshift(...onCreateStmts);
+                } else {
+                  const onCreateMethod = parseMember(source, stmt, `onCreate(): void {}`);
+                  onCreateMethod.body.statements.push(...onCreateStmts);
+                  stmt.members.push(onCreateMethod);
+                }
+              }
+            }
+          }
         }
 
         // @type(...) fields -> getters/setters + `_syncAll()`
@@ -280,7 +430,7 @@ export default class CygSchemaTransform extends Transform {
         }
       }
 
-      // Generate `static _decode(r: Reader): MsgClass` for any message class used in onMessage
+      // Generate `static _decode(r: Reader): MsgClass` for any message class used in onMessage/messages
       for (const msgName of messageClassesNeeded) {
         const cls = classesByName.get(msgName);
         if (!cls) continue;

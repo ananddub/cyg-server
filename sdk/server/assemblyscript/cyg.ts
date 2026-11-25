@@ -217,9 +217,15 @@ export class Client {
     this.sessionId = id.toString();
   }
 
-  send(type: string, data: Uint8Array): void {
+  send<T = Uint8Array>(type: string, data: T): void {
     const k = String.UTF8.encode(type);
-    _sendMsg(this.id, changetype<usize>(k), k.byteLength, data.dataStart, data.byteLength);
+    if (isString<T>()) {
+      const buf = String.UTF8.encode(changetype<string>(data));
+      _sendMsg(this.id, changetype<usize>(k), k.byteLength, changetype<usize>(buf), buf.byteLength);
+    } else {
+      const arr = changetype<Uint8Array>(data);
+      _sendMsg(this.id, changetype<usize>(k), k.byteLength, arr.dataStart, arr.byteLength);
+    }
   }
 
   sendRaw(data: Uint8Array, reliable: bool = true): void {
@@ -296,10 +302,12 @@ export class RoomCtx {
   readonly physics: PhysicsCtx = new PhysicsCtx();
 }
 
+export type Messages = i32;
 export type MessageHandler = (client: Client, msg: Reader, room: Room) => void;
 
 export class Room {
   readonly ctx: RoomCtx = new RoomCtx();
+  maxClients: i32 = 16;
   protected clients: Map<i32, Client> = new Map<i32, Client>();
   private msgHandlers: Map<string, MessageHandler> = new Map<string, MessageHandler>();
 
@@ -314,9 +322,15 @@ export class Room {
     this.msgHandlers.set(type, handler);
   }
 
-  broadcast(type: string, data: Uint8Array): void {
+  broadcast<T = Uint8Array>(type: string, data: T): void {
     const k = String.UTF8.encode(type);
-    _emitMsg(changetype<usize>(k), k.byteLength, data.dataStart, data.byteLength);
+    if (isString<T>()) {
+      const buf = String.UTF8.encode(changetype<string>(data));
+      _emitMsg(changetype<usize>(k), k.byteLength, changetype<usize>(buf), buf.byteLength);
+    } else {
+      const arr = changetype<Uint8Array>(data);
+      _emitMsg(changetype<usize>(k), k.byteLength, arr.dataStart, arr.byteLength);
+    }
   }
 
   broadcastRaw(data: Uint8Array, reliable: bool = false): void {

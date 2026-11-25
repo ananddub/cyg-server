@@ -55,3 +55,4 @@ engine-manager = { path = "crates/engine-manager" }
 lto = "fat"
 codegen-units = 1
 panic = "abort"
+strip = "symbols"

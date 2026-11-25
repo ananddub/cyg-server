@@ -1,7 +1,6 @@
 //! Pure Rust client protocol, schema descriptor, zero-alloc u8-keyed state cache, and timed-sync core.
 
-use std::collections::VecDeque;
-
+use arrayvec::ArrayVec;
 use bytemuck::{Pod, Zeroable, bytes_of};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -64,7 +63,7 @@ pub struct ClientState {
     fields: FxHashMap<u8, FieldMeta>,
     fields_by_name: FxHashMap<SmolStr, u8>,
     entities: FxHashMap<i32, FxHashMap<u8, EntityValue>>,
-    events: VecDeque<ClientEvent>,
+    events: ArrayVec<ClientEvent, 64>,
     pub prediction: PredictionState,
     pub interp: InterpBuffer,
     #[cfg(not(target_arch = "wasm32"))]
@@ -84,12 +83,19 @@ impl ClientState {
             fields: FxHashMap::default(),
             fields_by_name: FxHashMap::default(),
             entities: FxHashMap::default(),
-            events: VecDeque::new(),
+            events: ArrayVec::new(),
             prediction: PredictionState::new(),
             interp: InterpBuffer::default(),
             #[cfg(not(target_arch = "wasm32"))]
             udp: None,
         }
+    }
+
+    fn push_event(&mut self, ev: ClientEvent) {
+        if self.events.is_full() {
+            self.events.remove(0);
+        }
+        self.events.push(ev);
     }
 
     fn next_seq(&mut self) -> u16 {
@@ -173,7 +179,7 @@ impl ClientState {
                 }
                 let kind = String::from_utf8_lossy(&body[3..3 + k_len]).into_owned();
                 let payload = body[3 + k_len..].to_vec();
-                self.events.push_back(ClientEvent::Message { kind, payload });
+                self.push_event(ClientEvent::Message { kind, payload });
             }
             TAG_STATE_TIMED => {
                 if body.len() < 9 {
@@ -188,7 +194,7 @@ impl ClientState {
                     let sz = f32::from_le_bytes([payload[8], payload[9], payload[10], payload[11]]);
                     self.prediction.reconcile(input_seq, sx, sy, sz);
                 }
-                self.events.push_back(ClientEvent::Timed {
+                self.push_event(ClientEvent::Timed {
                     server_ms,
                     input_seq,
                     payload,
@@ -215,7 +221,7 @@ impl ClientState {
                 self.fields.insert(id, FieldMeta { kind, name: sname });
             }
         }
-        self.events.push_back(ClientEvent::SchemaReady);
+        self.push_event(ClientEvent::SchemaReady);
     }
 
     fn apply_state_delta(&mut self, buf: &[u8]) {
@@ -230,7 +236,7 @@ impl ClientState {
                 let eid = i32::from_le_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]);
                 pos += 4;
                 self.entities.remove(&eid);
-                self.events.push_back(ClientEvent::EntityRemoved(eid));
+                self.push_event(ClientEvent::EntityRemoved(eid));
             } else if op == OP_UPSERT {
                 if pos + 6 > buf.len() {
                     break;
@@ -287,11 +293,15 @@ impl ClientState {
                 break;
             }
         }
-        self.events.push_back(ClientEvent::StateUpdated);
+        self.push_event(ClientEvent::StateUpdated);
     }
 
     pub fn pop_event(&mut self) -> Option<ClientEvent> {
-        self.events.pop_front()
+        if self.events.is_empty() {
+            None
+        } else {
+            Some(self.events.remove(0))
+        }
     }
 
     pub fn pending_events(&self) -> usize {

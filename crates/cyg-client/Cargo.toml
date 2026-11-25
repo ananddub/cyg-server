@@ -9,6 +9,7 @@ description = "Shared CYG client core (C-ABI .so/.dll/.dylib for Godot/Unity/Unr
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+arrayvec = "0.7"
 bytemuck = { version = "1", features = ["derive"] }
 rustc-hash = "2"
 smallvec = "1"

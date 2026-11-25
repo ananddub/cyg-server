@@ -1256,6 +1256,7 @@ dependencies = [
 name = "cyg-client"
 version = "0.1.0"
 dependencies = [
+ "arrayvec",
  "bytemuck",
  "csbindgen",
  "rustc-hash",

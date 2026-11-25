@@ -63,6 +63,8 @@ unsafe extern "C" {
         radius: f32,
     ) -> i32;
     fn host_physics3d_step(dt: f32);
+    fn host_nav_init_grid(w: i32, h: i32) -> i32;
+    fn host_nav_set_blocked(x: i32, y: i32, blocked: i32);
     fn host_nav_find_path(
         sx: i32,
         sy: i32,
@@ -134,6 +136,10 @@ mod stubs {
         1
     }
     pub(super) unsafe fn host_physics3d_step(_: f32) {}
+    pub(super) unsafe fn host_nav_init_grid(_: i32, _: i32) -> i32 {
+        0
+    }
+    pub(super) unsafe fn host_nav_set_blocked(_: i32, _: i32, _: i32) {}
     pub(super) unsafe fn host_nav_find_path(_: i32, _: i32, _: i32, _: i32, _: *mut i32, _: i32) -> i32 {
         0
     }
@@ -321,6 +327,16 @@ pub fn physics3d_raycast(
     _max_toi: f32,
 ) -> RayHit {
     RayHit::default()
+}
+
+#[inline]
+pub fn nav_init_grid(w: i32, h: i32) -> bool {
+    unsafe { host_nav_init_grid(w, h) != 0 }
+}
+
+#[inline]
+pub fn nav_set_blocked(x: i32, y: i32, blocked: bool) {
+    unsafe { host_nav_set_blocked(x, y, i32::from(blocked)) };
 }
 
 pub fn nav_find_path(sx: i32, sy: i32, gx: i32, gy: i32) -> Vec<i32> {

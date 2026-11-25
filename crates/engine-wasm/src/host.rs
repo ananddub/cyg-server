@@ -631,6 +631,38 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
 
     linker.func_wrap(
         ENV,
+        "host_nav_init_grid",
+        |mut caller: Caller<'_, HostState>, w: i32, h: i32| -> i32 {
+            if !caller.data().nav_2d_enabled || w <= 0 || h <= 0 {
+                return 0;
+            }
+            let Some(len) = (w as usize).checked_mul(h as usize) else {
+                return 0;
+            };
+            if len > 4096 * 4096 {
+                return 0;
+            }
+            caller.data_mut().nav_grid2d =
+                Some(engine_nav::NavGrid2D::new(w as usize, h as usize, vec![0u8; len]));
+            1
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_nav_set_blocked",
+        |mut caller: Caller<'_, HostState>, x: i32, y: i32, blocked: i32| {
+            let Some(ref mut grid) = caller.data_mut().nav_grid2d else {
+                return;
+            };
+            if x >= 0 && y >= 0 && x < grid.width && y < grid.height {
+                grid.solid[(y * grid.width + x) as usize] = u8::from(blocked != 0);
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
         "host_nav_find_path",
         |mut caller: Caller<'_, HostState>,
          sx: i32,

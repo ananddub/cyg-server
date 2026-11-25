@@ -66,6 +66,15 @@ declare function _physicsSpawn(entityId: i32, kind: i32, x: f32, y: f32, radius:
 @external("env", "host_physics_step")
 declare function _physicsStep(dt: f32): void;
 
+@external("env", "host_nav_init_grid")
+declare function _navInitGrid(w: i32, h: i32): i32;
+
+@external("env", "host_nav_set_blocked")
+declare function _navSetBlocked(x: i32, y: i32, blocked: i32): void;
+
+@external("env", "host_nav_find_path")
+declare function _navFindPath(sx: i32, sy: i32, gx: i32, gy: i32, outPtr: usize, maxPoints: i32): i32;
+
 @external("env", "host_clock_ticks")
 declare function _clockTicks(): i32;
 
@@ -439,12 +448,31 @@ export class RewindCtx {
   }
 }
 
+export class NavCtx {
+  initGrid(w: i32, h: i32): bool {
+    return _navInitGrid(w, h) != 0;
+  }
+
+  setBlocked(x: i32, y: i32, blocked: bool): void {
+    _navSetBlocked(x, y, blocked ? 1 : 0);
+  }
+
+  findPath(sx: i32, sy: i32, gx: i32, gy: i32, maxPoints: i32 = 128): Int32Array {
+    if (maxPoints <= 0) return new Int32Array(0);
+    const buf = new Int32Array(maxPoints * 2);
+    const pts = _navFindPath(sx, sy, gx, gy, buf.dataStart, maxPoints);
+    if (pts <= 0) return new Int32Array(0);
+    return buf.slice(0, pts * 2);
+  }
+}
+
 export class RoomCtx {
   readonly log: LogCtx = new LogCtx();
   readonly rng: RngCtx = new RngCtx();
   readonly spatial: SpatialCtx = new SpatialCtx();
   readonly physics: PhysicsCtx = new PhysicsCtx();
   readonly rewind: RewindCtx = new RewindCtx();
+  readonly nav: NavCtx = new NavCtx();
 
   clockTicks(): i32 {
     return _clockTicks();

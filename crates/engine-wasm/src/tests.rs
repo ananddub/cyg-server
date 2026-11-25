@@ -308,3 +308,56 @@ fn optional_subsystems_are_none_by_default() {
     assert!(h.rewind.is_none());
     assert!(h.nav_grid2d.is_none());
 }
+
+#[test]
+fn core_wasm_nav_grid_respects_feature_flag() {
+    let mut cfg = GameConfig::default();
+    cfg.wasm_pooling = false;
+    let rt = WasmRuntime::new(&cfg).expect("runtime");
+
+    let wat = r#"
+        (module
+            (import "env" "host_nav_init_grid" (func $init (param i32 i32) (result i32)))
+            (import "env" "host_nav_set_blocked" (func $block (param i32 i32 i32)))
+            (import "env" "host_nav_find_path" (func $find (param i32 i32 i32 i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (global $ok (mut i32) (i32.const 0))
+            (global $pts (mut i32) (i32.const 0))
+            (func (export "on_create")
+                (global.set $ok (call $init (i32.const 8) (i32.const 8)))
+                (call $block (i32.const 1) (i32.const 0) (i32.const 1))
+                (global.set $pts (call $find (i32.const 0) (i32.const 0) (i32.const 3) (i32.const 0) (i32.const 0) (i32.const 32)))
+            )
+            (func (export "on_tick") (param i32 f32)
+                (i32.store (i32.const 512) (global.get $ok))
+                (i32.store (i32.const 516) (global.get $pts))
+            )
+        )
+    "#;
+
+    let module = rt.compile_and_cache("nav_test", wat.as_bytes()).expect("compile");
+
+    // Disabled by default: init returns 0, nav_grid2d stays None, find returns 0.
+    let mut room_off = WasmRoom::instantiate(&rt, &module, "r-nav-off", 1, 4).expect("spawn off");
+    room_off.call_on_create().expect("on_create off");
+    room_off.call_on_tick(1, 0.016).expect("tick off");
+    assert!(room_off.host().nav_grid2d.is_none());
+
+    // Enabled via FeaturesConfig: init returns 1, blocks tile (1, 0), finds path.
+    let mut cfg_on = GameConfig::default();
+    cfg_on.wasm_pooling = false;
+    cfg_on.features.nav_2d = true;
+    let rt_on = WasmRuntime::new(&cfg_on).expect("runtime on");
+    let module_on = rt_on.compile_and_cache("nav_test_on", wat.as_bytes()).expect("compile on");
+    let mut room_on = WasmRoom::instantiate(&rt_on, &module_on, "r-nav-on", 1, 4).expect("spawn on");
+    room_on.call_on_create().expect("on_create on");
+    room_on.call_on_tick(1, 0.016).expect("tick on");
+    let grid = room_on.host().nav_grid2d.as_ref().expect("nav_grid2d allocated");
+    assert_eq!(grid.width, 8);
+    assert_eq!(grid.height, 8);
+    assert!(!grid.is_walkable(1, 0));
+    assert!(grid.is_walkable(0, 0));
+    let path = grid.find_path_8dir((0, 0), (3, 0)).expect("path around block");
+    assert!(!path.contains(&(1, 0)));
+    assert_eq!(path.last().copied(), Some((3, 0)));
+}

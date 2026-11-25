@@ -46,6 +46,7 @@ pub struct HostState {
     pub spatial3d: Option<SpatialIndex3D>,
     pub physics2d: Option<PhysicsWorld2D>,
     pub physics3d: Option<PhysicsWorld3D>,
+    pub nav_2d_enabled: bool,
     pub nav_grid2d: Option<NavGrid2D>,
     pub outbound_deltas: Vec<OutboundDelta>,
     pub entity_fields: BTreeMap<(i32, u8), TrackedField>,
@@ -105,6 +106,7 @@ impl HostState {
             physics3d: features
                 .physics_3d
                 .then(|| PhysicsWorld3D::new(Vec3::ZERO, 1.0 / 60.0)),
+            nav_2d_enabled: features.nav_2d,
             nav_grid2d: None,
             outbound_deltas: Vec::new(),
             entity_fields: BTreeMap::new(),

@@ -103,3 +103,42 @@ fn ffi_c_abi_roundtrip() {
 
     unsafe { cyg_client_free(ptr) };
 }
+
+#[test]
+fn prediction_reconciliation_smooth_decay_and_interp() {
+    let ptr = cyg_client_new();
+
+    // Predict 3 inputs: seq 1, 2, 3 (dx=10, dt=0.1 => +1.0 each, total x=3.0)
+    unsafe {
+        cyg_client_predict_input(ptr, 1, 10.0, 0.0, 0.0, 0.1);
+        cyg_client_predict_input(ptr, 2, 10.0, 0.0, 0.0, 0.1);
+        cyg_client_predict_input(ptr, 3, 10.0, 0.0, 0.0, 0.1);
+    }
+
+    // Server acks seq=1 at authoritative x=0.8 (0.2 behind predicted 1.0)
+    // Remaining unacked inputs (2, 3) replay +2.0 => reconciled pos = 2.8, error_offset = +0.2
+    unsafe { cyg_client_reconcile(ptr, 1, 0.8, 0.0, 0.0) };
+
+    let mut xyz = [0.0f32; 3];
+    unsafe { cyg_client_step_visual(ptr, 0.0, 10.0, xyz.as_mut_ptr()) };
+    assert!((xyz[0] - 3.0).abs() < 1e-4);
+
+    // Smooth visual decay converges toward 2.8
+    for _ in 0..30 {
+        unsafe { cyg_client_step_visual(ptr, 0.05, 10.0, xyz.as_mut_ptr()) };
+    }
+    assert!((xyz[0] - 2.8).abs() < 1e-3);
+
+    // Remote entity interpolation
+    unsafe {
+        cyg_client_interp_push(ptr, 99, 100, 0.0, 0.0, 0.0);
+        cyg_client_interp_push(ptr, 99, 200, 10.0, 20.0, 0.0);
+    }
+    let mut rpos = [0.0f32; 3];
+    let hit = unsafe { cyg_client_interp_sample(ptr, 99, 150.0, rpos.as_mut_ptr()) };
+    assert_eq!(hit, 1);
+    assert!((rpos[0] - 5.0).abs() < 1e-4);
+    assert!((rpos[1] - 10.0).abs() < 1e-4);
+
+    unsafe { cyg_client_free(ptr) };
+}

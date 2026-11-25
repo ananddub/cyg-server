@@ -90,6 +90,46 @@ int32_t cyg_client_get_str(
     int32_t out_cap
 );
 
+void cyg_client_predict_input(
+    CygClientState* client,
+    uint32_t seq,
+    float dx,
+    float dy,
+    float dz,
+    float dt
+);
+
+void cyg_client_reconcile(
+    CygClientState* client,
+    uint32_t ack_seq,
+    float server_x,
+    float server_y,
+    float server_z
+);
+
+void cyg_client_step_visual(
+    CygClientState* client,
+    float dt,
+    float decay_rate,
+    float* out_xyz
+);
+
+void cyg_client_interp_push(
+    CygClientState* client,
+    int32_t entity_id,
+    uint32_t server_ms,
+    float x,
+    float y,
+    float z
+);
+
+int32_t cyg_client_interp_sample(
+    const CygClientState* client,
+    int32_t entity_id,
+    float render_ms,
+    float* out_xyz
+);
+
 #ifdef __cplusplus
 }
 #endif

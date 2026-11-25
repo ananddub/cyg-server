@@ -4,6 +4,8 @@ use std::collections::VecDeque;
 
 use rustc_hash::FxHashMap;
 
+use crate::prediction::{InterpBuffer, PredictionState};
+
 pub const OPCODE_INPUT: u8 = 1;
 pub const OPCODE_DELTA: u8 = 3;
 
@@ -50,6 +52,8 @@ pub struct ClientState {
     fields: FxHashMap<u8, FieldMeta>,
     entities: FxHashMap<i32, FxHashMap<String, EntityValue>>,
     events: VecDeque<ClientEvent>,
+    pub prediction: PredictionState,
+    pub interp: InterpBuffer,
 }
 
 impl Default for ClientState {
@@ -65,6 +69,8 @@ impl ClientState {
             fields: FxHashMap::default(),
             entities: FxHashMap::default(),
             events: VecDeque::new(),
+            prediction: PredictionState::new(),
+            interp: InterpBuffer::default(),
         }
     }
 
@@ -137,6 +143,12 @@ impl ClientState {
                 let server_ms = u32::from_le_bytes([body[1], body[2], body[3], body[4]]);
                 let input_seq = u32::from_le_bytes([body[5], body[6], body[7], body[8]]);
                 let payload = body[9..].to_vec();
+                if payload.len() >= 12 {
+                    let sx = f32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                    let sy = f32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
+                    let sz = f32::from_le_bytes([payload[8], payload[9], payload[10], payload[11]]);
+                    self.prediction.reconcile(input_seq, sx, sy, sz);
+                }
                 self.events.push_back(ClientEvent::Timed {
                     server_ms,
                     input_seq,

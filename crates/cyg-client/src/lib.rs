@@ -2,8 +2,10 @@
 
 pub mod core;
 pub mod ffi;
+pub mod prediction;
 
 pub use core::{ClientEvent, ClientState, EntityValue, FieldMeta};
+pub use prediction::{EntitySnapshot, InterpBuffer, PredictedInput, PredictionState};
 
 #[cfg(test)]
 mod tests;

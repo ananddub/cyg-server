@@ -691,5 +691,15 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         },
     )?;
 
+    linker.func_wrap(
+        ENV,
+        "host_register_schema",
+        |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| {
+            if let Some(bytes) = read_guest(&mut caller, ptr, len) {
+                caller.data_mut().schema_descriptor = Some(bytes);
+            }
+        },
+    )?;
+
     Ok(())
 }

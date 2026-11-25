@@ -140,7 +140,25 @@ function parseSchemaFieldExpr(expr) {
   return null;
 }
 
-function tryTransformSchemaVar(stmt, source) {
+function mapKindCode(kind) {
+  switch (kind) {
+    case "i32":
+    case "int32":
+    case "uint32":
+      return 1;
+    case "f32":
+    case "number":
+    case "float32":
+      return 2;
+    case "bool":
+    case "boolean":
+      return 3;
+    default:
+      return 2;
+  }
+}
+
+function tryTransformSchemaVar(stmt, source, schemaFieldsOut) {
   if (stmt.kind !== NodeKind.Variable || !stmt.declarations || stmt.declarations.length !== 1) {
     return null;
   }
@@ -175,6 +193,7 @@ function tryTransformSchemaVar(stmt, source) {
     } else {
       const { tsType, sync } = mapSyncMethod(spec.kind);
       const id = fieldId++;
+      schemaFieldsOut.push(`${id}:${mapKindCode(spec.kind)}:${fieldName}`);
       const backing = `_${fieldName}`;
       membersCode.push(`${backing}: ${tsType} = ${spec.defaultVal};`);
       membersCode.push(`get ${fieldName}(): ${tsType} { return this.${backing}; }`);
@@ -304,12 +323,13 @@ export default class CygSchemaTransform extends Transform {
 
       const messageClassesNeeded = new Set();
       const classesByName = new Map();
+      const schemaFields = [];
       let roomClassName = null;
       let cygImportPath = null;
 
       // Pass 1: transform `schema({ ... })` variables into `class ... extends Schema`
       for (let i = 0; i < source.statements.length; i++) {
-        const clsStmt = tryTransformSchemaVar(source.statements[i], source);
+        const clsStmt = tryTransformSchemaVar(source.statements[i], source, schemaFields);
         if (clsStmt) {
           source.statements[i] = clsStmt;
         }
@@ -505,9 +525,12 @@ export default class CygSchemaTransform extends Transform {
 
       // Auto-mount Room and export WASM hooks in entry file
       if (roomClassName && cygImportPath && source.sourceKind === SourceKind.UserEntry) {
+        const schemaCall =
+          schemaFields.length > 0 ? `__cygRegisterSchema("${schemaFields.join(",")}");` : "";
         const injected = parseStatements(
           source,
-          `import { Reader, mountRoom as __cygMount } from "${cygImportPath}";
+          `import { Reader, mountRoom as __cygMount, _registerSchemaDesc as __cygRegisterSchema } from "${cygImportPath}";
+           ${schemaCall}
            __cygMount(new ${roomClassName}());
            export { alloc, on_create, on_join, on_tick, on_input, on_leave, on_dispose } from "${cygImportPath}";`
         );

@@ -87,6 +87,14 @@ declare function _rewindAtRtt(entityId: i32, playerId: i32, tickRate: f32, outPt
 @external("env", "host_rewind_remove")
 declare function _rewindRemove(entityId: i32): void;
 
+@external("env", "host_register_schema")
+declare function _registerSchema(ptr: usize, len: i32): void;
+
+export function _registerSchemaDesc(desc: string): void {
+  const buf = String.UTF8.encode(desc);
+  _registerSchema(changetype<usize>(buf), buf.byteLength);
+}
+
 // --- Schema & MapSchema (Colyseus-style State) ---
 
 let _nextEntityId: i32 = 1;

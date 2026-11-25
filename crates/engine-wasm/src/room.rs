@@ -141,6 +141,10 @@ impl WasmRoom {
         host.peer_jitter_ms.insert(player_id, jitter_ms);
     }
 
+    pub fn schema_descriptor(&self) -> Option<&[u8]> {
+        self.store.data().schema_descriptor.as_deref()
+    }
+
     pub fn call_on_input(&mut self, player_id: i32, payload: &[u8]) -> Result<(), WasmError> {
         let Some(ref on_input) = self.on_input_fn else {
             return Ok(());

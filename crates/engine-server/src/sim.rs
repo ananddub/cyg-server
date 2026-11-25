@@ -104,6 +104,16 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
                         if let Some(br) = builtin_rooms.get_mut(&room) {
                             br.on_join(&ctx.bus, &ctx.rooms, &peer_id, step.tick);
                         } else if let Some(wr) = wasm_rooms.get_mut(&room) {
+                            if let Some(desc) = wr.schema_descriptor() {
+                                let mut frame = Vec::with_capacity(1 + desc.len());
+                                frame.push(0x04); // TAG_SCHEMA_DESCRIPTOR
+                                frame.extend_from_slice(desc);
+                                let _ = ctx.bus.deltas.tx.try_send(OutFrame {
+                                    peer_id: peer_id.clone(),
+                                    kind: FrameKind::Reliable,
+                                    bytes: Bytes::from(frame),
+                                });
+                            }
                             let _ = wr.call_on_join(pid as i32);
                         }
                         let _ = reply.send(pid);

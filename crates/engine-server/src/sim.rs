@@ -126,6 +126,17 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
                     }
                 }
                 SimCommand::Event { .. } => {}
+                SimCommand::PeerRtt {
+                    peer_id,
+                    rtt_ms,
+                    jitter_ms,
+                } => {
+                    if let Some(binding) = peer_bindings.get(&peer_id)
+                        && let Some(wr) = wasm_rooms.get_mut(&binding.room)
+                    {
+                        wr.set_peer_rtt(binding.player_id as i32, rtt_ms, jitter_ms);
+                    }
+                }
             }
         }
 

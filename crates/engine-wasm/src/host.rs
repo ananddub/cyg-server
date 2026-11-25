@@ -1,7 +1,8 @@
 //! Core WASM (`env`) host function bindings for AssemblyScript, Rust, C/C++, and other guests.
 
+use engine_core::{EntityId, TransformSnapshot};
 use engine_physics::{BodyKind, ColliderShape2D, ColliderShape3D};
-use glam::{Vec2, Vec3};
+use glam::{Quat, Vec2, Vec3};
 use tracing::{debug, error, info, trace, warn};
 use wasmtime::{Caller, Extern, Linker, Result as WasmtimeResult};
 
@@ -592,6 +593,101 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
             let max_i32s = max_points.saturating_mul(2);
             let written = write_guest_i32s(&mut caller, out_ptr, max_i32s, &flat);
             written / 2
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_clock_ticks",
+        |caller: Caller<'_, HostState>| -> i32 { caller.data().tick },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_clock_ms",
+        |caller: Caller<'_, HostState>| -> f64 { caller.data().clock_ms },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_client_rtt",
+        |caller: Caller<'_, HostState>, player_id: i32| -> f32 {
+            caller.data().peer_rtt_ms.get(&player_id).copied().unwrap_or(0.0)
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_client_jitter",
+        |caller: Caller<'_, HostState>, player_id: i32| -> f32 {
+            caller.data().peer_jitter_ms.get(&player_id).copied().unwrap_or(0.0)
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_rewind_record",
+        |mut caller: Caller<'_, HostState>, entity_id: i32, x: f32, y: f32, z: f32| {
+            let tick = caller.data().tick.max(0) as u64;
+            caller.data_mut().rewind.record(
+                EntityId(entity_id as u32),
+                TransformSnapshot::new(tick, Vec3::new(x, y, z), Quat::IDENTITY),
+            );
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_rewind_sample",
+        |mut caller: Caller<'_, HostState>,
+         entity_id: i32,
+         target_tick: f32,
+         out_ptr: i32|
+         -> i32 {
+            let Some(snap) = caller.data().rewind.sample(EntityId(entity_id as u32), target_tick)
+            else {
+                return 0;
+            };
+            let mut bytes = [0u8; 12];
+            bytes[0..4].copy_from_slice(&snap.pos.x.to_le_bytes());
+            bytes[4..8].copy_from_slice(&snap.pos.y.to_le_bytes());
+            bytes[8..12].copy_from_slice(&snap.pos.z.to_le_bytes());
+            i32::from(write_guest(&mut caller, out_ptr, &bytes))
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_rewind_at_rtt",
+        |mut caller: Caller<'_, HostState>,
+         entity_id: i32,
+         player_id: i32,
+         tick_rate: f32,
+         out_ptr: i32|
+         -> i32 {
+            let target_tick = {
+                let host = caller.data();
+                let rtt_ms = host.peer_rtt_ms.get(&player_id).copied().unwrap_or(0.0);
+                let back_ticks = (rtt_ms.max(0.0) / 1000.0) * tick_rate.max(1.0);
+                (host.tick as f32 - back_ticks).max(0.0)
+            };
+            let Some(snap) = caller.data().rewind.sample(EntityId(entity_id as u32), target_tick)
+            else {
+                return 0;
+            };
+            let mut bytes = [0u8; 12];
+            bytes[0..4].copy_from_slice(&snap.pos.x.to_le_bytes());
+            bytes[4..8].copy_from_slice(&snap.pos.y.to_le_bytes());
+            bytes[8..12].copy_from_slice(&snap.pos.z.to_le_bytes());
+            i32::from(write_guest(&mut caller, out_ptr, &bytes))
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_rewind_remove",
+        |mut caller: Caller<'_, HostState>, entity_id: i32| {
+            caller.data_mut().rewind.remove(EntityId(entity_id as u32));
         },
     )?;
 

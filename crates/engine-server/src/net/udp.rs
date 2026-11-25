@@ -45,10 +45,13 @@ pub(crate) fn handle_udp(
             if payload.len() >= AckFrame::SIZE
                 && let Ok(ack) = AckFrame::from_bytes(&payload[..AckFrame::SIZE])
             {
-                reliable_udp
-                    .entry(peer_id)
-                    .or_default()
-                    .on_ack_at(ack.ack_seq, ack.ack_bitfield, now_ms);
+                let rel = reliable_udp.entry(peer_id.clone()).or_default();
+                rel.on_ack_at(ack.ack_seq, ack.ack_bitfield, now_ms);
+                let _ = bus.commands.tx.try_send(engine_bus::SimCommand::PeerRtt {
+                    peer_id,
+                    rtt_ms: rel.srtt_ms() as f32,
+                    jitter_ms: rel.rttvar_ms() as f32,
+                });
             }
             return;
         }

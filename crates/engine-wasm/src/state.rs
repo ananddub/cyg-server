@@ -2,11 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use engine_core::RoomRng;
+use engine_core::{RewindManager, RoomRng};
 use engine_nav::NavGrid2D;
 use engine_physics::{PhysicsWorld2D, PhysicsWorld3D};
 use engine_spatial::{SpatialIndex2D, SpatialIndex3D};
 use glam::{Vec2, Vec3};
+use rustc_hash::FxHashMap;
 use wasmtime::{StoreLimits, StoreLimitsBuilder};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -32,7 +33,12 @@ pub struct OutboundDelta {
 
 pub struct HostState {
     pub room_id: String,
+    pub tick: i32,
+    pub clock_ms: f64,
     pub rng: RoomRng,
+    pub rewind: RewindManager,
+    pub peer_rtt_ms: FxHashMap<i32, f32>,
+    pub peer_jitter_ms: FxHashMap<i32, f32>,
     pub spatial2d: SpatialIndex2D,
     pub spatial3d: SpatialIndex3D,
     pub physics2d: PhysicsWorld2D,
@@ -60,7 +66,12 @@ impl HostState {
             .build();
         Self {
             room_id: room_id.into(),
+            tick: 0,
+            clock_ms: 0.0,
             rng: RoomRng::from_u64(seed),
+            rewind: RewindManager::new(128),
+            peer_rtt_ms: FxHashMap::default(),
+            peer_jitter_ms: FxHashMap::default(),
             spatial2d: SpatialIndex2D::new(),
             spatial3d: SpatialIndex3D::new(),
             physics2d: PhysicsWorld2D::new(Vec2::ZERO, 1.0 / 60.0),

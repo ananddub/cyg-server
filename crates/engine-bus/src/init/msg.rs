@@ -112,4 +112,9 @@ pub enum SimCommand {
         target: Option<PeerId>,
         bytes: Vec<u8>,
     },
+    PeerRtt {
+        peer_id: PeerId,
+        rtt_ms: f32,
+        jitter_ms: f32,
+    },
 }

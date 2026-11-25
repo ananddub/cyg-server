@@ -227,3 +227,51 @@ fn core_wasm_runs_colyseus_style_assemblyscript_room() {
         d.data == [0x02, 4, 0, b'c', b'h', b'a', b't', b'1', b' ', b'l', b'e', b'f', b't', b'.']
     }));
 }
+
+#[test]
+fn core_wasm_rewind_clock_and_rtt() {
+    let mut cfg = GameConfig::default();
+    cfg.wasm_pooling = false;
+    let rt = WasmRuntime::new(&cfg).expect("runtime");
+
+    let wat = r#"
+        (module
+            (import "env" "host_clock_ticks" (func $ticks (result i32)))
+            (import "env" "host_clock_ms" (func $ms (result f64)))
+            (import "env" "host_client_rtt" (func $rtt (param i32) (result f32)))
+            (import "env" "host_client_jitter" (func $jitter (param i32) (result f32)))
+            (import "env" "host_rewind_record" (func $rec (param i32 f32 f32 f32)))
+            (import "env" "host_rewind_at_rtt" (func $rew_rtt (param i32 i32 f32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (func (export "on_tick") (param $tick i32) (param $dt f32)
+                (call $rec (i32.const 10) (f32.convert_i32_s (call $ticks)) (f32.const 0.0) (f32.const 0.0))
+                (if (i32.eq (local.get $tick) (i32.const 10))
+                    (then
+                        (drop (call $ms))
+                        (drop (call $rtt (i32.const 1)))
+                        (drop (call $jitter (i32.const 1)))
+                        (drop (call $rew_rtt (i32.const 10) (i32.const 1) (f32.const 100.0) (i32.const 0)))
+                    )
+                )
+            )
+        )
+    "#;
+
+    let module = rt.compile_and_cache("rewind_test", wat.as_bytes()).expect("compile");
+    let mut room = WasmRoom::instantiate(&rt, &module, "r-rew", 1, 4).expect("spawn");
+    room.set_peer_rtt(1, 50.0, 5.0);
+
+    for t in 1..=10 {
+        room.call_on_tick(t, 0.01).expect("tick");
+    }
+
+    // At tick 10 with 50ms RTT @ 100Hz = 5 ticks back => target_tick = 5.0 => x = 5.0!
+    let mem = room.host();
+    assert_eq!(mem.tick, 10);
+    assert!((mem.clock_ms - 100.0).abs() < 0.01);
+    let snap = mem
+        .rewind
+        .sample(engine_core::EntityId(10), 5.0)
+        .expect("rewind sample");
+    assert!((snap.pos.x - 5.0).abs() < 0.001);
+}

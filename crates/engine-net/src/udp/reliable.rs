@@ -53,6 +53,18 @@ impl ReliableUdpState {
         self.rto_ms
     }
 
+    /// Smoothed round-trip time (SRTT) in milliseconds.
+    #[inline]
+    pub fn srtt_ms(&self) -> f64 {
+        self.srtt_ms
+    }
+
+    /// RTT variance (jitter estimate) in milliseconds.
+    #[inline]
+    pub fn rttvar_ms(&self) -> f64 {
+        self.rttvar_ms
+    }
+
     fn update_rtt(&mut self, sample_ms: f64) {
         if !self.has_rtt {
             self.srtt_ms = sample_ms;

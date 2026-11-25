@@ -123,11 +123,22 @@ impl WasmRoom {
     }
 
     pub fn call_on_tick(&mut self, tick: i32, dt: f32) -> Result<(), WasmError> {
+        {
+            let host = self.store.data_mut();
+            host.tick = tick;
+            host.clock_ms += (dt as f64) * 1000.0;
+        }
         if let Some(ref f) = self.on_tick_fn {
             self.store.set_epoch_deadline(self.epoch_deadline);
             f.call(&mut self.store, (tick, dt))?;
         }
         Ok(())
+    }
+
+    pub fn set_peer_rtt(&mut self, player_id: i32, rtt_ms: f32, jitter_ms: f32) {
+        let host = self.store.data_mut();
+        host.peer_rtt_ms.insert(player_id, rtt_ms);
+        host.peer_jitter_ms.insert(player_id, jitter_ms);
     }
 
     pub fn call_on_input(&mut self, player_id: i32, payload: &[u8]) -> Result<(), WasmError> {

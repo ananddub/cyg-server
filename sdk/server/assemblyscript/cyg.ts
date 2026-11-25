@@ -63,6 +63,30 @@ declare function _physicsSpawn(entityId: i32, kind: i32, x: f32, y: f32, radius:
 @external("env", "host_physics_step")
 declare function _physicsStep(dt: f32): void;
 
+@external("env", "host_clock_ticks")
+declare function _clockTicks(): i32;
+
+@external("env", "host_clock_ms")
+declare function _clockMs(): f64;
+
+@external("env", "host_client_rtt")
+declare function _clientRtt(playerId: i32): f32;
+
+@external("env", "host_client_jitter")
+declare function _clientJitter(playerId: i32): f32;
+
+@external("env", "host_rewind_record")
+declare function _rewindRecord(entityId: i32, x: f32, y: f32, z: f32): void;
+
+@external("env", "host_rewind_sample")
+declare function _rewindSample(entityId: i32, targetTick: f32, outPtr: usize): i32;
+
+@external("env", "host_rewind_at_rtt")
+declare function _rewindAtRtt(entityId: i32, playerId: i32, tickRate: f32, outPtr: usize): i32;
+
+@external("env", "host_rewind_remove")
+declare function _rewindRemove(entityId: i32): void;
+
 // --- Schema & MapSchema (Colyseus-style State) ---
 
 let _nextEntityId: i32 = 1;
@@ -236,6 +260,14 @@ export class Client {
     _syncTimed(this.id, serverMs, inputSeq, reliable ? 1 : 0, data.dataStart, data.byteLength);
   }
 
+  get rtt(): f32 {
+    return _clientRtt(this.id);
+  }
+
+  get jitter(): f32 {
+    return _clientJitter(this.id);
+  }
+
   leave(): void {
     _kickPlayer(this.id);
   }
@@ -295,11 +327,73 @@ export class PhysicsCtx {
   }
 }
 
+export class RewindPos {
+  x: f32 = 0;
+  y: f32 = 0;
+  z: f32 = 0;
+  found: bool = false;
+}
+
+const _rewindScratch = new Float32Array(3);
+
+export class RewindCtx {
+  record(client: Client, x: f32, y: f32, z: f32 = 0.0): void {
+    _rewindRecord(client.id, x, y, z);
+  }
+
+  recordId(entityId: i32, x: f32, y: f32, z: f32 = 0.0): void {
+    _rewindRecord(entityId, x, y, z);
+  }
+
+  sample(client: Client, targetTick: f32): RewindPos {
+    return this.sampleId(client.id, targetTick);
+  }
+
+  sampleId(entityId: i32, targetTick: f32): RewindPos {
+    const pos = new RewindPos();
+    if (_rewindSample(entityId, targetTick, _rewindScratch.dataStart) != 0) {
+      pos.x = _rewindScratch[0];
+      pos.y = _rewindScratch[1];
+      pos.z = _rewindScratch[2];
+      pos.found = true;
+    }
+    return pos;
+  }
+
+  sampleForClient(target: Client, shooter: Client, tickRate: f32 = 60.0): RewindPos {
+    const pos = new RewindPos();
+    if (_rewindAtRtt(target.id, shooter.id, tickRate, _rewindScratch.dataStart) != 0) {
+      pos.x = _rewindScratch[0];
+      pos.y = _rewindScratch[1];
+      pos.z = _rewindScratch[2];
+      pos.found = true;
+    }
+    return pos;
+  }
+
+  remove(client: Client): void {
+    _rewindRemove(client.id);
+  }
+
+  removeId(entityId: i32): void {
+    _rewindRemove(entityId);
+  }
+}
+
 export class RoomCtx {
   readonly log: LogCtx = new LogCtx();
   readonly rng: RngCtx = new RngCtx();
   readonly spatial: SpatialCtx = new SpatialCtx();
   readonly physics: PhysicsCtx = new PhysicsCtx();
+  readonly rewind: RewindCtx = new RewindCtx();
+
+  clockTicks(): i32 {
+    return _clockTicks();
+  }
+
+  clockMs(): f64 {
+    return _clockMs();
+  }
 }
 
 export type Messages = i32;

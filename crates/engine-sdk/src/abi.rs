@@ -71,6 +71,19 @@ unsafe extern "C" {
         out_ptr: *mut i32,
         max_points: i32,
     ) -> i32;
+    fn host_clock_ticks() -> i32;
+    fn host_clock_ms() -> f64;
+    fn host_client_rtt(player_id: i32) -> f32;
+    fn host_client_jitter(player_id: i32) -> f32;
+    fn host_rewind_record(entity_id: i32, x: f32, y: f32, z: f32);
+    fn host_rewind_sample(entity_id: i32, target_tick: f32, out_ptr: *mut f32) -> i32;
+    fn host_rewind_at_rtt(
+        entity_id: i32,
+        player_id: i32,
+        tick_rate: f32,
+        out_ptr: *mut f32,
+    ) -> i32;
+    fn host_rewind_remove(entity_id: i32);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -124,6 +137,26 @@ mod stubs {
     pub(super) unsafe fn host_nav_find_path(_: i32, _: i32, _: i32, _: i32, _: *mut i32, _: i32) -> i32 {
         0
     }
+    pub(super) unsafe fn host_clock_ticks() -> i32 {
+        0
+    }
+    pub(super) unsafe fn host_clock_ms() -> f64 {
+        0.0
+    }
+    pub(super) unsafe fn host_client_rtt(_: i32) -> f32 {
+        0.0
+    }
+    pub(super) unsafe fn host_client_jitter(_: i32) -> f32 {
+        0.0
+    }
+    pub(super) unsafe fn host_rewind_record(_: i32, _: f32, _: f32, _: f32) {}
+    pub(super) unsafe fn host_rewind_sample(_: i32, _: f32, _: *mut f32) -> i32 {
+        0
+    }
+    pub(super) unsafe fn host_rewind_at_rtt(_: i32, _: i32, _: f32, _: *mut f32) -> i32 {
+        0
+    }
+    pub(super) unsafe fn host_rewind_remove(_: i32) {}
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -298,4 +331,54 @@ pub fn nav_find_path(sx: i32, sy: i32, gx: i32, gy: i32) -> Vec<i32> {
     }
     buf.truncate((pts as usize) * 2);
     buf
+}
+
+#[inline]
+pub fn clock_ticks() -> i32 {
+    unsafe { host_clock_ticks() }
+}
+
+#[inline]
+pub fn clock_ms() -> f64 {
+    unsafe { host_clock_ms() }
+}
+
+#[inline]
+pub fn client_rtt(player_id: i32) -> f32 {
+    unsafe { host_client_rtt(player_id) }
+}
+
+#[inline]
+pub fn client_jitter(player_id: i32) -> f32 {
+    unsafe { host_client_jitter(player_id) }
+}
+
+#[inline]
+pub fn rewind_record(entity_id: i32, x: f32, y: f32, z: f32) {
+    unsafe { host_rewind_record(entity_id, x, y, z) };
+}
+
+#[inline]
+pub fn rewind_sample(entity_id: i32, target_tick: f32) -> Option<[f32; 3]> {
+    let mut out = [0.0f32; 3];
+    if unsafe { host_rewind_sample(entity_id, target_tick, out.as_mut_ptr()) } != 0 {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+#[inline]
+pub fn rewind_at_rtt(entity_id: i32, player_id: i32, tick_rate: f32) -> Option<[f32; 3]> {
+    let mut out = [0.0f32; 3];
+    if unsafe { host_rewind_at_rtt(entity_id, player_id, tick_rate, out.as_mut_ptr()) } != 0 {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+#[inline]
+pub fn rewind_remove(entity_id: i32) {
+    unsafe { host_rewind_remove(entity_id) };
 }

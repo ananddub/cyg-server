@@ -1,8 +1,11 @@
 //! Concurrent room registry, seat reservations, hibernation, and idle reaping (`scc::HashMap` + `FxBuildHasher`).
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use engine_bus::RoomPhase;
 use engine_config::LifecycleConfig;
 use rustc_hash::FxBuildHasher;
+use smallvec::SmallVec;
 use smol_str::SmolStr;
 
 use crate::error::ManagerError;
@@ -33,6 +36,7 @@ impl RoomMeta {
 pub struct RoomRegistry {
     rooms: scc::HashMap<RoomId, RoomMeta, FxBuildHasher>,
     max_rooms: u32,
+    count: AtomicUsize,
 }
 
 impl RoomRegistry {
@@ -40,6 +44,7 @@ impl RoomRegistry {
         Self {
             rooms: scc::HashMap::with_hasher(FxBuildHasher),
             max_rooms: max_rooms.max(1),
+            count: AtomicUsize::new(0),
         }
     }
 
@@ -52,7 +57,7 @@ impl RoomRegistry {
         now_ms: u64,
     ) -> Result<(), ManagerError> {
         let id = id.into();
-        if self.rooms.len() >= self.max_rooms as usize {
+        if self.count.load(Ordering::Relaxed) >= self.max_rooms as usize {
             return Err(ManagerError::MaxRoomsReached(self.max_rooms));
         }
         let meta = RoomMeta {
@@ -71,6 +76,7 @@ impl RoomRegistry {
         if self.rooms.insert_sync(id.clone(), meta).is_err() {
             return Err(ManagerError::RoomAlreadyExists(id));
         }
+        self.count.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -131,10 +137,10 @@ impl RoomRegistry {
     }
 
     /// Reap idle empty rooms and rooms exceeding `room_max_seconds`.
-    pub fn reap_idle(&self, now_ms: u64, cfg: &LifecycleConfig) -> Vec<RoomId> {
+    pub fn reap_idle(&self, now_ms: u64, cfg: &LifecycleConfig) -> SmallVec<[RoomId; 32]> {
         let idle_ms = cfg.reap_idle_secs.saturating_mul(1_000);
         let max_life_ms = cfg.room_max_seconds.saturating_mul(1_000);
-        let mut to_remove = Vec::new();
+        let mut to_remove: SmallVec<[RoomId; 32]> = SmallVec::new();
 
         self.rooms.iter_sync(|_, r| {
             let expired_lifetime =
@@ -151,7 +157,9 @@ impl RoomRegistry {
         });
 
         for id in &to_remove {
-            self.rooms.remove_sync(id);
+            if self.rooms.remove_sync(id).is_some() {
+                self.count.fetch_sub(1, Ordering::Relaxed);
+            }
         }
         to_remove
     }
@@ -182,6 +190,6 @@ impl RoomRegistry {
     }
 
     pub fn room_count(&self) -> usize {
-        self.rooms.len()
+        self.count.load(Ordering::Relaxed)
     }
 }

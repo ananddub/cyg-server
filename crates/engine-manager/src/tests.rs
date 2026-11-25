@@ -35,7 +35,7 @@ fn room_registry_lifecycle_seats_hibernation_and_reap() {
     // Idle reap at t = 40_000 (36s idle >= 30s): r1 reaped, persistent lobby kept!
     let cfg = LifecycleConfig::default();
     let reaped = reg.reap_idle(40_000, &cfg);
-    assert_eq!(reaped, vec!["r1"]);
+    assert_eq!(reaped.as_slice(), ["r1"]);
     assert_eq!(reg.room_count(), 1);
     assert!(reg.get("lobby").is_some());
 }

@@ -345,6 +345,50 @@ export default class CygSchemaTransform extends Transform {
           stmt.flags &= ~CommonFlags.Export;
           rewriteOnMessageCalls(stmt, roomClassName, source, messageClassesNeeded);
 
+          // Handle `onInput(client: Client, input: SomeMsg)` or `onInput(client: Client, data: Uint8Array)`
+          const onInputMethod = stmt.members.find(
+            (m) => m.kind === NodeKind.MethodDeclaration && m.name.text === "onInput"
+          );
+          if (
+            onInputMethod &&
+            onInputMethod.signature &&
+            onInputMethod.signature.parameters &&
+            onInputMethod.signature.parameters.length >= 2
+          ) {
+            const p0 = onInputMethod.signature.parameters[0];
+            const p1 = onInputMethod.signature.parameters[1];
+            const typeName =
+              p1.type && p1.type.name && p1.type.name.identifier
+                ? p1.type.name.identifier.text
+                : null;
+            if (typeName && typeName !== "Reader") {
+              const clientParam = p0.name.text;
+              const msgParam = p1.name.text;
+              const dummyMethod = parseMember(
+                source,
+                stmt,
+                `onInput(${clientParam}: Client, __cygReader: Reader): void {}`
+              );
+              onInputMethod.signature = dummyMethod.signature;
+              let decodeStmt;
+              if (typeName === "Uint8Array") {
+                decodeStmt = parseStatements(
+                  source,
+                  `const ${msgParam} = __cygReader.bytes();`
+                )[0];
+              } else {
+                messageClassesNeeded.add(typeName);
+                decodeStmt = parseStatements(
+                  source,
+                  `const ${msgParam} = ${typeName}._decode(__cygReader);`
+                )[0];
+              }
+              if (onInputMethod.body && Array.isArray(onInputMethod.body.statements)) {
+                onInputMethod.body.statements.unshift(decodeStmt);
+              }
+            }
+          }
+
           // Handle `messages = { move: (client, message) => { ... } }`
           const msgFieldIdx = stmt.members.findIndex(
             (m) =>

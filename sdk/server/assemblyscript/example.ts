@@ -1,5 +1,5 @@
 // @ts-nocheck — Colyseus v5-style AssemblyScript Room
-import { Client, MapSchema, Messages, Reader, Room, Schema, schema, t } from "./cyg";
+import { Client, MapSchema, Messages, Room, Schema, schema, t } from "./cyg";
 
 const Player = schema({
   x: t.number().default(0).unreliable(),
@@ -36,13 +36,12 @@ export class MyRoom extends Room {
     this.broadcast("chat", `${client.sessionId} joined.`);
   }
 
-  onInput(client: Client, msg: Reader): void {
-    if (msg.remaining < 8) { return; }
+  onInput(client: Client, input: MoveMsg): void {
     const player = this.state.players.get(client.sessionId);
     if (!player) { return; }
 
-    player.x += msg.f32();
-    player.y += msg.f32();
+    player.x += input.x;
+    player.y += input.y;
     this.ctx.spatial.upsert(client, player.x, player.y);
   }
 

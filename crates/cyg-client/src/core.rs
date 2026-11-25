@@ -10,6 +10,7 @@ use crate::prediction::{InterpBuffer, PredictionState};
 
 pub const OPCODE_INPUT: u8 = 1;
 pub const OPCODE_DELTA: u8 = 3;
+pub const OPCODE_VOICE: u8 = 5;
 
 pub const TAG_STATE: u8 = 0x01;
 pub const TAG_MESSAGE: u8 = 0x02;
@@ -54,6 +55,11 @@ pub enum ClientEvent {
     Timed {
         server_ms: u32,
         input_seq: u32,
+        payload: Vec<u8>,
+    },
+    Voice {
+        speaker: String,
+        gain: f32,
         payload: Vec<u8>,
     },
 }
@@ -133,6 +139,11 @@ impl ClientState {
         Self::encode_frame(OPCODE_INPUT, u8::from(reliable), seq, tick, payload)
     }
 
+    pub fn encode_voice(&mut self, opus_payload: &[u8]) -> SmallVec<[u8; 256]> {
+        let seq = self.next_seq();
+        Self::encode_frame(OPCODE_VOICE, 0, seq, 0, opus_payload)
+    }
+
     pub fn encode_message(&mut self, kind: &str, payload: &[u8]) -> SmallVec<[u8; 256]> {
         let k = kind.as_bytes();
         let k_len = k.len().min(u16::MAX as usize) as u16;
@@ -157,6 +168,22 @@ impl ClientState {
         if raw.is_empty() {
             return;
         }
+        if raw.len() >= 13 && raw[0] == OPCODE_VOICE {
+            let body = &raw[8..];
+            let gain = f32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+            let speaker_len = body[4] as usize;
+            if body.len() >= 5 + speaker_len {
+                let speaker = String::from_utf8_lossy(&body[5..5 + speaker_len]).into_owned();
+                let payload = body[5 + speaker_len..].to_vec();
+                self.push_event(ClientEvent::Voice {
+                    speaker,
+                    gain,
+                    payload,
+                });
+            }
+            return;
+        }
+
         let body = if raw.len() >= 9 && raw[0] == OPCODE_DELTA && matches!(raw[8], 0x01..=0x04) {
             &raw[8..]
         } else {

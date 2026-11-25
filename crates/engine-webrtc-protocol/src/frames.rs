@@ -109,14 +109,16 @@ impl AckFrame {
         bytemuck::bytes_of(self)
     }
 
-    pub fn from_bytes(bytes: &[u8]) -> Result<&Self, ProtocolError> {
+    /// Decode from a wire buffer. Uses `pod_read_unaligned` for safety on
+    /// unaligned UDP slices (BUG-3 fix). Returns owned value.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ProtocolError> {
         if bytes.len() < Self::SIZE {
             return Err(ProtocolError::TruncatedFrame {
                 expected: Self::SIZE,
                 actual: bytes.len(),
             });
         }
-        let ack: &Self = bytemuck::from_bytes(&bytes[..Self::SIZE]);
+        let ack: Self = bytemuck::pod_read_unaligned(&bytes[..Self::SIZE]);
         if ack.opcode != Opcode::Ack as u8 {
             return Err(ProtocolError::InvalidOpcode(ack.opcode));
         }
@@ -150,14 +152,16 @@ impl ChecksumFrame {
         bytemuck::bytes_of(self)
     }
 
-    pub fn from_bytes(bytes: &[u8]) -> Result<&Self, ProtocolError> {
+    /// Decode from a wire buffer. Uses `pod_read_unaligned` for safety on
+    /// unaligned UDP slices (BUG-3 fix). Returns owned value.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ProtocolError> {
         if bytes.len() < Self::SIZE {
             return Err(ProtocolError::TruncatedFrame {
                 expected: Self::SIZE,
                 actual: bytes.len(),
             });
         }
-        let frame: &Self = bytemuck::from_bytes(&bytes[..Self::SIZE]);
+        let frame: Self = bytemuck::pod_read_unaligned(&bytes[..Self::SIZE]);
         if frame.opcode != Opcode::Checksum as u8 {
             return Err(ProtocolError::InvalidOpcode(frame.opcode));
         }
@@ -192,7 +196,7 @@ pub fn decode_frame(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), ProtocolError>
             actual: bytes.len(),
         });
     }
-    let hdr: FrameHeader = *bytemuck::from_bytes(&bytes[..FrameHeader::SIZE]);
+    let hdr: FrameHeader = bytemuck::pod_read_unaligned(&bytes[..FrameHeader::SIZE]);
     let _ = hdr.opcode()?;
     Ok((hdr, &bytes[FrameHeader::SIZE..]))
 }

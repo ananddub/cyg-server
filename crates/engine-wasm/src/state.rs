@@ -55,6 +55,11 @@ pub struct HostState {
     pub reconnect_windows: FxHashMap<i32, u32>,
     pub lock_change: Option<bool>,
     pub max_clients_change: Option<u32>,
+    pub voice_enabled: bool,
+    pub voice_positions: Vec<(i32, [f32; 3])>,
+    pub voice_mutes: Vec<(i32, bool)>,
+    pub voice_deafens: Vec<(i32, bool)>,
+    pub voice_peer_mutes: Vec<(i32, i32, bool)>,
     pub limits: StoreLimits,
 }
 
@@ -115,6 +120,11 @@ impl HostState {
             reconnect_windows: FxHashMap::default(),
             lock_change: None,
             max_clients_change: None,
+            voice_enabled: features.voice,
+            voice_positions: Vec::new(),
+            voice_mutes: Vec::new(),
+            voice_deafens: Vec::new(),
+            voice_peer_mutes: Vec::new(),
             limits,
         }
     }

@@ -15,7 +15,9 @@ pub use abi::{
     spatial3d_nearest_count, spatial3d_remove, spatial3d_upsert,
 };
 pub use bytemuck::{Pod, Zeroable, bytes_of, from_bytes};
-pub use ctx::{NavCtx, NetCtx, Physics2dCtx, Physics3dCtx, RoomContext, Spatial2dCtx, Spatial3dCtx};
+pub use ctx::{
+    NavCtx, NetCtx, Physics2dCtx, Physics3dCtx, RoomContext, Spatial2dCtx, Spatial3dCtx, VoiceCtx,
+};
 pub use envelope::{Envelope, decode_envelope, encode_message, encode_state, encode_state_timed};
 pub use plugins::{LobbyListing, LobbyRoom, PluginSet, QueueRoom, QueuedPlayer, RelayRoom, RoomPlugin};
 pub use postcard;

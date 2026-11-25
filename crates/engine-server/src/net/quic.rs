@@ -45,7 +45,7 @@ pub(crate) fn handle_quic_packet(
                         entry.last_seen = now_ms;
                     }
                     if let Some(pid) = state.ensure_bound(key, bus, default_room) {
-                        push_decoded_input(bus, pid, Via::NativeUdp, &bytes);
+                        push_decoded_input(bus, state, key, pid, Via::NativeUdp, &bytes);
                     }
                 }
             }

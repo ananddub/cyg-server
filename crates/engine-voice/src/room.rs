@@ -39,15 +39,16 @@ impl VoiceRoom {
 
     pub fn join(&mut self, peer: impl Into<VoicePeerId>, pos: Vec3) {
         let peer = peer.into();
-        let id = if let Some(&existing) = self.peer_to_id.get(&peer) {
-            existing
-        } else {
-            let id = self.next_id;
-            self.next_id = self.next_id.wrapping_add(1).max(1);
-            self.peer_to_id.insert(peer.clone(), id);
-            self.id_to_peer.insert(id, peer);
-            id
-        };
+        if let Some(&existing) = self.peer_to_id.get(&peer) {
+            // BUG-11 fix: peer already joined — do NOT reset their position.
+            // Position is updated via update_position / SetPosition commands.
+            let _ = existing;
+            return;
+        }
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        self.peer_to_id.insert(peer.clone(), id);
+        self.id_to_peer.insert(id, peer);
         self.spatial
             .upsert(id, [pos.x as f64, pos.y as f64, pos.z as f64]);
     }

@@ -1,6 +1,8 @@
 use super::*;
 use bytes::BytesMut;
 
+// ─── existing passing tests (unchanged) ──────────────────────────────────────
+
 #[test]
 fn frame_header_ack_and_checksum_zero_copy() {
     let mut scratch = BytesMut::new();
@@ -14,10 +16,10 @@ fn frame_header_ack_and_checksum_zero_copy() {
     assert_eq!(body, b"payload");
 
     let ack = AckFrame::new(1, 500, 0xABCD_0001);
-    assert_eq!(AckFrame::from_bytes(ack.as_bytes()).unwrap(), &ack);
+    assert_eq!(AckFrame::from_bytes(ack.as_bytes()).unwrap(), ack);
 
     let csum = ChecksumFrame::new(1280, 0xDEAD_BEEF);
-    assert_eq!(ChecksumFrame::from_bytes(csum.as_bytes()).unwrap(), &csum);
+    assert_eq!(ChecksumFrame::from_bytes(csum.as_bytes()).unwrap(), csum);
 }
 
 #[test]
@@ -62,4 +64,196 @@ fn quantize_len_and_angle_roundtrip() {
 
     let q_ang = quantize_angle(std::f32::consts::FRAC_PI_2);
     assert!((dequantize_angle(q_ang) - std::f32::consts::FRAC_PI_2).abs() < 1e-3);
+}
+
+// ─── BUG-1: Fragment index OOB — mismatched frag_count ───────────────────────
+/// Attacker sends first fragment with frag_count=2, then a second packet for the
+/// same msg_id with frag_count=4 and frag_idx=3.  Without the fix this would
+/// index `entry.parts[3]` on a len-2 vec → panic.  With the fix we get Err.
+#[test]
+fn bug1_fragment_mismatched_frag_count_returns_err_not_panic() {
+    let mut asm = FragmentAssembler::new();
+
+    // Build a valid first fragment: msg_id=99, frag_count=2, frag_idx=0.
+    let first = make_raw_frag(99, 0, 2, 2000, b"aaaa");
+    assert!(asm.push(&first, 0).unwrap().is_none());
+
+    // Now send a second packet: same msg_id=99, frag_count=4, frag_idx=3.
+    let evil = make_raw_frag(99, 3, 4, 2000, b"bbbb");
+    assert!(
+        asm.push(&evil, 0).is_err(),
+        "BUG-1: mismatched frag_count must be rejected, not panic"
+    );
+}
+
+// ─── BUG-2: 4 GB allocation — malicious total_len ────────────────────────────
+/// A single-fragment or multi-fragment packet with total_len = u32::MAX must be
+/// rejected before `BytesMut::with_capacity` is called.
+#[test]
+fn bug2_malicious_total_len_does_not_allocate_4gb() {
+    let mut asm = FragmentAssembler::new();
+
+    // Multi-fragment path: frag_count=2, total_len=u32::MAX
+    let evil = make_raw_frag(1, 0, 2, u32::MAX, b"x");
+    let result = asm.push(&evil, 0);
+    assert!(
+        result.is_err(),
+        "BUG-2: total_len=u32::MAX must be rejected before allocation"
+    );
+}
+
+// ─── BUG-3: bytemuck misaligned — odd-offset slice ───────────────────────────
+/// If the slice passed to `decode_frame` / `AckFrame::from_bytes` is not aligned
+/// to the struct's natural alignment, the old `bytemuck::from_bytes` casts a
+/// reference → UB / panic.  `pod_read_unaligned` copies instead → safe.
+#[test]
+fn bug3_decode_frame_on_unaligned_slice_does_not_panic() {
+    let mut scratch = BytesMut::new();
+    let frame = encode_frame(Opcode::State, 0, 1, 42, b"body", &mut scratch);
+
+    // Prepend one byte so the sub-slice starting at offset 1 is misaligned for u16/u32.
+    let mut unaligned_buf = vec![0u8; 1 + frame.len()];
+    unaligned_buf[1..].copy_from_slice(&frame);
+    let (hdr, _body) = decode_frame(&unaligned_buf[1..])
+        .expect("BUG-3: decode_frame on unaligned slice must not panic");
+    assert_eq!(hdr.opcode().unwrap(), Opcode::State);
+}
+
+#[test]
+fn bug3_ack_frame_from_bytes_on_unaligned_slice_does_not_panic() {
+    let ack = AckFrame::new(1, 100, 0xABCD);
+    let mut buf = vec![0u8; 1 + AckFrame::SIZE];
+    buf[1..1 + AckFrame::SIZE].copy_from_slice(ack.as_bytes());
+    let decoded = AckFrame::from_bytes(&buf[1..1 + AckFrame::SIZE])
+        .expect("BUG-3: AckFrame::from_bytes on unaligned slice must not panic");
+    assert_eq!(decoded.ack_seq, 100);
+}
+
+#[test]
+fn bug3_checksum_frame_from_bytes_on_unaligned_slice_does_not_panic() {
+    let csum = ChecksumFrame::new(999, 0xDEAD_BEEF_CAFE_1234);
+    let mut buf = vec![0u8; 1 + ChecksumFrame::SIZE];
+    buf[1..1 + ChecksumFrame::SIZE].copy_from_slice(csum.as_bytes());
+    let decoded = ChecksumFrame::from_bytes(&buf[1..1 + ChecksumFrame::SIZE])
+        .expect("BUG-3: ChecksumFrame::from_bytes on unaligned slice must not panic");
+    assert_eq!(decoded.hash, 0xDEAD_BEEF_CAFE_1234);
+}
+
+#[test]
+fn bug3_fragment_header_on_unaligned_slice_does_not_panic() {
+    let payload = b"hello world";
+    let frags = fragment_payload(5, payload).unwrap();
+    // Prepend one misaligning byte.
+    let mut buf = vec![0u8; 1 + frags[0].len()];
+    buf[1..].copy_from_slice(&frags[0]);
+    let mut asm = FragmentAssembler::new();
+    // Must not panic; a single-frag message returns Some immediately.
+    let result = asm.push(&buf[1..], 0);
+    assert!(result.is_ok(), "BUG-3: unaligned frag header must not panic");
+}
+
+// ─── Reject truncated / zero-count / over-limit fragments ────────────────────
+
+#[test]
+fn fragment_too_short_returns_err() {
+    let mut asm = FragmentAssembler::new();
+    // Less than DeltaFragHeader::SIZE bytes
+    let result = asm.push(&[1, 2, 3], 0);
+    assert!(result.is_err());
+}
+
+#[test]
+fn fragment_zero_frag_count_returns_err() {
+    let evil = make_raw_frag_with_parts(42, 0, 0, 10, b"x");
+    let mut asm = FragmentAssembler::new();
+    assert!(asm.push(&evil, 0).is_err());
+}
+
+#[test]
+fn fragment_too_many_fragments_returns_err() {
+    // frag_count = MAX_FRAGMENTS + 1
+    let evil = make_raw_frag_with_parts(10, 0, MAX_FRAGMENTS + 1, 100, b"x");
+    let mut asm = FragmentAssembler::new();
+    assert!(asm.push(&evil, 0).is_err());
+}
+
+#[test]
+fn fragment_idx_ge_count_returns_err() {
+    // frag_idx == frag_count → invalid
+    let evil = make_raw_frag_with_parts(11, 3, 3, 100, b"x");
+    let mut asm = FragmentAssembler::new();
+    assert!(asm.push(&evil, 0).is_err());
+}
+
+#[test]
+fn invalid_opcode_returns_err() {
+    let mut scratch = BytesMut::new();
+    // opcode 0 is invalid
+    scratch.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0]);
+    assert!(decode_frame(&scratch).is_err());
+}
+
+#[test]
+fn fragment_duplicate_idx_idempotent() {
+    let payload: Vec<u8> = (0..2 * MAX_FRAG_BODY).map(|i| i as u8).collect();
+    let frags = fragment_payload(55, &payload).unwrap();
+    let mut asm = FragmentAssembler::new();
+    assert!(asm.push(&frags[0], 0).unwrap().is_none());
+    // Duplicate idx=0 — should be idempotent, not double-count
+    assert!(asm.push(&frags[0], 1).unwrap().is_none());
+    let full = asm.push(&frags[1], 2).unwrap().expect("reassembled");
+    assert_eq!(&full[..], &payload[..]);
+}
+
+#[test]
+fn fragment_max_fragments_exact_boundary_ok() {
+    // Payload exactly filling MAX_FRAGMENTS chunks should succeed
+    let payload: Vec<u8> = vec![0xAB; MAX_FRAG_BODY * MAX_FRAGMENTS as usize];
+    let frags = fragment_payload(99, &payload).unwrap();
+    assert_eq!(frags.len(), MAX_FRAGMENTS as usize);
+    let mut asm = FragmentAssembler::new();
+    for (i, f) in frags.iter().enumerate() {
+        let r = asm.push(f, i as u64 * 10).unwrap();
+        if i < frags.len() - 1 {
+            assert!(r.is_none());
+        } else {
+            let full = r.expect("reassembled at last fragment");
+            assert_eq!(full.len(), payload.len());
+        }
+    }
+}
+
+#[test]
+fn fragment_one_over_max_returns_err() {
+    // Payload requiring MAX_FRAGMENTS + 1 chunks must error
+    let payload: Vec<u8> = vec![0; MAX_FRAG_BODY * (MAX_FRAGMENTS as usize + 1)];
+    assert!(fragment_payload(100, &payload).is_err());
+}
+
+// ─── helpers ─────────────────────────────────────────────────────────────────
+
+/// Build a raw DeltaFragHeader + body with explicit field values.
+fn make_raw_frag(msg_id: u16, frag_idx: u16, frag_count: u16, total_len: u32, body: &[u8]) -> Vec<u8> {
+    make_raw_frag_with_parts(msg_id, frag_idx, frag_count, total_len, body)
+}
+
+fn make_raw_frag_with_parts(
+    msg_id: u16,
+    frag_idx: u16,
+    frag_count: u16,
+    total_len: u32,
+    body: &[u8],
+) -> Vec<u8> {
+    let hdr = DeltaFragHeader {
+        opcode: Opcode::Delta as u8,
+        _pad: 0,
+        msg_id,
+        frag_idx,
+        frag_count,
+        total_len,
+    };
+    let mut buf = Vec::with_capacity(DeltaFragHeader::SIZE + body.len());
+    buf.extend_from_slice(bytemuck::bytes_of(&hdr));
+    buf.extend_from_slice(body);
+    buf
 }

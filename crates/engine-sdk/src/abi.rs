@@ -86,6 +86,10 @@ unsafe extern "C" {
         out_ptr: *mut f32,
     ) -> i32;
     fn host_rewind_remove(entity_id: i32);
+    fn host_voice_set_position(player_id: i32, x: f32, y: f32, z: f32);
+    fn host_voice_set_mute(player_id: i32, muted: i32);
+    fn host_voice_set_deafened(player_id: i32, deafened: i32);
+    fn host_voice_set_peer_mute(listener_id: i32, speaker_id: i32, muted: i32);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -163,6 +167,10 @@ mod stubs {
         0
     }
     pub(super) unsafe fn host_rewind_remove(_: i32) {}
+    pub(super) unsafe fn host_voice_set_position(_: i32, _: f32, _: f32, _: f32) {}
+    pub(super) unsafe fn host_voice_set_mute(_: i32, _: i32) {}
+    pub(super) unsafe fn host_voice_set_deafened(_: i32, _: i32) {}
+    pub(super) unsafe fn host_voice_set_peer_mute(_: i32, _: i32, _: i32) {}
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -397,4 +405,24 @@ pub fn rewind_at_rtt(entity_id: i32, player_id: i32, tick_rate: f32) -> Option<[
 #[inline]
 pub fn rewind_remove(entity_id: i32) {
     unsafe { host_rewind_remove(entity_id) };
+}
+
+#[inline]
+pub fn voice_set_position(player_id: i32, x: f32, y: f32, z: f32) {
+    unsafe { host_voice_set_position(player_id, x, y, z) };
+}
+
+#[inline]
+pub fn voice_set_mute(player_id: i32, muted: bool) {
+    unsafe { host_voice_set_mute(player_id, muted as i32) };
+}
+
+#[inline]
+pub fn voice_set_deafened(player_id: i32, deafened: bool) {
+    unsafe { host_voice_set_deafened(player_id, deafened as i32) };
+}
+
+#[inline]
+pub fn voice_set_peer_mute(listener_id: i32, speaker_id: i32, muted: bool) {
+    unsafe { host_voice_set_peer_mute(listener_id, speaker_id, muted as i32) };
 }

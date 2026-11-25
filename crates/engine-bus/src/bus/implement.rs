@@ -17,6 +17,7 @@ impl Bus {
             inputs: RingChannel::new(input_cap),
             commands: Channel::new(COMMAND_CAP),
             deltas: Channel::new(delta_cap),
+            voice_cmds: Channel::new(VOICE_CMD_CAP),
             reloads: Channel::new(RELOAD_CAP),
             map_reloads: Channel::new(MAP_RELOAD_CAP),
             settings: Channel::new(SETTINGS_CAP),

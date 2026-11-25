@@ -249,6 +249,22 @@ impl WasmRoom {
         self.store.data_mut().match_winner.take()
     }
 
+    pub fn take_voice_positions(&mut self) -> Vec<(i32, [f32; 3])> {
+        std::mem::take(&mut self.store.data_mut().voice_positions)
+    }
+
+    pub fn take_voice_mutes(&mut self) -> Vec<(i32, bool)> {
+        std::mem::take(&mut self.store.data_mut().voice_mutes)
+    }
+
+    pub fn take_voice_deafens(&mut self) -> Vec<(i32, bool)> {
+        std::mem::take(&mut self.store.data_mut().voice_deafens)
+    }
+
+    pub fn take_voice_peer_mutes(&mut self) -> Vec<(i32, i32, bool)> {
+        std::mem::take(&mut self.store.data_mut().voice_peer_mutes)
+    }
+
     pub fn host(&self) -> &HostState {
         self.store.data()
     }

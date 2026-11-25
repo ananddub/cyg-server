@@ -21,8 +21,9 @@ use tracing::debug;
 
 use super::demux::{PacketKind, PeerRoute, classify_packet};
 use super::quic::handle_quic_packet;
-use super::state::NetState;
+use super::state::{NetState, PeerKey};
 use super::udp::{handle_udp, retransmit_reliable};
+use super::voice::NetVoiceRouter;
 use super::webrtc::{drain_webrtc_controls, handle_webrtc_packet, poll_webrtc_peers};
 use super::ws::{accept_ws_connections, handle_ws_token};
 
@@ -41,24 +42,40 @@ pub enum WebRtcControl {
     },
 }
 
-pub(crate) fn push_decoded_input(bus: &Bus, player_id: i64, via: Via, raw: &[u8]) {
+pub(crate) fn push_decoded_input(
+    bus: &Bus,
+    state: &mut NetState,
+    key: PeerKey,
+    player_id: i64,
+    via: Via,
+    raw: &[u8],
+) {
     if raw.is_empty() {
         return;
     }
-    if let Ok((hdr, body)) = decode_frame(raw)
-        && matches!(hdr.opcode(), Ok(Opcode::Input))
-    {
-        let mut payload = [0u8; 20];
-        let copy_len = body.len().min(20);
-        payload[..copy_len].copy_from_slice(&body[..copy_len]);
-        bus.inputs.push(InputMsg {
-            player_id,
-            seq: hdr.seq,
-            payload,
-            arrival_ns: mono_ns(),
-            via,
-        });
-        return;
+    if let Ok((hdr, body)) = decode_frame(raw) {
+        match hdr.opcode() {
+            Ok(Opcode::Input) => {
+                let mut payload = [0u8; 20];
+                let copy_len = body.len().min(20);
+                payload[..copy_len].copy_from_slice(&body[..copy_len]);
+                bus.inputs.push(InputMsg {
+                    player_id,
+                    seq: hdr.seq,
+                    payload,
+                    arrival_ns: mono_ns(),
+                    via,
+                });
+                return;
+            }
+            Ok(Opcode::Voice) => {
+                state
+                    .voice_inbox
+                    .push((key, hdr.seq, Bytes::copy_from_slice(body)));
+                return;
+            }
+            _ => {}
+        }
     }
     // Direct binary / Colyseus-style 0x02 message input without FrameHeader (e.g. standard WebSocket)
     let mut payload = [0u8; 20];
@@ -105,6 +122,7 @@ pub fn run_mio_udp_pump_with_bridges(
     let start_time = Instant::now();
     let mut quic = QuicEngine::server_self_signed("localhost").ok();
     let mut state = NetState::new();
+    let mut voice_router = NetVoiceRouter::new(Default::default());
     let mut last_gc_ms: u64 = 0;
     let mut last_rtx_ms: u64 = 0;
 
@@ -229,8 +247,10 @@ pub fn run_mio_udp_pump_with_bridges(
         // 2. Poll active WebRTC peers
         poll_webrtc_peers(&mut state, now, now_ms, &default_room, &udp, &bus);
 
-        // 3. Drain outbound deltas -> Raw UDP (batched sendmmsg) | WebRTC | QUIC | mio WebSocket
+        // 3. Drain outbound deltas + direct 3D spatial voice routing -> Raw UDP (batched sendmmsg) | WebRTC | QUIC | mio WebSocket
         udp_tx_batch.clear();
+        voice_router.drain_commands(&bus);
+        voice_router.route_inbox(&mut state, &udp, &mut quic, &mut udp_tx_batch);
         while let Ok(frame) = bus.deltas.rx.try_recv() {
             let Some(&key) = state.peer_keys.get(&frame.peer_id) else {
                 continue;

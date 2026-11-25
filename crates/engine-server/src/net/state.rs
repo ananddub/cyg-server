@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 
+use bytes::Bytes;
 use engine_bus::{Bus, PeerId, SimCommand};
 use engine_net::{MioPoller, MioWsConn, ReliableUdpState, WebRtcPeer};
 use engine_webrtc_protocol::FragmentAssembler;
@@ -33,6 +34,7 @@ pub(crate) struct NetState {
     pub addr_peers: FxHashMap<SocketAddr, PeerKey>,
     pub webrtc_addrs: FxHashMap<SocketAddr, PeerKey>,
     pub quic_handles: FxHashMap<ConnectionHandle, PeerKey>,
+    pub voice_inbox: SmallVec<[(PeerKey, u16, Bytes); 16]>,
     pub webrtc_count: usize,
     pub reliable_count: usize,
 }
@@ -45,6 +47,7 @@ impl NetState {
             addr_peers: FxHashMap::default(),
             webrtc_addrs: FxHashMap::default(),
             quic_handles: FxHashMap::default(),
+            voice_inbox: SmallVec::new(),
             webrtc_count: 0,
             reliable_count: 0,
         }

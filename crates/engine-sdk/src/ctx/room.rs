@@ -2,7 +2,7 @@ use crate::abi::{
     client_jitter, client_rtt, clock_ms, clock_ticks, finish_match, host_random_u32, kick_player,
     rewind_at_rtt, rewind_record, rewind_remove, rewind_sample, room_id,
 };
-use crate::ctx::{NavCtx, NetCtx, Physics2dCtx, Physics3dCtx, Spatial2dCtx, Spatial3dCtx};
+use crate::ctx::{NavCtx, NetCtx, Physics2dCtx, Physics3dCtx, Spatial2dCtx, Spatial3dCtx, VoiceCtx};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RoomContext;
@@ -36,6 +36,11 @@ impl RoomContext {
     #[inline]
     pub fn nav(&self) -> NavCtx {
         NavCtx
+    }
+
+    #[inline]
+    pub fn voice(&self) -> VoiceCtx {
+        VoiceCtx
     }
 
     #[inline]

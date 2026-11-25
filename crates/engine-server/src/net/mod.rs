@@ -3,6 +3,7 @@ pub mod pump;
 pub mod quic;
 pub mod state;
 pub mod udp;
+pub mod voice;
 pub mod webrtc;
 pub mod ws;
 

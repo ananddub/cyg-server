@@ -178,7 +178,7 @@ pub(crate) fn poll_webrtc_peers(
     }
     for (key, data) in inbound {
         if let Some(pid) = state.ensure_bound(key, bus, default_room) {
-            push_decoded_input(bus, pid, Via::Browser, &data);
+            push_decoded_input(bus, state, key, pid, Via::Browser, &data);
         }
     }
 }

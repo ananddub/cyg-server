@@ -10,6 +10,7 @@ pub const EVENT_STATE_UPDATED: i32 = 2;
 pub const EVENT_ENTITY_REMOVED: i32 = 3;
 pub const EVENT_MESSAGE: i32 = 4;
 pub const EVENT_TIMED: i32 = 5;
+pub const EVENT_VOICE: i32 = 6;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn cyg_client_alloc(len: i32) -> *mut u8 {
@@ -169,6 +170,24 @@ pub unsafe extern "C" fn cyg_client_pop_event(
                 unsafe { *out_data_len = d_res };
             }
             EVENT_TIMED
+        }
+        ClientEvent::Voice {
+            speaker,
+            gain,
+            payload,
+        } => {
+            if !out_a.is_null() {
+                unsafe { *out_a = gain.to_bits() };
+            }
+            let n_res = unsafe { write_out(out_name_ptr, out_name_cap, speaker.as_bytes()) };
+            if !out_name_len.is_null() {
+                unsafe { *out_name_len = n_res };
+            }
+            let d_res = unsafe { write_out(out_data_ptr, out_data_cap, &payload) };
+            if !out_data_len.is_null() {
+                unsafe { *out_data_len = d_res };
+            }
+            EVENT_VOICE
         }
     }
 }

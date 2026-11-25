@@ -6,7 +6,7 @@ use crate::init::{
     frames::{InputMsg, OutFrame, SimEvent},
     msg::{
         MapReload, MatchFinished, RoomOwnership, RoomSnapshot, SeatUpdate, SettingsReload,
-        SimCommand, SnapshotFetch, StatWrite, WasmReload,
+        SimCommand, SnapshotFetch, StatWrite, VoiceCommand, WasmReload,
     },
 };
 
@@ -14,6 +14,7 @@ pub struct Bus {
     pub inputs: RingChannel<InputMsg>,
     pub commands: Channel<SimCommand>,
     pub deltas: Channel<OutFrame>,
+    pub voice_cmds: Channel<VoiceCommand>,
     pub reloads: Channel<WasmReload>,
     pub map_reloads: Channel<MapReload>,
     pub settings: Channel<SettingsReload>,

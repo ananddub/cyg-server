@@ -69,6 +69,18 @@ declare function _physicsSpawn(entityId: i32, kind: i32, x: f32, y: f32, radius:
 @external("env", "host_physics_step")
 declare function _physicsStep(dt: f32): void;
 
+@external("env", "host_voice_set_position")
+declare function _voiceSetPosition(playerId: i32, x: f32, y: f32, z: f32): void;
+
+@external("env", "host_voice_set_mute")
+declare function _voiceSetMute(playerId: i32, muted: i32): void;
+
+@external("env", "host_voice_set_deafened")
+declare function _voiceSetDeafened(playerId: i32, deafened: i32): void;
+
+@external("env", "host_voice_set_peer_mute")
+declare function _voiceSetPeerMute(listenerId: i32, speakerId: i32, muted: i32): void;
+
 @external("env", "host_nav_init_grid")
 declare function _navInitGrid(w: i32, h: i32): i32;
 
@@ -469,6 +481,24 @@ export class NavCtx {
   }
 }
 
+export class VoiceCtx {
+  setPosition(playerId: i32, x: f32, y: f32, z: f32): void {
+    _voiceSetPosition(playerId, x, y, z);
+  }
+
+  setMute(playerId: i32, muted: bool): void {
+    _voiceSetMute(playerId, muted ? 1 : 0);
+  }
+
+  setDeafened(playerId: i32, deafened: bool): void {
+    _voiceSetDeafened(playerId, deafened ? 1 : 0);
+  }
+
+  setPeerMute(listenerId: i32, speakerId: i32, muted: bool): void {
+    _voiceSetPeerMute(listenerId, speakerId, muted ? 1 : 0);
+  }
+}
+
 export class RoomCtx {
   readonly log: LogCtx = new LogCtx();
   readonly rng: RngCtx = new RngCtx();
@@ -476,6 +506,7 @@ export class RoomCtx {
   readonly physics: PhysicsCtx = new PhysicsCtx();
   readonly rewind: RewindCtx = new RewindCtx();
   readonly nav: NavCtx = new NavCtx();
+  readonly voice: VoiceCtx = new VoiceCtx();
 
   clockTicks(): i32 {
     return _clockTicks();

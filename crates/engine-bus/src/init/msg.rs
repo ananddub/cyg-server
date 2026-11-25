@@ -118,3 +118,35 @@ pub enum SimCommand {
         jitter_ms: f32,
     },
 }
+
+#[derive(Debug, Clone)]
+pub enum VoiceCommand {
+    JoinRoom {
+        peer_id: PeerId,
+        room: SmolStr,
+    },
+    LeaveRoom {
+        peer_id: PeerId,
+        room: SmolStr,
+    },
+    SetPosition {
+        peer_id: PeerId,
+        pos: [f32; 3],
+    },
+    SetGlobalMute {
+        peer_id: PeerId,
+        muted: bool,
+    },
+    SetDeafened {
+        peer_id: PeerId,
+        deafened: bool,
+    },
+    SetPeerMute {
+        listener: PeerId,
+        speaker: PeerId,
+        muted: bool,
+    },
+    DropRoom {
+        room: SmolStr,
+    },
+}

@@ -157,7 +157,13 @@ impl RoomRegistry {
     ) -> Result<SeatTicket, ManagerError> {
         self.reserve_seat(room_id, now_ms)?;
         let seq = self.seat_seq.fetch_add(1, Ordering::Relaxed);
-        let token = SmolStr::from(format!("seat-{seq}-{now_ms}"));
+        // BUG-7 fix: unguessable token via splitmix64 mixing of (seq XOR time).
+        // No new crate — pure arithmetic.
+        let mut z = seq ^ now_ms.wrapping_mul(0x9e3779b97f4a7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^= z >> 31;
+        let token = SmolStr::from(format!("seat-{z:016x}"));
         let ticket = SeatTicket {
             token: token.clone(),
             room_id: RoomId::from(room_id),

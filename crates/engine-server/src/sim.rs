@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
 use engine_bus::clock::mono_ns;
-use engine_bus::{Bus, FrameKind, OutFrame, PeerId, RoomSnapshot, SimCommand};
+use engine_bus::{Bus, FrameKind, OutFrame, PeerId, RoomSnapshot, SimCommand, VoiceCommand};
 use engine_config::{LifecycleConfig, SharedConfig};
 use engine_core::{FixedClock, MessageRateLimits, RateDecision};
 use engine_manager::{RoomRegistry, ThreadState, ThreadSupervisor, TickTelemetry};
@@ -43,10 +43,17 @@ struct SimState {
     epoch_deadline: u64,
     default_max_clients: u32,
     default_pre: Option<WasmPreInstance>,
+    voice_enabled: bool,
 }
 
 impl SimState {
-    fn new(ctx: &SimLoopCtx, max_msgs_per_sec: u32, epoch_deadline: u64, max_clients: u32) -> Self {
+    fn new(
+        ctx: &SimLoopCtx,
+        max_msgs_per_sec: u32,
+        epoch_deadline: u64,
+        max_clients: u32,
+        voice_enabled: bool,
+    ) -> Self {
         let default_pre = ctx
             .default_module_key
             .as_deref()
@@ -63,6 +70,7 @@ impl SimState {
             epoch_deadline,
             default_max_clients: max_clients,
             default_pre,
+            voice_enabled,
         }
     }
 
@@ -138,6 +146,12 @@ impl SimState {
                     let pid = self.next_player_id;
                     self.next_player_id += 1;
                     self.bind_peer(peer_id.clone(), pid, room.clone());
+                    if self.voice_enabled {
+                        let _ = ctx.bus.voice_cmds.tx.try_send(VoiceCommand::JoinRoom {
+                            peer_id: peer_id.clone(),
+                            room: room.clone(),
+                        });
+                    }
                     if let Some(br) = self.builtin_rooms.get_mut(&room) {
                         br.on_join(&ctx.bus, &ctx.rooms, &peer_id, tick);
                     } else if let Some(wr) = self.wasm_rooms.get_mut(&room) {
@@ -164,6 +178,12 @@ impl SimState {
                 };
                 self.player_to_peer.remove(&binding.player_id);
                 self.remove_room_peer(&binding.room, &peer_id);
+                if self.voice_enabled {
+                    let _ = ctx.bus.voice_cmds.tx.try_send(VoiceCommand::LeaveRoom {
+                        peer_id: peer_id.clone(),
+                        room: binding.room.clone(),
+                    });
+                }
                 if let Some(br) = self.builtin_rooms.get_mut(&binding.room) {
                     ctx.rooms.leave_peer(binding.room.as_str(), now_ms);
                     br.on_leave(&peer_id);
@@ -252,11 +272,20 @@ impl SimState {
             if let Some(max_clients) = wr.take_max_clients_change() {
                 ctx.rooms.set_max_clients(room_id.as_str(), max_clients);
             }
+            if self.voice_enabled {
+                emit_wasm_voice_commands(wr, &ctx.bus, &self.player_to_peer);
+            }
         }
         for (room_id, kicked_pid) in kicked_all {
             if let Some(peer_id) = self.player_to_peer.remove(&(kicked_pid as i64)) {
                 self.peer_bindings.remove(&peer_id);
                 self.remove_room_peer(&room_id, &peer_id);
+                if self.voice_enabled {
+                    let _ = ctx.bus.voice_cmds.tx.try_send(VoiceCommand::LeaveRoom {
+                        peer_id: peer_id.clone(),
+                        room: room_id.clone(),
+                    });
+                }
                 if let Some(wr) = self.wasm_rooms.get_mut(&room_id) {
                     let _ = wr.call_on_leave(kicked_pid);
                 }
@@ -286,6 +315,11 @@ impl SimState {
         for room_id in ctx.rooms.reap_idle(now_ms, lifecycle) {
             self.room_peers.remove(&room_id);
             self.builtin_rooms.remove(&room_id);
+            if self.voice_enabled {
+                let _ = ctx.bus.voice_cmds.tx.try_send(VoiceCommand::DropRoom {
+                    room: room_id.clone(),
+                });
+            }
             if let Some(mut wr) = self.wasm_rooms.remove(&room_id) {
                 let _ = wr.call_on_dispose();
             }
@@ -337,6 +371,50 @@ fn dispatch_wasm_deltas(
     }
 }
 
+#[inline]
+fn emit_wasm_voice_commands(
+    wr: &mut WasmRoom,
+    bus: &Bus,
+    player_to_peer: &FxHashMap<i64, PeerId>,
+) {
+    for (pid, pos) in wr.take_voice_positions() {
+        if let Some(peer_id) = player_to_peer.get(&(pid as i64)) {
+            let _ = bus.voice_cmds.tx.try_send(VoiceCommand::SetPosition {
+                peer_id: peer_id.clone(),
+                pos,
+            });
+        }
+    }
+    for (pid, muted) in wr.take_voice_mutes() {
+        if let Some(peer_id) = player_to_peer.get(&(pid as i64)) {
+            let _ = bus.voice_cmds.tx.try_send(VoiceCommand::SetGlobalMute {
+                peer_id: peer_id.clone(),
+                muted,
+            });
+        }
+    }
+    for (pid, deafened) in wr.take_voice_deafens() {
+        if let Some(peer_id) = player_to_peer.get(&(pid as i64)) {
+            let _ = bus.voice_cmds.tx.try_send(VoiceCommand::SetDeafened {
+                peer_id: peer_id.clone(),
+                deafened,
+            });
+        }
+    }
+    for (listener_pid, speaker_pid, muted) in wr.take_voice_peer_mutes() {
+        if let (Some(listener), Some(speaker)) = (
+            player_to_peer.get(&(listener_pid as i64)),
+            player_to_peer.get(&(speaker_pid as i64)),
+        ) {
+            let _ = bus.voice_cmds.tx.try_send(VoiceCommand::SetPeerMute {
+                listener: listener.clone(),
+                speaker: speaker.clone(),
+                muted,
+            });
+        }
+    }
+}
+
 pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
     let cfg = ctx.config.load();
     let mut clock = FixedClock::new(cfg.tick_rate);
@@ -345,6 +423,7 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
         cfg.max_messages_per_second,
         cfg.watchdog.epoch_deadline_ticks,
         cfg.max_clients,
+        cfg.features.voice,
     );
 
     info!(tick_rate = cfg.tick_rate, "Simulation loop started");

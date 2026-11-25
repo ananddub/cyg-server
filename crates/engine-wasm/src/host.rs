@@ -512,8 +512,12 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         ENV,
         "host_spatial3d_upsert",
         |mut caller: Caller<'_, HostState>, entity_id: i32, x: f32, y: f32, z: f32| {
-            if let Some(ref mut s) = caller.data_mut().spatial3d {
+            let state = caller.data_mut();
+            if let Some(ref mut s) = state.spatial3d {
                 s.upsert(entity_id as u32, [x as f64, y as f64, z as f64]);
+            }
+            if state.voice_enabled {
+                state.voice_positions.push((entity_id, [x, y, z]));
             }
         },
     )?;
@@ -825,6 +829,52 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         "host_set_max_clients",
         |mut caller: Caller<'_, HostState>, max_clients: i32| {
             caller.data_mut().max_clients_change = Some(max_clients.max(1) as u32);
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_voice_set_position",
+        |mut caller: Caller<'_, HostState>, player_id: i32, x: f32, y: f32, z: f32| {
+            let state = caller.data_mut();
+            if state.voice_enabled {
+                state.voice_positions.push((player_id, [x, y, z]));
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_voice_set_mute",
+        |mut caller: Caller<'_, HostState>, player_id: i32, muted: i32| {
+            let state = caller.data_mut();
+            if state.voice_enabled {
+                state.voice_mutes.push((player_id, muted != 0));
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_voice_set_deafened",
+        |mut caller: Caller<'_, HostState>, player_id: i32, deafened: i32| {
+            let state = caller.data_mut();
+            if state.voice_enabled {
+                state.voice_deafens.push((player_id, deafened != 0));
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_voice_set_peer_mute",
+        |mut caller: Caller<'_, HostState>, listener_id: i32, speaker_id: i32, muted: i32| {
+            let state = caller.data_mut();
+            if state.voice_enabled {
+                state
+                    .voice_peer_mutes
+                    .push((listener_id, speaker_id, muted != 0));
+            }
         },
     )?;
 

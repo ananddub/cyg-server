@@ -133,7 +133,7 @@ pub(crate) fn handle_ws_token(
         && let Some(pid) = state.ensure_bound(key, bus, default_room)
     {
         for raw in msgs {
-            push_decoded_input(bus, pid, Via::Browser, &raw);
+            push_decoded_input(bus, state, key, pid, Via::Browser, &raw);
         }
     }
     if closed {

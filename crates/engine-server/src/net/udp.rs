@@ -28,7 +28,7 @@ pub(crate) fn handle_udp(
         }
         k
     } else {
-        let id = PeerId::from(format!("udp_{}", remote.port()));
+        let id = PeerId::from(format!("udp_{}", remote)); // BUG-4 fix: full addr (ip+port)
         info!(peer_id = %id, %remote, "Raw UDP peer connected");
         state.insert_peer(id, PeerRoute::Udp(remote), now_ms)
     };
@@ -73,14 +73,14 @@ pub(crate) fn handle_udp(
             if let Ok(Some(full)) = asm.push(pkt, now_ms)
                 && let Some(pid) = state.ensure_bound(key, bus, default_room)
             {
-                push_decoded_input(bus, pid, Via::NativeUdp, &full);
+                push_decoded_input(bus, state, key, pid, Via::NativeUdp, &full);
             }
             return;
         }
     }
 
     if let Some(pid) = state.ensure_bound(key, bus, default_room) {
-        push_decoded_input(bus, pid, Via::NativeUdp, pkt);
+        push_decoded_input(bus, state, key, pid, Via::NativeUdp, pkt);
     }
 }
 

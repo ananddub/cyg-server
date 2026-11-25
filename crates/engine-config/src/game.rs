@@ -73,6 +73,7 @@ pub struct FeaturesConfig {
     pub physics_3d: bool,
     pub rewind: bool,
     pub nav_2d: bool,
+    pub voice: bool,
 }
 
 /// Master server configuration.

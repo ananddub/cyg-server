@@ -20,3 +20,5 @@ pub const OWNERSHIP_CAP: usize = 32;
 pub const SEAT_CAP: usize = 256;
 
 pub const STAT_CAP: usize = 512;
+
+pub const VOICE_CMD_CAP: usize = 512;

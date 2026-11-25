@@ -189,3 +189,30 @@ fn native_udp_connect_send_and_poll_roundtrip() {
         cyg_client_free(ptr);
     }
 }
+
+#[test]
+fn voice_packet_encode_and_decode_roundtrip() {
+    use crate::core::{ClientEvent, ClientState, OPCODE_VOICE};
+
+    let mut st = ClientState::new();
+    let encoded = st.encode_voice(b"opus-bytes");
+    assert_eq!(encoded[0], OPCODE_VOICE);
+    assert_eq!(&encoded[8..], b"opus-bytes");
+
+    let mut inbound = vec![OPCODE_VOICE, 0, 1, 0, 0, 0, 0, 0];
+    inbound.extend_from_slice(&0.75f32.to_le_bytes());
+    inbound.push(5);
+    inbound.extend_from_slice(b"alice");
+    inbound.extend_from_slice(b"opus-bytes");
+
+    st.feed_packet(&inbound);
+    let ev = st.pop_event().expect("expected voice event");
+    assert_eq!(
+        ev,
+        ClientEvent::Voice {
+            speaker: "alice".to_string(),
+            gain: 0.75,
+            payload: b"opus-bytes".to_vec(),
+        }
+    );
+}

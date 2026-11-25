@@ -349,3 +349,69 @@ pub unsafe extern "C" fn cyg_client_interp_sample(
     }
     1
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_connect_udp(
+    ptr: *mut ClientState,
+    addr_ptr: *const u8,
+    addr_len: i32,
+) -> i32 {
+    let Some(st) = (unsafe { ptr.as_mut() }) else {
+        return 0;
+    };
+    let Ok(addr) = std::str::from_utf8(unsafe { read_slice(addr_ptr, addr_len) }) else {
+        return 0;
+    };
+    i32::from(st.connect_udp(addr).is_ok())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_disconnect(ptr: *mut ClientState) {
+    if let Some(st) = unsafe { ptr.as_mut() } {
+        st.disconnect();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_send_input(
+    ptr: *mut ClientState,
+    reliable: i32,
+    tick: u32,
+    in_ptr: *const u8,
+    in_len: i32,
+) -> i32 {
+    let Some(st) = (unsafe { ptr.as_mut() }) else {
+        return 0;
+    };
+    let payload = unsafe { read_slice(in_ptr, in_len) };
+    i32::from(st.send_input_net(reliable != 0, tick, payload))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_send_msg(
+    ptr: *mut ClientState,
+    kind_ptr: *const u8,
+    kind_len: i32,
+    in_ptr: *const u8,
+    in_len: i32,
+) -> i32 {
+    let Some(st) = (unsafe { ptr.as_mut() }) else {
+        return 0;
+    };
+    let kind = std::str::from_utf8(unsafe { read_slice(kind_ptr, kind_len) }).unwrap_or("");
+    let payload = unsafe { read_slice(in_ptr, in_len) };
+    i32::from(st.send_msg_net(kind, payload))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_poll(ptr: *mut ClientState) -> i32 {
+    let Some(st) = (unsafe { ptr.as_mut() }) else {
+        return 0;
+    };
+    st.poll_net() as i32
+}

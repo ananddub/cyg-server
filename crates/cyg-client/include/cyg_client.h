@@ -130,6 +130,25 @@ int32_t cyg_client_interp_sample(
     float* out_xyz
 );
 
+/* Native UDP transport (Godot, Unity, Unreal, C/C++) */
+int32_t cyg_client_connect_udp(CygClientState* client, const uint8_t* addr_ptr, int32_t addr_len);
+void cyg_client_disconnect(CygClientState* client);
+int32_t cyg_client_send_input(
+    CygClientState* client,
+    int32_t reliable,
+    uint32_t tick,
+    const uint8_t* in_ptr,
+    int32_t in_len
+);
+int32_t cyg_client_send_msg(
+    CygClientState* client,
+    const uint8_t* kind_ptr,
+    int32_t kind_len,
+    const uint8_t* in_ptr,
+    int32_t in_len
+);
+int32_t cyg_client_poll(CygClientState* client);
+
 #ifdef __cplusplus
 }
 #endif

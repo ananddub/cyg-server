@@ -54,6 +54,8 @@ pub struct ClientState {
     events: VecDeque<ClientEvent>,
     pub prediction: PredictionState,
     pub interp: InterpBuffer,
+    #[cfg(not(target_arch = "wasm32"))]
+    udp: Option<crate::net::UdpTransport>,
 }
 
 impl Default for ClientState {
@@ -71,6 +73,8 @@ impl ClientState {
             events: VecDeque::new(),
             prediction: PredictionState::new(),
             interp: InterpBuffer::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            udp: None,
         }
     }
 
@@ -309,5 +313,46 @@ impl ClientState {
 
     pub fn entity_count(&self) -> usize {
         self.entities.len()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn connect_udp(&mut self, addr: &str) -> Result<(), std::io::Error> {
+        self.udp = Some(crate::net::UdpTransport::connect(addr)?);
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn disconnect(&mut self) {
+        self.udp = None;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn send_input_net(&mut self, reliable: bool, tick: u32, payload: &[u8]) -> bool {
+        let pkt = self.encode_input(reliable, tick, payload);
+        if let Some(ref mut udp) = self.udp {
+            udp.send_packet(&pkt).is_ok()
+        } else {
+            false
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn send_msg_net(&mut self, kind: &str, payload: &[u8]) -> bool {
+        let pkt = self.encode_message(kind, payload);
+        if let Some(ref mut udp) = self.udp {
+            udp.send_packet(&pkt).is_ok()
+        } else {
+            false
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn poll_net(&mut self) -> usize {
+        let Some(mut udp) = self.udp.take() else {
+            return 0;
+        };
+        let n = udp.poll(self);
+        self.udp = Some(udp);
+        n
     }
 }

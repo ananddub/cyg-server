@@ -2,6 +2,8 @@
 
 pub mod core;
 pub mod ffi;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod net;
 pub mod prediction;
 
 pub use core::{ClientEvent, ClientState, EntityValue, FieldMeta};

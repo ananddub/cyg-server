@@ -142,3 +142,39 @@ fn prediction_reconciliation_smooth_decay_and_interp() {
 
     unsafe { cyg_client_free(ptr) };
 }
+
+#[test]
+fn native_udp_connect_send_and_poll_roundtrip() {
+    let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = server.local_addr().unwrap().to_string();
+
+    let ptr = cyg_client_new();
+    let ok = unsafe { cyg_client_connect_udp(ptr, addr.as_ptr(), addr.len() as i32) };
+    assert_eq!(ok, 1);
+
+    let sent = unsafe {
+        cyg_client_send_msg(ptr, b"ping".as_ptr(), 4, b"hi".as_ptr(), 2)
+    };
+    assert_eq!(sent, 1);
+
+    let mut buf = [0u8; 256];
+    let (n, peer) = server.recv_from(&mut buf).unwrap();
+    assert!(n > 8);
+    assert_eq!(buf[0], 1); // OPCODE_INPUT
+    assert_eq!(buf[8], TAG_MESSAGE);
+
+    // Server sends back a schema + state delta frame over UDP
+    let mut pkt = vec![3u8, 0, 1, 0, 0, 0, 0, 0, TAG_SCHEMA];
+    pkt.extend_from_slice(b"0:2:x");
+    server.send_to(&pkt, peer).unwrap();
+
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let polled = unsafe { cyg_client_poll(ptr) };
+    assert_eq!(polled, 1);
+    assert_eq!(unsafe { cyg_client_pending_events(ptr) }, 1);
+
+    unsafe {
+        cyg_client_disconnect(ptr);
+        cyg_client_free(ptr);
+    }
+}

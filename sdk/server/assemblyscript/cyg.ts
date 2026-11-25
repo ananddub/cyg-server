@@ -45,6 +45,9 @@ declare function _entityFlush(): void;
 @external("env", "host_random_u32")
 declare function _randomU32(): u32;
 
+@external("env", "host_room_id")
+declare function _roomId(outPtr: usize, maxLen: i32): i32;
+
 @external("env", "host_kick_player")
 declare function _kickPlayer(playerId: i32): void;
 
@@ -553,12 +556,33 @@ export class RoomClock {
   }
 }
 
+export class RoomPlugin {
+  onCreate(_room: Room): void {}
+  onJoin(_room: Room, _client: Client): void {}
+  onTick(_room: Room, _tick: i32, _dt: f32): void {}
+  onMessage(_room: Room, _client: Client, _type: string, _msg: Reader): bool {
+    return false;
+  }
+  onLeave(_room: Room, _client: Client): void {}
+  onDispose(_room: Room): void {}
+}
+
 export class Room {
   readonly ctx: RoomCtx = new RoomCtx();
   readonly clock: RoomClock = new RoomClock();
   maxClients: i32 = 16;
   protected clients: Map<i32, Client> = new Map<i32, Client>();
   private msgHandlers: Map<string, MessageHandler> = new Map<string, MessageHandler>();
+  private plugins: Array<RoomPlugin> = new Array<RoomPlugin>();
+
+  get roomId(): string {
+    return _readHostRoomId();
+  }
+
+  use(plugin: RoomPlugin): Room {
+    this.plugins.push(plugin);
+    return this;
+  }
 
   onCreate(): void {}
   onJoin(_client: Client): void {}
@@ -614,9 +638,20 @@ export class Room {
   }
 
   /** @internal */
+  _handleCreate(): void {
+    this.onCreate();
+    for (let i = 0; i < this.plugins.length; i++) {
+      this.plugins[i].onCreate(this);
+    }
+  }
+
+  /** @internal */
   _handleJoin(id: i32): void {
     const client = new Client(id);
     this.clients.set(id, client);
+    for (let i = 0; i < this.plugins.length; i++) {
+      this.plugins[i].onJoin(this, client);
+    }
     this.onJoin(client);
   }
 
@@ -638,9 +673,31 @@ export class Room {
   _handleLeave(id: i32): void {
     if (this.clients.has(id)) {
       const client = this.clients.get(id);
+      for (let i = 0; i < this.plugins.length; i++) {
+        this.plugins[i].onLeave(this, client);
+      }
       this.onLeave(client);
       this.clients.delete(id);
     }
+  }
+
+  /** @internal */
+  _handleTick(tick: i32, dt: f32): void {
+    this.clock._step(this, _clockMs());
+    for (let i = 0; i < this.plugins.length; i++) {
+      this.plugins[i].onTick(this, tick, dt);
+    }
+    this.onTick(tick, dt);
+    _entityFlush();
+  }
+
+  /** @internal */
+  _handleDispose(): void {
+    this.clock.clearAll();
+    for (let i = 0; i < this.plugins.length; i++) {
+      this.plugins[i].onDispose(this);
+    }
+    this.onDispose();
   }
 
   /** @internal */
@@ -652,9 +709,14 @@ export class Room {
       const kLen = (<i32>bytes[1]) | ((<i32>bytes[2]) << 8);
       if (len >= 3 + kLen) {
         const type = String.UTF8.decodeUnsafe(bytes.dataStart + 3, kLen);
+        const payload = bytes.subarray(3 + kLen);
+        for (let i = 0; i < this.plugins.length; i++) {
+          if (this.plugins[i].onMessage(this, client, type, new Reader(payload))) {
+            return;
+          }
+        }
         if (this.msgHandlers.has(type)) {
           const handler = this.msgHandlers.get(type);
-          const payload = bytes.subarray(3 + kLen);
           handler(client, new Reader(payload), this);
           return;
         }
@@ -667,6 +729,18 @@ export class Room {
 // --- Guest Entrypoint Wiring ---
 
 let _activeRoom: Room | null = null;
+const _roomDefs: Map<string, () => Room> = new Map<string, () => Room>();
+
+function _readHostRoomId(): string {
+  const buf = new Uint8Array(128);
+  const n = _roomId(buf.dataStart, 128);
+  if (n <= 0) return "";
+  return String.UTF8.decodeUnsafe(buf.dataStart, n);
+}
+
+export function defineRoom(name: string, factory: () => Room): void {
+  _roomDefs.set(name, factory);
+}
 
 export class RelayRoom extends Room {
   onJoin(client: Client): void {
@@ -734,7 +808,22 @@ export function alloc(len: i32): usize {
 }
 
 export function on_create(): void {
-  if (_activeRoom !== null) (_activeRoom as Room).onCreate();
+  if (_activeRoom === null && _roomDefs.size > 0) {
+    const id = _readHostRoomId();
+    if (_roomDefs.has(id)) {
+      _activeRoom = _roomDefs.get(id)();
+    } else {
+      const sep = id.indexOf("_") >= 0 ? id.indexOf("_") : id.indexOf(":");
+      const prefix = sep > 0 ? id.slice(0, sep) : id;
+      if (_roomDefs.has(prefix)) {
+        _activeRoom = _roomDefs.get(prefix)();
+      } else {
+        const keys = _roomDefs.keys();
+        _activeRoom = _roomDefs.get(keys[0])();
+      }
+    }
+  }
+  if (_activeRoom !== null) (_activeRoom as Room)._handleCreate();
 }
 
 export function on_join(id: i32): void {
@@ -742,12 +831,7 @@ export function on_join(id: i32): void {
 }
 
 export function on_tick(tick: i32, dt: f32): void {
-  if (_activeRoom !== null) {
-    const r = _activeRoom as Room;
-    r.clock._step(r, _clockMs());
-    r.onTick(tick, dt);
-    _entityFlush();
-  }
+  if (_activeRoom !== null) (_activeRoom as Room)._handleTick(tick, dt);
 }
 
 export function on_input(id: i32, ptr: usize, len: i32): void {
@@ -767,9 +851,5 @@ export function on_leave(id: i32): void {
 }
 
 export function on_dispose(): void {
-  if (_activeRoom !== null) {
-    const r = _activeRoom as Room;
-    r.clock.clearAll();
-    r.onDispose();
-  }
+  if (_activeRoom !== null) (_activeRoom as Room)._handleDispose();
 }

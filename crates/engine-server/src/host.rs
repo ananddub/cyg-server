@@ -16,7 +16,7 @@ use crate::error::ServerError;
 use crate::matchmake::{MatchmakeState, matchmake_router};
 use crate::net::{
     WebRtcControl, WsPeers, run_mio_udp_pump_with_bridges, spawn_signaling_bridge,
-    spawn_ws_bridge,
+    spawn_ws_bridge, ws_upgrade_router,
 };
 use crate::sim::{SimLoopCtx, run_sim_loop, spawn_watchdog};
 
@@ -113,6 +113,7 @@ impl GameHost {
         spawn_ws_bridge(ws_listener, self.bus.clone(), ws_peers.clone(), cancel.clone());
 
         let net_bus = self.bus.clone();
+        let pump_ws_peers = ws_peers.clone();
         self.supervisor.spawn_pinned("cyg-net-mio", 1, move |shutdown| {
             run_mio_udp_pump_with_bridges(
                 udp,
@@ -120,14 +121,21 @@ impl GameHost {
                 "default".to_string(),
                 shutdown,
                 Some(webrtc_rx),
-                Some(ws_peers),
+                Some(pump_ws_peers),
             );
         });
         self.supervisor.mark_thread("cyg-net-mio", ThreadState::Running);
 
         let listener = tokio::net::TcpListener::bind(http_addr).await?;
         let mm_state = MatchmakeState::new(self.rooms.clone(), cfg.max_clients, bound_ws.port());
-        let app = signaling_router(self.signaling.clone()).merge(matchmake_router(mm_state));
+        let app = signaling_router(self.signaling.clone())
+            .merge(matchmake_router(mm_state))
+            .merge(ws_upgrade_router(
+                self.bus.clone(),
+                self.rooms.clone(),
+                ws_peers,
+                cancel.clone(),
+            ));
 
         info!(
             udp = %bound_udp,

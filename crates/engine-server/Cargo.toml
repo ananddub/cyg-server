@@ -6,7 +6,7 @@ license.workspace = true
 description = "Authoritative game host, simulation loop, watchdog, and transport orchestration"
 
 [dependencies]
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 bytes = "1.10"
 engine-bus = { path = "../engine-bus" }
 engine-config = { path = "../engine-config" }

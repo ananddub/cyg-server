@@ -75,6 +75,31 @@ struct RoomListing {
     locked: bool,
 }
 
+fn reserve_seat_response(
+    st: &MatchmakeState,
+    room_name: String,
+    now_ms: u64,
+    err_status: StatusCode,
+) -> axum::response::Response {
+    match st
+        .rooms
+        .reserve_seat_ticket(&room_name, now_ms, DEFAULT_SEAT_TTL_MS)
+    {
+        Ok(ticket) => (
+            StatusCode::OK,
+            Json(SeatReservation {
+                room: room_name,
+                ws_port: st.ws_port,
+                reserved: true,
+                seat_token: ticket.token.to_string(),
+                expires_ms: ticket.expires_ms,
+            }),
+        )
+            .into_response(),
+        Err(err) => (err_status, err.to_string()).into_response(),
+    }
+}
+
 async fn handle_matchmake(
     State(st): State<MatchmakeState>,
     Path((method, room_name)): Path<(String, String)>,
@@ -91,23 +116,7 @@ async fn handle_matchmake(
                     now_ms,
                 );
             }
-            match st
-                .rooms
-                .reserve_seat_ticket(&room_name, now_ms, DEFAULT_SEAT_TTL_MS)
-            {
-                Ok(ticket) => (
-                    StatusCode::OK,
-                    Json(SeatReservation {
-                        room: room_name,
-                        ws_port: st.ws_port,
-                        reserved: true,
-                        seat_token: ticket.token.to_string(),
-                        expires_ms: ticket.expires_ms,
-                    }),
-                )
-                    .into_response(),
-                Err(err) => (StatusCode::CONFLICT, err.to_string()).into_response(),
-            }
+            reserve_seat_response(&st, room_name, now_ms, StatusCode::CONFLICT)
         }
         "create" => {
             if let Err(err) = st.rooms.create_room(
@@ -119,41 +128,9 @@ async fn handle_matchmake(
             ) {
                 return (StatusCode::CONFLICT, err.to_string()).into_response();
             }
-            match st
-                .rooms
-                .reserve_seat_ticket(&room_name, now_ms, DEFAULT_SEAT_TTL_MS)
-            {
-                Ok(ticket) => (
-                    StatusCode::OK,
-                    Json(SeatReservation {
-                        room: room_name,
-                        ws_port: st.ws_port,
-                        reserved: true,
-                        seat_token: ticket.token.to_string(),
-                        expires_ms: ticket.expires_ms,
-                    }),
-                )
-                    .into_response(),
-                Err(err) => (StatusCode::CONFLICT, err.to_string()).into_response(),
-            }
+            reserve_seat_response(&st, room_name, now_ms, StatusCode::CONFLICT)
         }
-        "join" => match st
-            .rooms
-            .reserve_seat_ticket(&room_name, now_ms, DEFAULT_SEAT_TTL_MS)
-        {
-            Ok(ticket) => (
-                StatusCode::OK,
-                Json(SeatReservation {
-                    room: room_name,
-                    ws_port: st.ws_port,
-                    reserved: true,
-                    seat_token: ticket.token.to_string(),
-                    expires_ms: ticket.expires_ms,
-                }),
-            )
-                .into_response(),
-            Err(err) => (StatusCode::NOT_FOUND, err.to_string()).into_response(),
-        },
+        "join" => reserve_seat_response(&st, room_name, now_ms, StatusCode::NOT_FOUND),
         _ => (StatusCode::BAD_REQUEST, "unknown matchmake method").into_response(),
     }
 }

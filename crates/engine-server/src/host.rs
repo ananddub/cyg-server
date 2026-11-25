@@ -150,15 +150,17 @@ impl GameHost {
         let bound_ws = ws_listener.local_addr()?;
         let ws_bus = self.bus.clone();
         let ws_peers_accept = ws_peers.clone();
+        let ws_seq = Arc::new(std::sync::atomic::AtomicU64::new(1));
         tokio::spawn(async move {
             while let Ok((stream, remote)) = ws_listener.accept().await {
                 let bus = ws_bus.clone();
                 let peers = ws_peers_accept.clone();
+                let conn_id = ws_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 tokio::spawn(async move {
                     let Ok(mut ws) = WsPeer::accept(stream).await else {
                         return;
                     };
-                    let peer_id = PeerId::from(format!("ws_{}", remote.port()));
+                    let peer_id = PeerId::from(format!("ws_{conn_id}"));
                     let (reply_tx, reply_rx) = oneshot::channel();
                     if bus
                         .commands

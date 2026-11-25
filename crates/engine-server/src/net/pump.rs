@@ -98,6 +98,7 @@ pub fn run_mio_udp_pump_with_bridges(
     let mut frag_assemblers: FxHashMap<PeerId, FragmentAssembler> = FxHashMap::default();
     let mut last_seen: FxHashMap<PeerId, u64> = FxHashMap::default();
     let mut last_gc_ms: u64 = 0;
+    let mut last_rtx_ms: u64 = 0;
 
     const RX_BATCH: usize = 32;
     let mut rx_bufs = vec![[0u8; 2048]; RX_BATCH];
@@ -222,16 +223,20 @@ pub fn run_mio_udp_pump_with_bridges(
                 tx_seq
             };
 
-            let packets: SmallVec<[Bytes; 4]> = if frame.bytes.len() + FrameHeader::SIZE <= MAX_FRAME
-            {
-                smallvec![encode_frame(
+            let single_pkt = if frame.bytes.len() + FrameHeader::SIZE <= MAX_FRAME {
+                Some(encode_frame(
                     Opcode::Delta,
                     flags,
                     seq,
                     0,
                     &frame.bytes,
                     &mut tx_scratch,
-                )]
+                ))
+            } else {
+                None
+            };
+            let send_pkts: SmallVec<[Bytes; 4]> = if let Some(pkt) = single_pkt {
+                smallvec![pkt]
             } else {
                 msg_id = msg_id.wrapping_add(1);
                 fragment_payload(msg_id, &frame.bytes)
@@ -241,7 +246,7 @@ pub fn run_mio_udp_pump_with_bridges(
 
             match route {
                 PeerRoute::Udp(addr) => {
-                    for pkt in packets {
+                    for pkt in send_pkts {
                         if let Err(err) = udp.try_send_to(*addr, &pkt) {
                             debug!(?err, "mio udp try_send_to failed");
                         } else if is_raw_reliable
@@ -253,7 +258,7 @@ pub fn run_mio_udp_pump_with_bridges(
                 }
                 PeerRoute::WebRtc => {
                     if let Some(rtc) = webrtc_peers.get_mut(&frame.peer_id) {
-                        for pkt in packets {
+                        for pkt in send_pkts {
                             let _ = rtc.send_data(reliable, &pkt);
                         }
                         while let Ok(Str0mOutput::Transmit(t)) = rtc.poll_once() {
@@ -263,7 +268,7 @@ pub fn run_mio_udp_pump_with_bridges(
                 }
                 PeerRoute::Quic(handle) => {
                     if let Some(ref mut q) = quic {
-                        for pkt in packets {
+                        for pkt in send_pkts {
                             if reliable {
                                 let _ = q.send_reliable_stream(*handle, &pkt);
                             } else {
@@ -278,13 +283,16 @@ pub fn run_mio_udp_pump_with_bridges(
             }
         }
 
-        // 4. Retransmit unacked reliable Raw UDP packets
-        retransmit_reliable(now_ms, &udp, &routes, &mut reliable_udp);
+        // 4. Retransmit unacked reliable Raw UDP packets (~10ms cadence)
+        if !reliable_udp.is_empty() && now_ms.saturating_sub(last_rtx_ms) >= 10 {
+            last_rtx_ms = now_ms;
+            retransmit_reliable(now_ms, &udp, &routes, &mut reliable_udp);
+        }
 
         // 5. Periodic dead-peer GC (evict crashed/idle UDP/WebRTC peers every 5s)
-        if now_ms.saturating_sub(last_gc_ms) >= GC_INTERVAL_MS {
+        if !last_seen.is_empty() && now_ms.saturating_sub(last_gc_ms) >= GC_INTERVAL_MS {
             last_gc_ms = now_ms;
-            let mut expired = Vec::new();
+            let mut expired: SmallVec<[PeerId; 16]> = SmallVec::new();
             last_seen.retain(|peer_id, seen_ms| {
                 if now_ms.saturating_sub(*seen_ms) >= PEER_IDLE_TIMEOUT_MS {
                     expired.push(peer_id.clone());
@@ -301,7 +309,9 @@ pub fn run_mio_udp_pump_with_bridges(
                 frag_assemblers.remove(&peer_id);
                 bound_players.remove(&peer_id);
                 webrtc_peers.remove(&peer_id);
-                webrtc_addrs.retain(|_, id| id != &peer_id);
+                if !webrtc_addrs.is_empty() {
+                    webrtc_addrs.retain(|_, id| id != &peer_id);
+                }
                 let _ = bus.commands.tx.try_send(SimCommand::DropPeer { peer_id });
             }
         }

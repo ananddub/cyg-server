@@ -27,18 +27,22 @@ pub(crate) fn handle_udp(
     last_seen: &mut FxHashMap<PeerId, u64>,
     tx_scratch: &mut BytesMut,
 ) {
-    let peer_id = addr_peers
-        .entry(remote)
-        .or_insert_with(|| {
-            let id = PeerId::from(format!("udp_{}", remote.port()));
-            info!(peer_id = %id, %remote, "Raw UDP peer connected");
-            id
-        })
-        .clone();
-    last_seen.insert(peer_id.clone(), now_ms);
-    routes
-        .entry(peer_id.clone())
-        .or_insert(PeerRoute::Udp(remote));
+    let peer_id = if let Some(existing) = addr_peers.get(&remote) {
+        let id = existing.clone();
+        if let Some(seen) = last_seen.get_mut(&id) {
+            *seen = now_ms;
+        } else {
+            last_seen.insert(id.clone(), now_ms);
+        }
+        id
+    } else {
+        let id = PeerId::from(format!("udp_{}", remote.port()));
+        info!(peer_id = %id, %remote, "Raw UDP peer connected");
+        addr_peers.insert(remote, id.clone());
+        last_seen.insert(id.clone(), now_ms);
+        routes.insert(id.clone(), PeerRoute::Udp(remote));
+        id
+    };
 
     if let Ok((hdr, payload)) = decode_frame(pkt) {
         if hdr.opcode == Opcode::Ack as u8 {
@@ -99,6 +103,9 @@ pub(crate) fn retransmit_reliable(
     routes: &FxHashMap<PeerId, PeerRoute>,
     reliable_udp: &mut FxHashMap<PeerId, ReliableUdpState>,
 ) {
+    if reliable_udp.is_empty() {
+        return;
+    }
     for (peer_id, r_state) in reliable_udp {
         if let Some(PeerRoute::Udp(addr)) = routes.get(peer_id) {
             let rto = r_state.rto_ms();

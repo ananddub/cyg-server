@@ -73,8 +73,10 @@ impl BuiltinRoom {
     }
 
     pub fn on_leave(&mut self, peer_id: &PeerId) {
-        if let Self::Queue { waiting, .. } = self {
-            waiting.retain(|(p, _)| p != peer_id);
+        if let Self::Queue { waiting, .. } = self
+            && let Some(pos) = waiting.iter().position(|(p, _)| p == peer_id)
+        {
+            waiting.remove(pos);
         }
     }
 
@@ -86,24 +88,27 @@ impl BuiltinRoom {
         } = self
         {
             while waiting.len() >= *max_players {
-                let batch: Vec<PeerId> = waiting.drain(..*max_players).map(|(p, _)| p).collect();
-                emit_match_ready(bus, &batch);
+                emit_match_ready(bus, waiting.drain(..*max_players).map(|(p, _)| p));
             }
             if !waiting.is_empty() && tick.saturating_sub(waiting[0].1) >= *max_wait_ticks {
-                let batch: Vec<PeerId> = waiting.drain(..).map(|(p, _)| p).collect();
-                emit_match_ready(bus, &batch);
+                emit_match_ready(bus, waiting.drain(..).map(|(p, _)| p));
             }
         }
     }
 }
 
-fn emit_match_ready(bus: &Bus, peers: &[PeerId]) {
-    let mut msg = Vec::from(&b"\x02\x0b\x00match_ready"[..]); // TAG_MESSAGE ("match_ready")
+fn emit_match_ready(bus: &Bus, peers: impl Iterator<Item = PeerId>) {
+    let peers: smallvec::SmallVec<[PeerId; 8]> = peers.collect();
+    if peers.is_empty() {
+        return;
+    }
+    let mut msg = Vec::with_capacity(17);
+    msg.extend_from_slice(b"\x02\x0b\x00match_ready"); // TAG_MESSAGE ("match_ready")
     msg.extend_from_slice(&(peers.len() as u32).to_le_bytes());
     let shared = Bytes::from(msg);
     for peer in peers {
         let _ = bus.deltas.tx.try_send(OutFrame {
-            peer_id: peer.clone(),
+            peer_id: peer,
             kind: FrameKind::Reliable,
             bytes: shared.clone(),
         });

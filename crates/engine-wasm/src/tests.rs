@@ -158,3 +158,72 @@ fn core_wasm_epoch_watchdog_interrupts_infinite_loop() {
         other => panic!("unexpected error variant: {other:?}"),
     }
 }
+
+#[test]
+fn core_wasm_runs_colyseus_style_assemblyscript_room() {
+    let sdk_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../sdk/server/assemblyscript");
+    let out_wasm = std::env::temp_dir().join("cyg_as_example_test.wasm");
+    let status = match std::process::Command::new("asc")
+        .current_dir(&sdk_dir)
+        .args([
+            "example.ts",
+            "--outFile",
+            out_wasm.to_str().unwrap(),
+            "--runtime",
+            "stub",
+            "--optimize",
+            "--transform",
+            "./transform.mjs",
+        ])
+        .status()
+    {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => panic!("failed to invoke asc: {e}"),
+    };
+    assert!(status.success(), "asc compile failed");
+
+    let wasm_bytes = std::fs::read(&out_wasm).expect("read compiled wasm");
+    let mut cfg = GameConfig::default();
+    cfg.wasm_pooling = false;
+    let rt = WasmRuntime::new(&cfg).expect("runtime");
+    let module = rt.compile_and_cache("as_arena", &wasm_bytes).expect("compile");
+    let mut room = WasmRoom::instantiate(&rt, &module, "r-as", 11, 8).expect("spawn");
+
+    room.call_on_create().expect("on_create");
+    room.call_on_join(1).expect("on_join");
+    let join_out = room.take_outbound();
+    assert_eq!(join_out.len(), 1);
+    assert!(join_out[0].reliable);
+    assert_eq!(
+        join_out[0].data,
+        [0x02, 4, 0, b'c', b'h', b'a', b't', b'1', b' ', b'j', b'o', b'i', b'n', b'e', b'd', b'.']
+    );
+
+    // Tick 1: flushes initial reliable hp (100) and unreliable x,y (0,0) as 2 batches
+    room.call_on_tick(1, 0.016).expect("tick 1");
+    let tick1_out = room.take_outbound();
+    assert_eq!(tick1_out.len(), 2);
+    assert!(tick1_out.iter().any(|d| d.reliable));
+    assert!(tick1_out.iter().any(|d| !d.reliable));
+
+    // Send typed "move" message: [0x02][4,0]["move"][f32(12.5)][f32(24.0)]
+    let mut msg = vec![0x02, 4, 0, b'm', b'o', b'v', b'e'];
+    msg.extend_from_slice(&12.5f32.to_le_bytes());
+    msg.extend_from_slice(&24.0f32.to_le_bytes());
+    room.call_on_input(1, &msg).expect("on_input move");
+
+    // Tick 2: only unreliable x,y changed -> only 1 unreliable delta emitted
+    room.call_on_tick(2, 0.016).expect("tick 2");
+    let tick2_out = room.take_outbound();
+    assert_eq!(tick2_out.len(), 1);
+    assert!(!tick2_out[0].reliable);
+    assert_eq!(room.host().spatial2d.query_radius([12.5, 24.0], 1.0).len(), 1);
+
+    room.call_on_leave(1).expect("on_leave");
+    let leave_out = room.take_outbound();
+    assert!(leave_out.iter().any(|d| {
+        d.data == [0x02, 4, 0, b'c', b'h', b'a', b't', b'1', b' ', b'l', b'e', b'f', b't', b'.']
+    }));
+}

@@ -11,7 +11,7 @@ pub mod transports;
 pub mod watchdog;
 
 pub use control::{AgonesConfig, ControlConfig, QuotaConfig, QuotaScope, SessionConfig};
-pub use game::{DEV_SEAT_SECRET, GameConfig, RoomVariantDef, Runtime};
+pub use game::{DEV_SEAT_SECRET, FeaturesConfig, GameConfig, RoomVariantDef, Runtime};
 pub use lifecycle::LifecycleConfig;
 pub use loader::{ConfigError, SharedConfig, load_config, parse_config, reload_shared, shared_config};
 pub use maps::{BootMaps, MapAsset, MapFormat};

@@ -8,6 +8,7 @@ use crate::{WasmRoom, WasmRuntime};
 fn core_wasm_lifecycle_input_and_outbound() {
     let mut cfg = GameConfig::default();
     cfg.wasm_pooling = false;
+    cfg.features.rewind = true;
     let rt = WasmRuntime::new(&cfg).expect("runtime");
 
     let wat = r#"
@@ -69,6 +70,7 @@ fn core_wasm_lifecycle_input_and_outbound() {
 fn core_wasm_entity_autodiff_and_spatial_query() {
     let mut cfg = GameConfig::default();
     cfg.wasm_pooling = false;
+    cfg.features.rewind = true;
     let rt = WasmRuntime::new(&cfg).expect("runtime");
 
     let wat = r#"
@@ -108,6 +110,7 @@ fn core_wasm_entity_autodiff_and_spatial_query() {
 fn core_wasm_cwasm_serialize_and_reload() {
     let mut cfg = GameConfig::default();
     cfg.wasm_pooling = false;
+    cfg.features.rewind = true;
     let rt = WasmRuntime::new(&cfg).expect("runtime");
 
     let wat = r#"(module (memory (export "memory") 1) (func (export "on_create")))"#;
@@ -127,6 +130,7 @@ fn core_wasm_cwasm_serialize_and_reload() {
 fn core_wasm_epoch_watchdog_interrupts_infinite_loop() {
     let mut cfg = GameConfig::default();
     cfg.wasm_pooling = false;
+    cfg.features.rewind = true;
     let rt = WasmRuntime::new(&cfg).expect("runtime");
 
     let wat = r#"
@@ -187,6 +191,7 @@ fn core_wasm_runs_colyseus_style_assemblyscript_room() {
     let wasm_bytes = std::fs::read(&out_wasm).expect("read compiled wasm");
     let mut cfg = GameConfig::default();
     cfg.wasm_pooling = false;
+    cfg.features.spatial_2d = true;
     let rt = WasmRuntime::new(&cfg).expect("runtime");
     let module = rt.compile_and_cache("as_arena", &wasm_bytes).expect("compile");
     let mut room = WasmRoom::instantiate(&rt, &module, "r-as", 11, 8).expect("spawn");
@@ -219,7 +224,15 @@ fn core_wasm_runs_colyseus_style_assemblyscript_room() {
     let tick2_out = room.take_outbound();
     assert_eq!(tick2_out.len(), 1);
     assert!(!tick2_out[0].reliable);
-    assert_eq!(room.host().spatial2d.query_radius([12.5, 24.0], 1.0).len(), 1);
+    assert_eq!(
+        room.host()
+            .spatial2d
+            .as_ref()
+            .unwrap()
+            .query_radius([12.5, 24.0], 1.0)
+            .len(),
+        1
+    );
 
     room.call_on_leave(1).expect("on_leave");
     let leave_out = room.take_outbound();
@@ -232,6 +245,7 @@ fn core_wasm_runs_colyseus_style_assemblyscript_room() {
 fn core_wasm_rewind_clock_and_rtt() {
     let mut cfg = GameConfig::default();
     cfg.wasm_pooling = false;
+    cfg.features.rewind = true;
     let rt = WasmRuntime::new(&cfg).expect("runtime");
 
     let wat = r#"
@@ -271,7 +285,26 @@ fn core_wasm_rewind_clock_and_rtt() {
     assert!((mem.clock_ms - 100.0).abs() < 0.01);
     let snap = mem
         .rewind
+        .as_ref()
+        .unwrap()
         .sample(engine_core::EntityId(10), 5.0)
         .expect("rewind sample");
     assert!((snap.pos.x - 5.0).abs() < 0.001);
+}
+
+#[test]
+fn optional_subsystems_are_none_by_default() {
+    let mut cfg = GameConfig::default();
+    cfg.wasm_pooling = false;
+    let rt = WasmRuntime::new(&cfg).expect("runtime");
+    let wat = r#"(module (memory (export "memory") 1) (func (export "on_create")))"#;
+    let module = rt.compile_and_cache("minimal", wat.as_bytes()).expect("compile");
+    let room = WasmRoom::instantiate(&rt, &module, "r-min", 1, 4).expect("spawn");
+    let h = room.host();
+    assert!(h.spatial2d.is_none());
+    assert!(h.spatial3d.is_none());
+    assert!(h.physics2d.is_none());
+    assert!(h.physics3d.is_none());
+    assert!(h.rewind.is_none());
+    assert!(h.nav_grid2d.is_none());
 }

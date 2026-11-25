@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use engine_config::FeaturesConfig;
 use engine_core::{RewindManager, RoomRng};
 use engine_nav::NavGrid2D;
 use engine_physics::{PhysicsWorld2D, PhysicsWorld3D};
@@ -36,14 +37,14 @@ pub struct HostState {
     pub tick: i32,
     pub clock_ms: f64,
     pub rng: RoomRng,
-    pub rewind: RewindManager,
+    pub rewind: Option<RewindManager>,
     pub peer_rtt_ms: FxHashMap<i32, f32>,
     pub peer_jitter_ms: FxHashMap<i32, f32>,
     pub schema_descriptor: Option<Vec<u8>>,
-    pub spatial2d: SpatialIndex2D,
-    pub spatial3d: SpatialIndex3D,
-    pub physics2d: PhysicsWorld2D,
-    pub physics3d: PhysicsWorld3D,
+    pub spatial2d: Option<SpatialIndex2D>,
+    pub spatial3d: Option<SpatialIndex3D>,
+    pub physics2d: Option<PhysicsWorld2D>,
+    pub physics3d: Option<PhysicsWorld3D>,
     pub nav_grid2d: Option<NavGrid2D>,
     pub outbound_deltas: Vec<OutboundDelta>,
     pub entity_fields: BTreeMap<(i32, u8), TrackedField>,
@@ -62,6 +63,22 @@ impl HostState {
         seed: u64,
         max_memory_bytes: usize,
     ) -> Self {
+        Self::with_features(
+            room_id,
+            seed,
+            max_memory_bytes,
+            FeaturesConfig::default(),
+            16,
+        )
+    }
+
+    pub fn with_features(
+        room_id: impl Into<String>,
+        seed: u64,
+        max_memory_bytes: usize,
+        features: FeaturesConfig,
+        rewind_history_ticks: usize,
+    ) -> Self {
         let limits = StoreLimitsBuilder::new()
             .memory_size(max_memory_bytes.max(64 * 1024))
             .build();
@@ -70,14 +87,20 @@ impl HostState {
             tick: 0,
             clock_ms: 0.0,
             rng: RoomRng::from_u64(seed),
-            rewind: RewindManager::new(128),
+            rewind: features
+                .rewind
+                .then(|| RewindManager::new(rewind_history_ticks)),
             peer_rtt_ms: FxHashMap::default(),
             peer_jitter_ms: FxHashMap::default(),
             schema_descriptor: None,
-            spatial2d: SpatialIndex2D::new(),
-            spatial3d: SpatialIndex3D::new(),
-            physics2d: PhysicsWorld2D::new(Vec2::ZERO, 1.0 / 60.0),
-            physics3d: PhysicsWorld3D::new(Vec3::ZERO, 1.0 / 60.0),
+            spatial2d: features.spatial_2d.then(SpatialIndex2D::new),
+            spatial3d: features.spatial_3d.then(SpatialIndex3D::new),
+            physics2d: features
+                .physics_2d
+                .then(|| PhysicsWorld2D::new(Vec2::ZERO, 1.0 / 60.0)),
+            physics3d: features
+                .physics_3d
+                .then(|| PhysicsWorld3D::new(Vec3::ZERO, 1.0 / 60.0)),
             nav_grid2d: None,
             outbound_deltas: Vec::new(),
             entity_fields: BTreeMap::new(),

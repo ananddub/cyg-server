@@ -63,6 +63,18 @@ pub struct RoomVariantDef {
     pub options: BTreeMap<String, serde_json::Value>,
 }
 
+/// Optional per-room subsystems; disabled by default so unused rooms allocate zero Rapier/spatial/rewind memory.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FeaturesConfig {
+    pub spatial_2d: bool,
+    pub spatial_3d: bool,
+    pub physics_2d: bool,
+    pub physics_3d: bool,
+    pub rewind: bool,
+    pub nav_2d: bool,
+}
+
 /// Master server configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, SmartDefault)]
 #[serde(default)]
@@ -115,6 +127,7 @@ pub struct GameConfig {
     pub watchdog: WatchdogConfig,
     pub lifecycle: LifecycleConfig,
     pub netcode: NetcodeConfig,
+    pub features: FeaturesConfig,
     pub control: ControlConfig,
     pub maps: BootMaps,
     pub rotation: Rotation,

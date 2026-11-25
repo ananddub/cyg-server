@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use engine_config::GameConfig;
+use engine_config::{FeaturesConfig, GameConfig};
 use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
 use wasmtime::{
@@ -18,6 +18,8 @@ pub struct WasmRuntime {
     pub engine: Engine,
     pub linker: Linker<HostState>,
     max_memory_bytes: usize,
+    features: FeaturesConfig,
+    rewind_history_ticks: usize,
     modules: RwLock<FxHashMap<String, Module>>,
     pre_instances: RwLock<FxHashMap<String, InstancePre<HostState>>>,
 }
@@ -49,6 +51,8 @@ impl WasmRuntime {
             engine,
             linker,
             max_memory_bytes: max_bytes,
+            features: cfg.features,
+            rewind_history_ticks: cfg.netcode.rollback.history_ticks as usize,
             modules: RwLock::new(FxHashMap::default()),
             pre_instances: RwLock::new(FxHashMap::default()),
         })
@@ -57,6 +61,16 @@ impl WasmRuntime {
     #[inline]
     pub fn max_memory_bytes(&self) -> usize {
         self.max_memory_bytes
+    }
+
+    #[inline]
+    pub fn features(&self) -> FeaturesConfig {
+        self.features
+    }
+
+    #[inline]
+    pub fn rewind_history_ticks(&self) -> usize {
+        self.rewind_history_ticks
     }
 
     fn cache_module(&self, key: &str, module: Module) -> Result<Module, WasmError> {

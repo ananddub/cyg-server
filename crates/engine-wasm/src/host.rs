@@ -427,10 +427,9 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         ENV,
         "host_spatial_upsert",
         |mut caller: Caller<'_, HostState>, entity_id: i32, x: f32, y: f32| {
-            caller
-                .data_mut()
-                .spatial2d
-                .upsert(entity_id as u32, [x as f64, y as f64]);
+            if let Some(ref mut s) = caller.data_mut().spatial2d {
+                s.upsert(entity_id as u32, [x as f64, y as f64]);
+            }
         },
     )?;
 
@@ -438,7 +437,9 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         ENV,
         "host_spatial_remove",
         |mut caller: Caller<'_, HostState>, entity_id: i32| {
-            caller.data_mut().spatial2d.remove(entity_id as u32);
+            if let Some(ref mut s) = caller.data_mut().spatial2d {
+                s.remove(entity_id as u32);
+            }
         },
     )?;
 
@@ -452,9 +453,10 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
          out_ptr: i32,
          max_results: i32|
          -> i32 {
-            let hits: SmallVec<[i32; 64]> = caller
-                .data_mut()
-                .spatial2d
+            let Some(ref mut s) = caller.data_mut().spatial2d else {
+                return 0;
+            };
+            let hits: SmallVec<[i32; 64]> = s
                 .query_radius([x as f64, y as f64], radius as f64)
                 .into_iter()
                 .map(|hit| hit.entity_id as i32)
@@ -470,10 +472,9 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         ENV,
         "host_spatial3d_upsert",
         |mut caller: Caller<'_, HostState>, entity_id: i32, x: f32, y: f32, z: f32| {
-            caller
-                .data_mut()
-                .spatial3d
-                .upsert(entity_id as u32, [x as f64, y as f64, z as f64]);
+            if let Some(ref mut s) = caller.data_mut().spatial3d {
+                s.upsert(entity_id as u32, [x as f64, y as f64, z as f64]);
+            }
         },
     )?;
 
@@ -481,7 +482,9 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         ENV,
         "host_spatial3d_remove",
         |mut caller: Caller<'_, HostState>, entity_id: i32| {
-            caller.data_mut().spatial3d.remove(entity_id as u32);
+            if let Some(ref mut s) = caller.data_mut().spatial3d {
+                s.remove(entity_id as u32);
+            }
         },
     )?;
 
@@ -496,9 +499,10 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
          out_ptr: i32,
          max_results: i32|
          -> i32 {
-            let hits: SmallVec<[i32; 64]> = caller
-                .data_mut()
-                .spatial3d
+            let Some(ref mut s) = caller.data_mut().spatial3d else {
+                return 0;
+            };
+            let hits: SmallVec<[i32; 64]> = s
                 .query_radius([x as f64, y as f64, z as f64], radius as f64)
                 .into_iter()
                 .map(|hit| hit.entity_id as i32)
@@ -520,10 +524,13 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
          y: f32,
          radius: f32|
          -> i32 {
+            let Some(ref mut p) = caller.data_mut().physics2d else {
+                return 0;
+            };
             let shape = ColliderShape2D::Ball {
                 radius: radius.max(0.05),
             };
-            caller.data_mut().physics2d.spawn_body(
+            p.spawn_body(
                 entity_id as u32,
                 map_body_kind(kind),
                 Vec2::new(x, y),
@@ -538,7 +545,9 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         ENV,
         "host_physics_step",
         |mut caller: Caller<'_, HostState>, _dt: f32| {
-            caller.data_mut().physics2d.step();
+            if let Some(ref mut p) = caller.data_mut().physics2d {
+                p.step();
+            }
         },
     )?;
 
@@ -553,10 +562,13 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
          z: f32,
          radius: f32|
          -> i32 {
+            let Some(ref mut p) = caller.data_mut().physics3d else {
+                return 0;
+            };
             let shape = ColliderShape3D::Ball {
                 radius: radius.max(0.05),
             };
-            caller.data_mut().physics3d.spawn_body(
+            p.spawn_body(
                 entity_id as u32,
                 map_body_kind(kind),
                 Vec3::new(x, y, z),
@@ -571,7 +583,9 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         ENV,
         "host_physics3d_step",
         |mut caller: Caller<'_, HostState>, _dt: f32| {
-            caller.data_mut().physics3d.step();
+            if let Some(ref mut p) = caller.data_mut().physics3d {
+                p.step();
+            }
         },
     )?;
 
@@ -634,10 +648,12 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         "host_rewind_record",
         |mut caller: Caller<'_, HostState>, entity_id: i32, x: f32, y: f32, z: f32| {
             let tick = caller.data().tick.max(0) as u64;
-            caller.data_mut().rewind.record(
-                EntityId(entity_id as u32),
-                TransformSnapshot::new(tick, Vec3::new(x, y, z), Quat::IDENTITY),
-            );
+            if let Some(ref mut r) = caller.data_mut().rewind {
+                r.record(
+                    EntityId(entity_id as u32),
+                    TransformSnapshot::new(tick, Vec3::new(x, y, z), Quat::IDENTITY),
+                );
+            }
         },
     )?;
 
@@ -649,8 +665,10 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
          target_tick: f32,
          out_ptr: i32|
          -> i32 {
-            let Some(snap) = caller.data().rewind.sample(EntityId(entity_id as u32), target_tick)
-            else {
+            let Some(ref r) = caller.data().rewind else {
+                return 0;
+            };
+            let Some(snap) = r.sample(EntityId(entity_id as u32), target_tick) else {
                 return 0;
             };
             let mut bytes = [0u8; 12];
@@ -670,14 +688,17 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
          tick_rate: f32,
          out_ptr: i32|
          -> i32 {
-            let target_tick = {
+            let snap = {
                 let host = caller.data();
+                let Some(ref r) = host.rewind else {
+                    return 0;
+                };
                 let rtt_ms = host.peer_rtt_ms.get(&player_id).copied().unwrap_or(0.0);
                 let back_ticks = (rtt_ms.max(0.0) / 1000.0) * tick_rate.max(1.0);
-                (host.tick as f32 - back_ticks).max(0.0)
+                let target_tick = (host.tick as f32 - back_ticks).max(0.0);
+                r.sample(EntityId(entity_id as u32), target_tick)
             };
-            let Some(snap) = caller.data().rewind.sample(EntityId(entity_id as u32), target_tick)
-            else {
+            let Some(snap) = snap else {
                 return 0;
             };
             let mut bytes = [0u8; 12];
@@ -692,7 +713,9 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         ENV,
         "host_rewind_remove",
         |mut caller: Caller<'_, HostState>, entity_id: i32| {
-            caller.data_mut().rewind.remove(EntityId(entity_id as u32));
+            if let Some(ref mut r) = caller.data_mut().rewind {
+                r.remove(EntityId(entity_id as u32));
+            }
         },
     )?;
 

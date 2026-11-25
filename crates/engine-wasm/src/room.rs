@@ -28,7 +28,13 @@ impl WasmRoom {
     ) -> (Store<HostState>, u64) {
         let mut store = Store::new(
             &runtime.engine,
-            HostState::with_memory_limit(room_id, seed, runtime.max_memory_bytes()),
+            HostState::with_features(
+                room_id,
+                seed,
+                runtime.max_memory_bytes(),
+                runtime.features(),
+                runtime.rewind_history_ticks(),
+            ),
         );
         store.limiter(|s| &mut s.limits);
         let deadline = epoch_deadline.max(1);

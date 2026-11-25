@@ -40,6 +40,7 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
     let mut peer_bindings: FxHashMap<PeerId, PeerBinding> = FxHashMap::default();
     let mut player_to_peer: FxHashMap<i64, PeerId> = FxHashMap::default();
     let mut room_peers: FxHashMap<SmolStr, Vec<PeerId>> = FxHashMap::default();
+    let mut held_seats: FxHashMap<PeerId, (SmolStr, i64, u64)> = FxHashMap::default();
     let mut next_player_id: i64 = 1;
 
     let epoch_deadline = cfg.watchdog.epoch_deadline_ticks;
@@ -89,7 +90,24 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
                         }
                     }
 
-                    if ctx.rooms.join_peer(room.as_str(), now_ms).is_ok() {
+                    if let Some((held_room, held_pid, expires_ms)) = held_seats.remove(&peer_id)
+                        && held_room == room
+                        && now_ms <= expires_ms
+                    {
+                        peer_bindings.insert(
+                            peer_id.clone(),
+                            PeerBinding {
+                                player_id: held_pid,
+                                room: room.clone(),
+                            },
+                        );
+                        player_to_peer.insert(held_pid, peer_id.clone());
+                        room_peers.entry(room.clone()).or_default().push(peer_id.clone());
+                        if let Some(wr) = wasm_rooms.get_mut(&room) {
+                            let _ = wr.call_on_reconnect(held_pid as i32);
+                        }
+                        let _ = reply.send(held_pid);
+                    } else if ctx.rooms.join_peer(room.as_str(), now_ms).is_ok() {
                         let pid = next_player_id;
                         next_player_id += 1;
                         peer_bindings.insert(
@@ -124,14 +142,26 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
                 SimCommand::DropPeer { peer_id } => {
                     if let Some(binding) = peer_bindings.remove(&peer_id) {
                         player_to_peer.remove(&binding.player_id);
-                        ctx.rooms.leave_peer(binding.room.as_str(), now_ms);
                         if let Some(list) = room_peers.get_mut(&binding.room) {
                             list.retain(|p| p != &peer_id);
                         }
                         if let Some(br) = builtin_rooms.get_mut(&binding.room) {
+                            ctx.rooms.leave_peer(binding.room.as_str(), now_ms);
                             br.on_leave(&peer_id);
                         } else if let Some(wr) = wasm_rooms.get_mut(&binding.room) {
-                            let _ = wr.call_on_leave(binding.player_id as i32);
+                            let _ = wr.call_on_drop(binding.player_id as i32);
+                            if let Some(secs) = wr.take_reconnect_window(binding.player_id as i32) {
+                                let expires_ms = now_ms.saturating_add((secs as u64) * 1000);
+                                held_seats.insert(
+                                    peer_id,
+                                    (binding.room, binding.player_id, expires_ms),
+                                );
+                            } else {
+                                ctx.rooms.leave_peer(binding.room.as_str(), now_ms);
+                                let _ = wr.call_on_leave(binding.player_id as i32);
+                            }
+                        } else {
+                            ctx.rooms.leave_peer(binding.room.as_str(), now_ms);
                         }
                     }
                 }
@@ -226,6 +256,12 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
             if let Some(winner) = wr.take_winner() {
                 debug!(room = %room_id, winner, "Match finished by WASM room");
             }
+            if let Some(locked) = wr.take_lock_change() {
+                ctx.rooms.set_locked(room_id.as_str(), locked);
+            }
+            if let Some(max_clients) = wr.take_max_clients_change() {
+                ctx.rooms.set_max_clients(room_id.as_str(), max_clients);
+            }
         }
 
         // 4. Serve one-shot snapshot fetches
@@ -239,8 +275,20 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
             let _ = req.reply.send(snap);
         }
 
-        // 5. Periodic idle room GC (~1s) to free WASM pooling slots
+        // 5. Periodic idle room & expired reconnection seat GC (~1s)
         if step.tick % 128 == 0 {
+            let expired: Vec<PeerId> = held_seats
+                .iter()
+                .filter_map(|(pid, (_, _, exp))| (now_ms > *exp).then(|| pid.clone()))
+                .collect();
+            for peer_id in expired {
+                if let Some((room_id, pid, _)) = held_seats.remove(&peer_id) {
+                    ctx.rooms.leave_peer(room_id.as_str(), now_ms);
+                    if let Some(wr) = wasm_rooms.get_mut(&room_id) {
+                        let _ = wr.call_on_leave(pid as i32);
+                    }
+                }
+            }
             for room_id in ctx.rooms.reap_idle(now_ms, &cfg.lifecycle) {
                 room_peers.remove(&room_id);
                 builtin_rooms.remove(&room_id);

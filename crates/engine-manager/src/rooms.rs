@@ -20,12 +20,13 @@ pub struct RoomMeta {
     pub created_ms: u64,
     pub last_active_ms: u64,
     pub persistent: bool,
+    pub locked: bool,
     pub hibernated_snapshot: Option<Vec<u8>>,
 }
 
 impl RoomMeta {
     pub fn has_capacity(&self) -> bool {
-        self.connected.saturating_add(self.reserved_seats) < self.max_clients
+        !self.locked && self.connected.saturating_add(self.reserved_seats) < self.max_clients
     }
 }
 
@@ -64,6 +65,7 @@ impl RoomRegistry {
             created_ms: now_ms,
             last_active_ms: now_ms,
             persistent,
+            locked: false,
             hibernated_snapshot: None,
         };
         if self.rooms.insert_sync(id.clone(), meta).is_err() {
@@ -156,6 +158,27 @@ impl RoomRegistry {
 
     pub fn get(&self, room_id: &str) -> Option<RoomMeta> {
         self.rooms.get_sync(room_id).map(|e| e.clone())
+    }
+
+    pub fn set_locked(&self, room_id: &str, locked: bool) {
+        if let Some(mut entry) = self.rooms.get_sync(room_id) {
+            entry.locked = locked;
+        }
+    }
+
+    pub fn set_max_clients(&self, room_id: &str, max_clients: u32) {
+        if let Some(mut entry) = self.rooms.get_sync(room_id) {
+            entry.max_clients = max_clients.max(1);
+        }
+    }
+
+    pub fn list_rooms(&self) -> Vec<RoomMeta> {
+        let mut out = Vec::new();
+        self.rooms.iter_sync(|_, r| {
+            out.push(r.clone());
+            true
+        });
+        out
     }
 
     pub fn room_count(&self) -> usize {

@@ -12,6 +12,7 @@ use engine_wasm::WasmRuntime;
 use tracing::{debug, info};
 
 use crate::error::ServerError;
+use crate::matchmake::{MatchmakeState, matchmake_router};
 use crate::net::{
     WebRtcControl, WsPeers, push_decoded_input, run_mio_udp_pump_with_bridges,
 };
@@ -214,7 +215,12 @@ impl GameHost {
         self.supervisor.mark_thread("cyg-net-mio", ThreadState::Running);
 
         let listener = tokio::net::TcpListener::bind(http_addr).await?;
-        let app = signaling_router(self.signaling.clone());
+        let mm_state = MatchmakeState {
+            rooms: self.rooms.clone(),
+            default_max_clients: cfg.max_clients,
+            ws_port: bound_ws.port(),
+        };
+        let app = signaling_router(self.signaling.clone()).merge(matchmake_router(mm_state));
 
         info!(
             udp = %bound_udp,

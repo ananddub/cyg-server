@@ -1683,6 +1683,7 @@ dependencies = [
  "quinn-proto",
  "rustc-hash",
  "scc",
+ "serde",
  "smallvec",
  "smol_str 0.3.7",
  "str0m",

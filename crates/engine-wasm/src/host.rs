@@ -349,6 +349,28 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         },
     )?;
 
+    linker.func_wrap(
+        ENV,
+        "host_entity_set_str",
+        |mut caller: Caller<'_, HostState>,
+         entity_id: i32,
+         field_id: i32,
+         reliable: i32,
+         ptr: i32,
+         len: i32| {
+            if let Some(bytes) = read_guest(&mut caller, ptr, len) {
+                let s = String::from_utf8_lossy(&bytes).into_owned();
+                set_entity_field(
+                    caller.data_mut(),
+                    entity_id,
+                    field_id as u8,
+                    reliable != 0,
+                    EntityVal::Str(s),
+                );
+            }
+        },
+    )?;
+
     linker.func_wrap(ENV, "host_entity_flush", |mut caller: Caller<'_, HostState>| {
         let host = caller.data_mut();
         let mut rel = Vec::new();
@@ -359,7 +381,7 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
                 dst.push(1); // OP_UPSERT
                 dst.extend_from_slice(&eid.to_le_bytes());
                 dst.push(fid);
-                match tf.current {
+                match &tf.current {
                     EntityVal::I32(v) => {
                         dst.push(1);
                         dst.extend_from_slice(&v.to_le_bytes());
@@ -370,7 +392,14 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
                     }
                     EntityVal::Bool(v) => {
                         dst.push(3);
-                        dst.push(u8::from(v));
+                        dst.push(u8::from(*v));
+                    }
+                    EntityVal::Str(s) => {
+                        let b = s.as_bytes();
+                        let n = b.len().min(u16::MAX as usize) as u16;
+                        dst.push(4);
+                        dst.extend_from_slice(&n.to_le_bytes());
+                        dst.extend_from_slice(&b[..n as usize]);
                     }
                 }
                 tf.prev = Some(tf.current.clone());
@@ -726,6 +755,33 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
             if let Some(bytes) = read_guest(&mut caller, ptr, len) {
                 caller.data_mut().schema_descriptor = Some(bytes.into_vec());
             }
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_allow_reconnection",
+        |mut caller: Caller<'_, HostState>, player_id: i32, seconds: i32| {
+            caller
+                .data_mut()
+                .reconnect_windows
+                .insert(player_id, seconds.max(1) as u32);
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_set_locked",
+        |mut caller: Caller<'_, HostState>, locked: i32| {
+            caller.data_mut().lock_change = Some(locked != 0);
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_set_max_clients",
+        |mut caller: Caller<'_, HostState>, max_clients: i32| {
+            caller.data_mut().max_clients_change = Some(max_clients.max(1) as u32);
         },
     )?;
 

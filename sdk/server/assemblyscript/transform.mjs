@@ -64,6 +64,9 @@ function mapSyncMethod(kind) {
     case "bool":
     case "boolean":
       return { tsType: "bool", sync: "_syncBool" };
+    case "string":
+    case "str":
+      return { tsType: "string", sync: "_syncStr" };
     default:
       throw new Error(`Unsupported @type("${kind}") in Schema class`);
   }
@@ -125,6 +128,22 @@ function parseSchemaFieldExpr(expr) {
       if (method === "map" && cur.args && cur.args.length >= 1 && cur.args[0].kind === NodeKind.Identifier) {
         return { kind: "map", elemType: cur.args[0].text };
       }
+      if (method === "array" && cur.args && cur.args.length >= 1) {
+        const arg0 = cur.args[0];
+        let elem = "f32";
+        if (arg0.kind === NodeKind.Identifier) {
+          elem = arg0.text;
+        } else if (arg0.kind === NodeKind.Call && arg0.expression && arg0.expression.kind === NodeKind.PropertyAccess) {
+          const inner = arg0.expression.property.text;
+          if (inner === "int32" || inner === "uint32" || inner === "i32") elem = "i32";
+          else if (inner === "boolean" || inner === "bool") elem = "bool";
+          else if (inner === "string") elem = "string";
+        }
+        return { kind: "array", elemType: elem };
+      }
+      if (method === "string") {
+        return { kind: "string", defaultVal: defaultVal !== null ? JSON.stringify(defaultVal) : '""', reliable };
+      }
       if (method === "number" || method === "float32") {
         return { kind: "f32", defaultVal: defaultVal ?? "0", reliable };
       }
@@ -153,6 +172,9 @@ function mapKindCode(kind) {
     case "bool":
     case "boolean":
       return 3;
+    case "string":
+    case "str":
+      return 4;
     default:
       return 2;
   }
@@ -190,6 +212,8 @@ function tryTransformSchemaVar(stmt, source, schemaFieldsOut) {
     if (!spec) continue;
     if (spec.kind === "map") {
       membersCode.push(`${fieldName}: MapSchema<${spec.elemType}> = new MapSchema<${spec.elemType}>();`);
+    } else if (spec.kind === "array") {
+      membersCode.push(`${fieldName}: ArraySchema<${spec.elemType}> = new ArraySchema<${spec.elemType}>();`);
     } else {
       const { tsType, sync } = mapSyncMethod(spec.kind);
       const id = fieldId++;
@@ -532,7 +556,7 @@ export default class CygSchemaTransform extends Transform {
           `import { Reader, mountRoom as __cygMount, _registerSchemaDesc as __cygRegisterSchema } from "${cygImportPath}";
            ${schemaCall}
            __cygMount(new ${roomClassName}());
-           export { alloc, on_create, on_join, on_tick, on_input, on_leave, on_dispose } from "${cygImportPath}";`
+           export { alloc, on_create, on_join, on_drop, on_reconnect, on_tick, on_input, on_leave, on_dispose } from "${cygImportPath}";`
         );
         for (const s of injected) source.statements.push(s);
       }

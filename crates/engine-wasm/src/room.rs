@@ -15,6 +15,8 @@ pub struct WasmRoom {
     on_tick_fn: Option<TypedFunc<(i32, f32), ()>>,
     on_input_fn: Option<TypedFunc<(i32, i32, i32), ()>>,
     on_leave_fn: Option<TypedFunc<i32, ()>>,
+    on_drop_fn: Option<TypedFunc<i32, ()>>,
+    on_reconnect_fn: Option<TypedFunc<i32, ()>>,
     on_dispose_fn: Option<TypedFunc<(), ()>>,
     epoch_deadline: u64,
 }
@@ -69,6 +71,12 @@ impl WasmRoom {
         let on_leave_fn = instance
             .get_typed_func::<i32, ()>(&mut store, "on_leave")
             .ok();
+        let on_drop_fn = instance
+            .get_typed_func::<i32, ()>(&mut store, "on_drop")
+            .ok();
+        let on_reconnect_fn = instance
+            .get_typed_func::<i32, ()>(&mut store, "on_reconnect")
+            .ok();
         let on_dispose_fn = instance
             .get_typed_func::<(), ()>(&mut store, "on_dispose")
             .ok();
@@ -82,6 +90,8 @@ impl WasmRoom {
             on_tick_fn,
             on_input_fn,
             on_leave_fn,
+            on_drop_fn,
+            on_reconnect_fn,
             on_dispose_fn,
             epoch_deadline,
         })
@@ -182,6 +192,34 @@ impl WasmRoom {
             f.call(&mut self.store, player_id)?;
         }
         Ok(())
+    }
+
+    pub fn call_on_drop(&mut self, player_id: i32) -> Result<(), WasmError> {
+        if let Some(ref f) = self.on_drop_fn {
+            self.store.set_epoch_deadline(self.epoch_deadline);
+            f.call(&mut self.store, player_id)?;
+        }
+        Ok(())
+    }
+
+    pub fn call_on_reconnect(&mut self, player_id: i32) -> Result<(), WasmError> {
+        if let Some(ref f) = self.on_reconnect_fn {
+            self.store.set_epoch_deadline(self.epoch_deadline);
+            f.call(&mut self.store, player_id)?;
+        }
+        Ok(())
+    }
+
+    pub fn take_reconnect_window(&mut self, player_id: i32) -> Option<u32> {
+        self.store.data_mut().reconnect_windows.remove(&player_id)
+    }
+
+    pub fn take_lock_change(&mut self) -> Option<bool> {
+        self.store.data_mut().lock_change.take()
+    }
+
+    pub fn take_max_clients_change(&mut self) -> Option<u32> {
+        self.store.data_mut().max_clients_change.take()
     }
 
     pub fn call_on_dispose(&mut self) -> Result<(), WasmError> {

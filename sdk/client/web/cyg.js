@@ -180,6 +180,13 @@ export class Room {
         } else if (tag === 3) {
           if (pos + 1 > buf.length) break;
           val = buf[pos++] !== 0;
+        } else if (tag === 4) {
+          if (pos + 2 > buf.length) break;
+          const sLen = view.getUint16(pos, true);
+          pos += 2;
+          if (pos + sLen > buf.length) break;
+          val = textDecoder.decode(buf.subarray(pos, pos + sLen));
+          pos += sLen;
         } else {
           break;
         }
@@ -200,12 +207,28 @@ export class Room {
 
 export class Client {
   constructor(url) {
-    this.url = url.replace(/^http/, "ws");
+    this.httpUrl = url.replace(/\/$/, "");
+    this.wsUrl = this.httpUrl.replace(/^http/, "ws");
   }
 
-  joinOrCreate(roomName) {
+  async joinOrCreate(roomName) {
+    let targetWs = this.wsUrl;
+    if (this.httpUrl.startsWith("http")) {
+      const res = await fetch(`${this.httpUrl}/matchmake/joinOrCreate/${encodeURIComponent(roomName)}`, {
+        method: "POST",
+      });
+      if (!res.ok) {
+        throw new Error(`matchmake failed (${res.status}): ${await res.text()}`);
+      }
+      const seat = await res.json();
+      if (seat && seat.wsPort) {
+        const u = new URL(this.wsUrl);
+        u.port = String(seat.wsPort);
+        targetWs = u.toString();
+      }
+    }
     return new Promise((resolve, reject) => {
-      const ws = new WebSocket(this.url);
+      const ws = new WebSocket(targetWs);
       ws.onopen = () => resolve(new Room(roomName, ws));
       ws.onerror = (err) => reject(err);
     });

@@ -2,6 +2,7 @@
 
 pub mod error;
 pub mod host;
+pub mod matchmake;
 pub mod net;
 pub mod rooms;
 pub mod sim;

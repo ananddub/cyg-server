@@ -16,6 +16,7 @@ pub enum EntityVal {
     I32(i32),
     F32(f32),
     Bool(bool),
+    Str(String),
 }
 
 #[derive(Debug, Clone)]
@@ -50,6 +51,9 @@ pub struct HostState {
     pub entity_fields: BTreeMap<(i32, u8), TrackedField>,
     pub kicked_players: Vec<i32>,
     pub match_winner: Option<i32>,
+    pub reconnect_windows: FxHashMap<i32, u32>,
+    pub lock_change: Option<bool>,
+    pub max_clients_change: Option<u32>,
     pub limits: StoreLimits,
 }
 
@@ -106,6 +110,9 @@ impl HostState {
             entity_fields: BTreeMap::new(),
             kicked_players: Vec::new(),
             match_winner: None,
+            reconnect_windows: FxHashMap::default(),
+            lock_change: None,
+            max_clients_change: None,
             limits,
         }
     }

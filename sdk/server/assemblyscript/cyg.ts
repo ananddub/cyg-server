@@ -36,6 +36,9 @@ declare function _entitySetF32(entityId: i32, fieldId: i32, reliable: i32, val: 
 @external("env", "host_entity_set_bool")
 declare function _entitySetBool(entityId: i32, fieldId: i32, reliable: i32, val: i32): void;
 
+@external("env", "host_entity_set_str")
+declare function _entitySetStr(entityId: i32, fieldId: i32, reliable: i32, ptr: usize, len: i32): void;
+
 @external("env", "host_entity_flush")
 declare function _entityFlush(): void;
 
@@ -90,6 +93,15 @@ declare function _rewindRemove(entityId: i32): void;
 @external("env", "host_register_schema")
 declare function _registerSchema(ptr: usize, len: i32): void;
 
+@external("env", "host_allow_reconnection")
+declare function _allowReconnection(playerId: i32, seconds: i32): void;
+
+@external("env", "host_set_locked")
+declare function _setLocked(locked: i32): void;
+
+@external("env", "host_set_max_clients")
+declare function _setMaxClients(maxClients: i32): void;
+
 export function _registerSchemaDesc(desc: string): void {
   const buf = String.UTF8.encode(desc);
   _registerSchema(changetype<usize>(buf), buf.byteLength);
@@ -112,6 +124,11 @@ export class Schema {
 
   protected _syncBool(fieldId: u8, val: bool, reliable: bool): void {
     _entitySetBool(this._entityId, <i32>fieldId, reliable ? 1 : 0, val ? 1 : 0);
+  }
+
+  protected _syncStr(fieldId: u8, val: string, reliable: bool): void {
+    const buf = String.UTF8.encode(val);
+    _entitySetStr(this._entityId, <i32>fieldId, reliable ? 1 : 0, changetype<usize>(buf), buf.byteLength);
   }
 
   _syncAll(): void {}
@@ -168,6 +185,40 @@ export class MapSchema<V extends Schema> {
 
   values(): V[] {
     return this.inner.values();
+  }
+}
+
+export class ArraySchema<T> {
+  private inner: Array<T> = new Array<T>();
+
+  get length(): i32 {
+    return this.inner.length;
+  }
+
+  @operator("[]")
+  get(index: i32): T {
+    return this.inner[index];
+  }
+
+  @operator("[]=")
+  set(index: i32, value: T): void {
+    this.inner[index] = value;
+  }
+
+  push(value: T): i32 {
+    return this.inner.push(value);
+  }
+
+  pop(): T {
+    return this.inner.pop();
+  }
+
+  clear(): void {
+    this.inner.length = 0;
+  }
+
+  toArray(): Array<T> {
+    return this.inner;
   }
 }
 
@@ -407,18 +458,105 @@ export class RoomCtx {
 export type Messages = i32;
 export type MessageHandler = (client: Client, msg: Reader, room: Room) => void;
 
+export type TimerCallback = (room: Room) => void;
+
+class RoomTimer {
+  id: i32;
+  nextMs: f64;
+  intervalMs: f64;
+  repeat: bool;
+  cb: TimerCallback;
+
+  constructor(id: i32, nextMs: f64, intervalMs: f64, repeat: bool, cb: TimerCallback) {
+    this.id = id;
+    this.nextMs = nextMs;
+    this.intervalMs = intervalMs;
+    this.repeat = repeat;
+    this.cb = cb;
+  }
+}
+
+export class RoomClock {
+  private timers: Array<RoomTimer> = new Array<RoomTimer>();
+  private nextId: i32 = 1;
+
+  setTimeout(cb: TimerCallback, delayMs: f64): i32 {
+    const id = this.nextId++;
+    this.timers.push(new RoomTimer(id, _clockMs() + delayMs, 0.0, false, cb));
+    return id;
+  }
+
+  setInterval(cb: TimerCallback, intervalMs: f64): i32 {
+    const id = this.nextId++;
+    const step = intervalMs > 1.0 ? intervalMs : 1.0;
+    this.timers.push(new RoomTimer(id, _clockMs() + step, step, true, cb));
+    return id;
+  }
+
+  clear(timerId: i32): void {
+    for (let i = 0; i < this.timers.length; i++) {
+      if (this.timers[i].id == timerId) {
+        this.timers.splice(i, 1);
+        return;
+      }
+    }
+  }
+
+  clearAll(): void {
+    this.timers.length = 0;
+  }
+
+  /** @internal */
+  _step(room: Room, nowMs: f64): void {
+    for (let i = 0; i < this.timers.length; ) {
+      const t = this.timers[i];
+      if (nowMs >= t.nextMs) {
+        t.cb(room);
+        if (t.repeat) {
+          t.nextMs = nowMs + t.intervalMs;
+          i++;
+        } else {
+          this.timers.splice(i, 1);
+        }
+      } else {
+        i++;
+      }
+    }
+  }
+}
+
 export class Room {
   readonly ctx: RoomCtx = new RoomCtx();
+  readonly clock: RoomClock = new RoomClock();
   maxClients: i32 = 16;
   protected clients: Map<i32, Client> = new Map<i32, Client>();
   private msgHandlers: Map<string, MessageHandler> = new Map<string, MessageHandler>();
 
   onCreate(): void {}
   onJoin(_client: Client): void {}
+  onDrop(_client: Client): void {}
+  onReconnect(_client: Client): void {}
   onTick(_tick: i32, _dt: f32): void {}
   onInput(_client: Client, _msg: Reader): void {}
   onLeave(_client: Client): void {}
   onDispose(): void {}
+
+  allowReconnection(client: Client, seconds: i32 = 15): void {
+    _allowReconnection(client.id, seconds);
+  }
+
+  lock(): void {
+    _setLocked(1);
+  }
+
+  unlock(): void {
+    _setLocked(0);
+  }
+
+  setMaxClients(n: i32): void {
+    this.maxClients = n;
+    _setMaxClients(n);
+  }
 
   onMessage(type: string, handler: MessageHandler): void {
     this.msgHandlers.set(type, handler);
@@ -452,6 +590,20 @@ export class Room {
     const client = new Client(id);
     this.clients.set(id, client);
     this.onJoin(client);
+  }
+
+  /** @internal */
+  _handleDrop(id: i32): void {
+    if (this.clients.has(id)) {
+      this.onDrop(this.clients.get(id));
+    }
+  }
+
+  /** @internal */
+  _handleReconnect(id: i32): void {
+    const client = this.clients.has(id) ? this.clients.get(id) : new Client(id);
+    this.clients.set(id, client);
+    this.onReconnect(client);
   }
 
   /** @internal */
@@ -507,6 +659,7 @@ export function on_join(id: i32): void {
 export function on_tick(tick: i32, dt: f32): void {
   if (_activeRoom !== null) {
     const r = _activeRoom as Room;
+    r.clock._step(r, _clockMs());
     r.onTick(tick, dt);
     _entityFlush();
   }
@@ -516,10 +669,22 @@ export function on_input(id: i32, ptr: usize, len: i32): void {
   if (_activeRoom !== null) (_activeRoom as Room)._dispatchInput(id, ptr, len);
 }
 
+export function on_drop(id: i32): void {
+  if (_activeRoom !== null) (_activeRoom as Room)._handleDrop(id);
+}
+
+export function on_reconnect(id: i32): void {
+  if (_activeRoom !== null) (_activeRoom as Room)._handleReconnect(id);
+}
+
 export function on_leave(id: i32): void {
   if (_activeRoom !== null) (_activeRoom as Room)._handleLeave(id);
 }
 
 export function on_dispose(): void {
-  if (_activeRoom !== null) (_activeRoom as Room).onDispose();
+  if (_activeRoom !== null) {
+    const r = _activeRoom as Room;
+    r.clock.clearAll();
+    r.onDispose();
+  }
 }

@@ -12,7 +12,7 @@ use engine_manager::{RoomRegistry, ThreadState, ThreadSupervisor, TickTelemetry}
 use engine_wasm::{WasmRoom, WasmRuntime};
 use rustc_hash::FxHashMap;
 use smol_str::SmolStr;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 pub struct SimLoopCtx {
     pub config: SharedConfig,
@@ -68,16 +68,17 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
                     }
                     if !wasm_rooms.contains_key(&room)
                         && let Some(ref key) = ctx.default_module_key
-                        && let Some(module) = ctx.wasm.get_module(key)
+                        && let Some(pre) = ctx.wasm.get_pre_instance(key)
                     {
-                        if let Ok(mut wr) = WasmRoom::instantiate(
+                        if let Ok(mut wr) = WasmRoom::instantiate_pre(
                             &ctx.wasm,
-                            &module,
+                            &pre,
                             room.as_str(),
                             step.tick.max(1),
                             epoch_deadline,
                         ) {
                             let _ = wr.call_on_create();
+                            debug!(room = %room, "WASM room component instantiated");
                             wasm_rooms.insert(room.clone(), wr);
                         }
                     }
@@ -146,21 +147,46 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
                 warn!(room = %room_id, ?err, "WASM tick error");
                 continue;
             }
-            let deltas = wr.take_deltas();
-            if deltas.is_empty() {
-                continue;
-            }
             if let Some(peers) = room_peers.get(room_id) {
-                for delta in deltas {
-                    let shared = Bytes::from(delta);
-                    for peer_id in peers {
-                        let _ = ctx.bus.deltas.tx.try_send(OutFrame {
-                            peer_id: peer_id.clone(),
-                            kind: FrameKind::Unreliable,
-                            bytes: shared.clone(),
-                        });
+                for delta in wr.take_outbound() {
+                    let kind = if delta.reliable {
+                        FrameKind::Reliable
+                    } else {
+                        FrameKind::Unreliable
+                    };
+                    let shared = Bytes::from(delta.data);
+                    if let Some(target_pid) = delta.target_player {
+                        if let Some(peer_id) = player_to_peer.get(&(target_pid as i64)) {
+                            let _ = ctx.bus.deltas.tx.try_send(OutFrame {
+                                peer_id: peer_id.clone(),
+                                kind,
+                                bytes: shared,
+                            });
+                        }
+                    } else {
+                        for peer_id in peers {
+                            let _ = ctx.bus.deltas.tx.try_send(OutFrame {
+                                peer_id: peer_id.clone(),
+                                kind,
+                                bytes: shared.clone(),
+                            });
+                        }
                     }
                 }
+            }
+            for kicked_pid in wr.take_kicked() {
+                if let Some(peer_id) = player_to_peer.remove(&(kicked_pid as i64)) {
+                    peer_bindings.remove(&peer_id);
+                    if let Some(list) = room_peers.get_mut(room_id) {
+                        list.retain(|p| p != &peer_id);
+                    }
+                    let _ = wr.call_on_leave(kicked_pid);
+                    ctx.rooms.leave_peer(room_id.as_str(), now_ms);
+                    debug!(room = %room_id, pid = kicked_pid, "Peer kicked by WASM room");
+                }
+            }
+            if let Some(winner) = wr.take_winner() {
+                debug!(room = %room_id, winner, "Match finished by WASM room");
             }
         }
 
@@ -173,6 +199,17 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
                 bytes: wr.snapshot_memory(),
             });
             let _ = req.reply.send(snap);
+        }
+
+        // 5. Periodic idle room GC (~1s) to free WASM pooling slots
+        if step.tick % 128 == 0 {
+            for room_id in ctx.rooms.reap_idle(now_ms, &cfg.lifecycle) {
+                room_peers.remove(&room_id);
+                if let Some(mut wr) = wasm_rooms.remove(&room_id) {
+                    let _ = wr.call_on_dispose();
+                }
+                debug!(room = %room_id, "Idle room & WASM pooling slot reaped");
+            }
         }
 
         let elapsed_us = tick_start.elapsed().as_micros() as u64;

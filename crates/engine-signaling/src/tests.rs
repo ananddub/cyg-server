@@ -60,3 +60,42 @@ async fn hub_register_route_and_unregister() {
     assert_eq!(hub.peer_count(), 0);
     assert!(hub.room_peers("room_1").await.is_empty());
 }
+
+#[tokio::test]
+async fn server_sink_receives_offer_and_ice() {
+    let hub = SignalHub::new();
+    let mut server_rx = hub.attach_server_sink();
+
+    hub.send_to(
+        "server",
+        SignalMsg::Offer {
+            from: "player_1".into(),
+            to: "server".into(),
+            sdp: "v=0-offer".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    hub.send_to(
+        "server",
+        SignalMsg::Ice {
+            from: "player_1".into(),
+            to: "server".into(),
+            candidate: "candidate:1 1 UDP 1 127.0.0.1 9000 typ host".into(),
+            sdp_mid: Some("0".into()),
+            sdp_mline_index: Some(0),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(
+        server_rx.recv().await.unwrap(),
+        SignalMsg::Offer { from, sdp, .. } if from == "player_1" && sdp == "v=0-offer"
+    ));
+    assert!(matches!(
+        server_rx.recv().await.unwrap(),
+        SignalMsg::Ice { from, .. } if from == "player_1"
+    ));
+}

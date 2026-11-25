@@ -1,8 +1,8 @@
-//! Concurrent room registry, seat reservations, hibernation, and idle reaping (`DashMap`).
+//! Concurrent room registry, seat reservations, hibernation, and idle reaping (`scc::HashMap` + `FxBuildHasher`).
 
-use dashmap::DashMap;
 use engine_bus::RoomPhase;
 use engine_config::LifecycleConfig;
+use rustc_hash::FxBuildHasher;
 use smol_str::SmolStr;
 
 use crate::error::ManagerError;
@@ -30,14 +30,14 @@ impl RoomMeta {
 }
 
 pub struct RoomRegistry {
-    rooms: DashMap<RoomId, RoomMeta>,
+    rooms: scc::HashMap<RoomId, RoomMeta, FxBuildHasher>,
     max_rooms: u32,
 }
 
 impl RoomRegistry {
     pub fn new(max_rooms: u32) -> Self {
         Self {
-            rooms: DashMap::new(),
+            rooms: scc::HashMap::with_hasher(FxBuildHasher),
             max_rooms: max_rooms.max(1),
         }
     }
@@ -54,31 +54,28 @@ impl RoomRegistry {
         if self.rooms.len() >= self.max_rooms as usize {
             return Err(ManagerError::MaxRoomsReached(self.max_rooms));
         }
-        if self.rooms.contains_key(&id) {
+        let meta = RoomMeta {
+            id: id.clone(),
+            variant: variant.into(),
+            phase: RoomPhase::Active,
+            max_clients: max_clients.max(1),
+            connected: 0,
+            reserved_seats: 0,
+            created_ms: now_ms,
+            last_active_ms: now_ms,
+            persistent,
+            hibernated_snapshot: None,
+        };
+        if self.rooms.insert_sync(id.clone(), meta).is_err() {
             return Err(ManagerError::RoomAlreadyExists(id));
         }
-        self.rooms.insert(
-            id.clone(),
-            RoomMeta {
-                id,
-                variant: variant.into(),
-                phase: RoomPhase::Active,
-                max_clients: max_clients.max(1),
-                connected: 0,
-                reserved_seats: 0,
-                created_ms: now_ms,
-                last_active_ms: now_ms,
-                persistent,
-                hibernated_snapshot: None,
-            },
-        );
         Ok(())
     }
 
     pub fn reserve_seat(&self, room_id: &str, now_ms: u64) -> Result<(), ManagerError> {
         let mut entry = self
             .rooms
-            .get_mut(room_id)
+            .get_sync(room_id)
             .ok_or_else(|| ManagerError::RoomNotFound(RoomId::from(room_id)))?;
         if !entry.has_capacity() {
             return Err(ManagerError::RoomFull(RoomId::from(room_id)));
@@ -91,7 +88,7 @@ impl RoomRegistry {
     pub fn join_peer(&self, room_id: &str, now_ms: u64) -> Result<(), ManagerError> {
         let mut entry = self
             .rooms
-            .get_mut(room_id)
+            .get_sync(room_id)
             .ok_or_else(|| ManagerError::RoomNotFound(RoomId::from(room_id)))?;
         if entry.reserved_seats > 0 {
             entry.reserved_seats -= 1;
@@ -105,7 +102,7 @@ impl RoomRegistry {
     }
 
     pub fn leave_peer(&self, room_id: &str, now_ms: u64) {
-        if let Some(mut entry) = self.rooms.get_mut(room_id) {
+        if let Some(mut entry) = self.rooms.get_sync(room_id) {
             entry.connected = entry.connected.saturating_sub(1);
             entry.last_active_ms = now_ms;
         }
@@ -114,7 +111,7 @@ impl RoomRegistry {
     pub fn hibernate(&self, room_id: &str, snapshot: Vec<u8>) -> Result<(), ManagerError> {
         let mut entry = self
             .rooms
-            .get_mut(room_id)
+            .get_sync(room_id)
             .ok_or_else(|| ManagerError::RoomNotFound(RoomId::from(room_id)))?;
         entry.phase = RoomPhase::Hibernating;
         entry.hibernated_snapshot = Some(snapshot);
@@ -124,7 +121,7 @@ impl RoomRegistry {
     pub fn wake(&self, room_id: &str, now_ms: u64) -> Result<Option<Vec<u8>>, ManagerError> {
         let mut entry = self
             .rooms
-            .get_mut(room_id)
+            .get_sync(room_id)
             .ok_or_else(|| ManagerError::RoomNotFound(RoomId::from(room_id)))?;
         entry.phase = RoomPhase::Active;
         entry.last_active_ms = now_ms;
@@ -137,8 +134,7 @@ impl RoomRegistry {
         let max_life_ms = cfg.room_max_seconds.saturating_mul(1_000);
         let mut to_remove = Vec::new();
 
-        for entry in self.rooms.iter() {
-            let r = entry.value();
+        self.rooms.iter_sync(|_, r| {
             let expired_lifetime =
                 max_life_ms > 0 && now_ms.saturating_sub(r.created_ms) >= max_life_ms;
             let expired_idle = !r.persistent
@@ -149,16 +145,17 @@ impl RoomRegistry {
             if expired_lifetime || expired_idle {
                 to_remove.push(r.id.clone());
             }
-        }
+            true
+        });
 
         for id in &to_remove {
-            self.rooms.remove(id);
+            self.rooms.remove_sync(id);
         }
         to_remove
     }
 
     pub fn get(&self, room_id: &str) -> Option<RoomMeta> {
-        self.rooms.get(room_id).map(|e| e.clone())
+        self.rooms.get_sync(room_id).map(|e| e.clone())
     }
 
     pub fn room_count(&self) -> usize {

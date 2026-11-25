@@ -1,0 +1,52 @@
+package cyg:game@0.1.0;
+
+interface host {
+    record ray-hit {
+        hit: bool,
+        entity-id: s32,
+        toi: f32,
+    }
+
+    // --- Networking & RNG ---
+    host-send-delta: func(data: list<u8>);
+    send-to: func(player-id: s32, reliable: bool, data: list<u8>);
+    broadcast: func(reliable: bool, data: list<u8>);
+    host-random-u32: func() -> u32;
+
+    // --- Room control ---
+    room-id: func() -> string;
+    kick-player: func(player-id: s32);
+    finish-match: func(winner-id: s32);
+
+    // --- Spatial 2D & 3D ---
+    spatial-upsert: func(entity-id: s32, x: f32, y: f32);
+    spatial-remove: func(entity-id: s32);
+    spatial-nearest-count: func(x: f32, y: f32, radius: f32) -> s32;
+
+    spatial3d-upsert: func(entity-id: s32, x: f32, y: f32, z: f32);
+    spatial3d-remove: func(entity-id: s32);
+    spatial3d-nearest-count: func(x: f32, y: f32, z: f32, radius: f32) -> s32;
+
+    // --- Physics 2D & 3D ---
+    physics-spawn-body: func(entity-id: s32, kind: s32, x: f32, y: f32, radius: f32) -> bool;
+    physics-step: func(dt: f32);
+    physics-raycast: func(ox: f32, oy: f32, dx: f32, dy: f32, max-toi: f32) -> ray-hit;
+
+    physics3d-spawn-body: func(entity-id: s32, kind: s32, x: f32, y: f32, z: f32, radius: f32) -> bool;
+    physics3d-step: func(dt: f32);
+    physics3d-raycast: func(ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32, max-toi: f32) -> ray-hit;
+
+    // --- NavGrid 2D ---
+    nav-find-path: func(sx: s32, sy: s32, gx: s32, gy: s32) -> list<s32>;
+}
+
+world game-world {
+    import host;
+
+    export on-create: func();
+    export on-join: func(player-id: s32);
+    export on-tick: func(tick: s32, dt: f32);
+    export on-input: func(player-id: s32, payload: list<u8>);
+    export on-leave: func(player-id: s32);
+    export on-dispose: func();
+}

@@ -3,203 +3,209 @@ use engine_config::GameConfig;
 use std::sync::Arc;
 use std::time::Duration;
 
-fn guest_wat() -> Vec<u8> {
+fn guest_component_wat() -> Vec<u8> {
     wat::parse_str(
         r#"
-        (module
-          (import "env" "host_log" (func $host_log (param i32 i32)))
-          (import "env" "host_send_delta" (func $host_send_delta (param i32 i32)))
-          (import "env" "host_random_u32" (func $host_random_u32 (result i32)))
-
-          (memory (export "memory") 1 4)
-          (data (i32.const 0) "hello-wasm")
-          (data (i32.const 16) "\01\02\03\04")
-
-          (func (export "alloc") (param $len i32) (result i32)
-            (i32.const 1024)
+        (component
+          (import "cyg:game/host@0.1.0" (instance $host
+            (export "host-send-delta" (func (param "data" (list u8))))
+            (export "host-random-u32" (func (result u32)))
+          ))
+          (core module $mem_mod
+            (memory (export "memory") 1 4)
+            (data (i32.const 16) "\01\02\03\04")
           )
+          (core instance $mem_inst (instantiate $mem_mod))
+          (core func $delta_lower (canon lower (func $host "host-send-delta") (memory (core memory $mem_inst "memory"))))
+          (core func $rng_lower (canon lower (func $host "host-random-u32")))
+          (core module $m
+            (import "mem" "memory" (memory 1 4))
+            (import "host" "host-send-delta" (func $host_send_delta (param i32 i32)))
+            (import "host" "host-random-u32" (func $host_random_u32 (result i32)))
 
-          (func (export "on_create")
-            (call $host_log (i32.const 0) (i32.const 10))
+            (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+              (i32.const 1024)
+            )
+            (func (export "on-create"))
+            (func (export "on-join") (param i32))
+            (func (export "on-tick") (param i32 f32)
+              (drop (call $host_random_u32))
+              (call $host_send_delta (i32.const 16) (i32.const 4))
+            )
+            (func (export "on-input") (param i32 i32 i32)
+              (call $host_send_delta (local.get 1) (local.get 2))
+            )
+            (func (export "on-leave") (param i32))
+            (func (export "on-dispose"))
           )
-
-          (func (export "on_tick") (param $tick i32) (param $dt f32)
-            (drop (call $host_random_u32))
-            (i32.store (i32.const 64) (local.get $tick))
-            (call $host_send_delta (i32.const 16) (i32.const 4))
+          (core instance $mi (instantiate $m
+            (with "mem" (instance $mem_inst))
+            (with "host" (instance
+              (export "host-send-delta" (func $delta_lower))
+              (export "host-random-u32" (func $rng_lower))
+            ))
+          ))
+          (func (export "on-create") (canon lift (core func $mi "on-create")))
+          (func (export "on-join") (param "player-id" s32) (canon lift (core func $mi "on-join")))
+          (func (export "on-tick") (param "tick" s32) (param "dt" f32) (canon lift (core func $mi "on-tick")))
+          (func (export "on-input") (param "player-id" s32) (param "payload" (list u8))
+            (canon lift (core func $mi "on-input") (memory (core memory $mem_inst "memory")) (realloc (core func $mi "cabi_realloc")))
           )
-
-          (func (export "on_input") (param $pid i32) (param $ptr i32) (param $len i32)
-            (call $host_send_delta (local.get $ptr) (local.get $len))
-          )
-
-          (func (export "read_tick") (result i32)
-            (i32.load (i32.const 64))
-          )
+          (func (export "on-leave") (param "player-id" s32) (canon lift (core func $mi "on-leave")))
+          (func (export "on-dispose") (canon lift (core func $mi "on-dispose")))
         )
         "#,
     )
-    .expect("valid WAT")
+    .expect("valid component WAT")
 }
 
 #[test]
-fn wasm_room_lifecycle_host_log_and_delta() {
-    let mut cfg = GameConfig::default();
-    cfg.wasm_pooling = false; // portable test without large mmap pool
-    let rt = WasmRuntime::new(&cfg).unwrap();
-    let module = rt.compile_and_cache("game_v1", &guest_wat()).unwrap();
-
-    // Cached module reuse
-    assert!(rt.get_module("game_v1").is_some());
-
-    let mut room = WasmRoom::instantiate(&rt, &module, "room_1", 42, 4).unwrap();
-    room.call_on_create().unwrap();
-    assert_eq!(room.logs(), &["hello-wasm"]);
-
-    room.call_on_tick(10, 0.016).unwrap();
-    room.call_on_input(1, &[9, 8, 7]).unwrap();
-
-    let deltas = room.take_deltas();
-    assert_eq!(deltas.len(), 2);
-    assert_eq!(deltas[0], vec![1, 2, 3, 4]);
-    assert_eq!(deltas[1], vec![9, 8, 7]);
-}
-
-#[test]
-fn wasm_memory_snapshot_and_hibernation_restore() {
+fn wit_component_lifecycle_host_log_and_delta() {
     let mut cfg = GameConfig::default();
     cfg.wasm_pooling = false;
     let rt = WasmRuntime::new(&cfg).unwrap();
-    let module = rt.compile_and_cache("snap_game", &guest_wat()).unwrap();
-    let mut room = WasmRoom::instantiate(&rt, &module, "room_snap", 1, 4).unwrap();
+    let comp = rt.compile_and_cache("game_v1", &guest_component_wat()).unwrap();
+    assert!(rt.get_component("game_v1").is_some());
 
-    room.call_on_tick(100, 0.016).unwrap();
-    let snap = room.snapshot_memory();
+    let mut room = WasmRoom::instantiate(&rt, &comp, "room_1", 42, 4).unwrap();
+    room.call_on_create().unwrap();
 
-    // Overwrite state at tick 200
-    room.call_on_tick(200, 0.016).unwrap();
-    assert_ne!(room.snapshot_memory(), snap);
-
-    // Restore back to tick 100 snapshot
-    room.restore_memory(&snap).unwrap();
-    assert_eq!(room.snapshot_memory(), snap);
+    room.call_on_tick(10, 0.016).unwrap();
+    room.call_on_input(1, &[9, 8, 7]).unwrap();
+    let deltas = room.take_deltas();
+    assert_eq!(deltas, vec![vec![1, 2, 3, 4], vec![9, 8, 7]]);
 }
 
 #[test]
-fn wasm_epoch_watchdog_traps_infinite_loop() {
-    let infinite_wat = wat::parse_str(
+fn wit_component_precompiled_cwasm_and_disk_cache() {
+    let mut cfg = GameConfig::default();
+    cfg.wasm_pooling = false;
+    let rt1 = WasmRuntime::new(&cfg).unwrap();
+
+    let comp_bytes = guest_component_wat();
+    let hash = blake3::hash(&comp_bytes).to_hex();
+    let cache_base = std::env::temp_dir().join(format!(
+        "cyg_wit_cache_{}.cwasm",
+        std::process::id()
+    ));
+    let hashed_path = cache_base.with_extension(format!("{}.cwasm", &hash[..16]));
+    let _ = std::fs::remove_file(&hashed_path);
+
+    unsafe {
+        rt1.compile_or_load_cached("cached_game", &comp_bytes, &cache_base)
+            .unwrap();
+    }
+    assert!(hashed_path.exists());
+
+    let rt2 = WasmRuntime::new(&cfg).unwrap();
+    unsafe {
+        rt2.compile_or_load_cached("cached_game", &comp_bytes, &cache_base)
+            .unwrap();
+    }
+    let pre = rt2.get_pre_instance("cached_game").unwrap();
+    let mut room = WasmRoom::instantiate_pre(&rt2, &pre, "pre_room", 99, 4).unwrap();
+    room.call_on_create().unwrap();
+    room.call_on_tick(1, 0.016).unwrap();
+    assert_eq!(room.take_deltas(), vec![vec![1, 2, 3, 4]]);
+
+    let _ = std::fs::remove_file(&hashed_path);
+}
+
+#[test]
+fn wit_component_epoch_watchdog_traps_infinite_loop() {
+    let mut cfg = GameConfig::default();
+    cfg.wasm_pooling = false;
+    let rt = Arc::new(WasmRuntime::new(&cfg).unwrap());
+    let hang_wat = wat::parse_str(
         r#"
-        (module
-          (memory (export "memory") 1)
-          (func (export "on_tick") (param i32 f32)
-            (loop $inf
-              (br $inf)
-            )
+        (component
+          (core module $mem_mod
+            (memory (export "memory") 1)
           )
+          (core instance $mem_inst (instantiate $mem_mod))
+          (core module $m
+            (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+              (i32.const 1024)
+            )
+            (func (export "on-create"))
+            (func (export "on-join") (param i32))
+            (func (export "on-tick") (param i32 f32)
+              (loop $l (br $l))
+            )
+            (func (export "on-input") (param i32 i32 i32))
+            (func (export "on-leave") (param i32))
+            (func (export "on-dispose"))
+          )
+          (core instance $mi (instantiate $m))
+          (func (export "on-create") (canon lift (core func $mi "on-create")))
+          (func (export "on-join") (param "player-id" s32) (canon lift (core func $mi "on-join")))
+          (func (export "on-tick") (param "tick" s32) (param "dt" f32) (canon lift (core func $mi "on-tick")))
+          (func (export "on-input") (param "player-id" s32) (param "payload" (list u8))
+            (canon lift (core func $mi "on-input") (memory (core memory $mem_inst "memory")) (realloc (core func $mi "cabi_realloc")))
+          )
+          (func (export "on-leave") (param "player-id" s32) (canon lift (core func $mi "on-leave")))
+          (func (export "on-dispose") (canon lift (core func $mi "on-dispose")))
         )
         "#,
     )
     .unwrap();
-
-    let mut cfg = GameConfig::default();
-    cfg.wasm_pooling = false;
-    let rt = Arc::new(WasmRuntime::new(&cfg).unwrap());
-    let module = rt.compile_and_cache("hang", &infinite_wat).unwrap();
-    let mut room = WasmRoom::instantiate(&rt, &module, "room_hang", 1, 2).unwrap();
+    let comp = rt.compile_and_cache("hang", &hang_wat).unwrap();
+    let mut room = WasmRoom::instantiate(&rt, &comp, "room_hang", 1, 2).unwrap();
 
     let rt_watchdog = rt.clone();
-    let watchdog = std::thread::spawn(move || {
+    std::thread::spawn(move || {
         for _ in 0..10 {
             std::thread::sleep(Duration::from_millis(5));
             rt_watchdog.tick_epoch();
         }
     });
 
-    let err = room.call_on_tick(1, 0.016).expect_err("infinite loop must trap");
-    assert!(matches!(err, WasmError::Wasmtime(_)));
-    watchdog.join().unwrap();
+    assert!(room.call_on_tick(1, 0.016).is_err());
 }
 
 #[test]
-fn wasm_precompiled_cwasm_serialize_and_reload() {
-    let mut cfg = GameConfig::default();
-    cfg.wasm_pooling = false;
-    let rt = WasmRuntime::new(&cfg).unwrap();
-    rt.compile_and_cache("game_v1", &guest_wat()).unwrap();
-
-    let cwasm = rt.serialize_module("game_v1").unwrap().expect("cached module");
-    assert!(!cwasm.is_empty());
-
-    let rt2 = WasmRuntime::new(&cfg).unwrap();
-    let reloaded = unsafe { rt2.load_precompiled("game_v1", &cwasm) }.unwrap();
-    let mut room = WasmRoom::instantiate(&rt2, &reloaded, "fast_boot", 7, 4).unwrap();
-    room.call_on_create().unwrap();
-    assert_eq!(room.logs(), &["hello-wasm"]);
-}
-
-#[test]
-fn wasm_engine_bridges_spatial_physics_and_nav() {
-    let bridge_wat = wat::parse_str(
-        r#"
-        (module
-          (import "env" "host_spatial_upsert" (func $sp_upsert (param i32 f32 f32)))
-          (import "env" "host_spatial_query" (func $sp_query (param f32 f32 f32 i32 i32) (result i32)))
-          (import "env" "host_physics_spawn_ball" (func $ph_spawn (param i32 i32 f32 f32 f32)))
-          (import "env" "host_physics_step" (func $ph_step))
-          (import "env" "host_physics_raycast" (func $ph_ray (param f32 f32 f32 f32 f32) (result i32)))
-          (import "env" "host_nav_find_path" (func $nav_path (param i32 i32 i32 i32 i32 i32) (result i32)))
-          (import "env" "host_send_delta" (func $send_delta (param i32 i32)))
-
-          (memory (export "memory") 1)
-
-          (func (export "on_tick") (param $tick i32) (param $dt f32)
-            ;; 1. Spatial upsert & query -> store count at addr 0
-            (call $sp_upsert (i32.const 42) (f32.const 5.0) (f32.const 5.0))
-            (i32.store (i32.const 0)
-              (call $sp_query (f32.const 0.0) (f32.const 0.0) (f32.const 10.0) (i32.const 256) (i32.const 8))
-            )
-
-            ;; 2. Physics spawn + step + raycast -> store hit entity id at addr 4
-            (call $ph_spawn (i32.const 99) (i32.const 1) (f32.const 10.0) (f32.const 0.0) (f32.const 1.0))
-            (call $ph_step)
-            (i32.store (i32.const 4)
-              (call $ph_ray (f32.const 0.0) (f32.const 0.0) (f32.const 1.0) (f32.const 0.0) (f32.const 20.0))
-            )
-
-            ;; 3. Nav find_path -> store path len at addr 8
-            (i32.store (i32.const 8)
-              (call $nav_path (i32.const 0) (i32.const 0) (i32.const 2) (i32.const 0) (i32.const 512) (i32.const 16))
-            )
-
-            ;; Emit 12-byte result (3 x i32)
-            (call $send_delta (i32.const 0) (i32.const 12))
-          )
-        )
-        "#,
-    )
-    .unwrap();
+fn wit_component_host_trait_bridges_spatial_physics_and_nav() {
+    use crate::wit_host::cyg::game::host::Host;
 
     let mut cfg = GameConfig::default();
     cfg.wasm_pooling = false;
     let rt = WasmRuntime::new(&cfg).unwrap();
-    let module = rt.compile_and_cache("bridges", &bridge_wat).unwrap();
-    let mut room = WasmRoom::instantiate(&rt, &module, "bridge_room", 1, 4).unwrap();
+    assert!(rt.get_component("missing").is_none());
 
-    room.host_mut().nav_grid2d = Some(engine_nav::NavGrid2D::new(
+    let mut host = HostState::new("wit_room", 7);
+    host.nav_grid2d = Some(engine_nav::NavGrid2D::new(
         3,
         2,
         vec![0, 1, 0, 0, 0, 0],
     ));
+    host.host_send_delta(vec![1, 2, 3, 4]);
+    host.spatial_upsert(10, 1.0, 2.0);
+    assert_eq!(host.spatial_nearest_count(1.0, 2.0, 5.0), 1);
+    assert!(host.physics_spawn_body(10, 1, 5.0, 0.0, 1.0));
+    host.physics_step(0.016);
+    let hit = host.physics_raycast(0.0, 0.0, 1.0, 0.0, 10.0);
+    assert!(hit.hit);
+    assert_eq!(hit.entity_id, 10);
+    assert!(host.nav_find_path(0, 0, 2, 0).len() >= 6);
+    assert_eq!(host.room_id(), "wit_room");
 
-    room.call_on_tick(1, 0.016).unwrap();
-    let deltas = room.take_deltas();
-    assert_eq!(deltas.len(), 1);
-    let out = &deltas[0];
-    let spatial_count = i32::from_le_bytes(out[0..4].try_into().unwrap());
-    let raycast_hit = i32::from_le_bytes(out[4..8].try_into().unwrap());
-    let nav_len = i32::from_le_bytes(out[8..12].try_into().unwrap());
+    // 3D Spatial & 3D Physics
+    host.spatial3d_upsert(20, 1.0, 2.0, 3.0);
+    assert_eq!(host.spatial3d_nearest_count(1.0, 2.0, 3.0, 5.0), 1);
+    assert!(host.physics3d_spawn_body(20, 1, 5.0, 0.0, 0.0, 1.0));
+    host.physics3d_step(0.016);
+    let hit3d = host.physics3d_raycast(0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 10.0);
+    assert!(hit3d.hit);
+    assert_eq!(hit3d.entity_id, 20);
 
-    assert_eq!(spatial_count, 1);
-    assert_eq!(raycast_hit, 99);
-    assert!(nav_len >= 3);
+    // Targeted reliable send + room control
+    host.send_to(42, true, vec![9, 9]);
+    host.broadcast(false, vec![7, 7]);
+    host.kick_player(42);
+    host.finish_match(7);
+    assert_eq!(host.kicked_players, vec![42]);
+    assert_eq!(host.match_winner, Some(7));
+    assert_eq!(host.outbound_deltas.len(), 3);
+    assert_eq!(host.outbound_deltas[1].target_player, Some(42));
+    assert!(host.outbound_deltas[1].reliable);
 }

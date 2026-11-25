@@ -1,5 +1,7 @@
 //! Lock-free/sharded concurrent WebRTC signaling hub backed by `scc::HashMap`.
 
+use std::sync::OnceLock;
+
 use tokio::sync::mpsc;
 
 use crate::types::{PeerId, RoomId, SignalError, SignalMsg};
@@ -8,11 +10,19 @@ use crate::types::{PeerId, RoomId, SignalError, SignalMsg};
 pub struct SignalHub {
     peers: scc::HashMap<PeerId, mpsc::Sender<SignalMsg>>,
     rooms: scc::HashMap<RoomId, Vec<PeerId>>,
+    server_sink: OnceLock<mpsc::UnboundedSender<SignalMsg>>,
 }
 
 impl SignalHub {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Attach a server-side receiver for signaling messages addressed to `"server"`.
+    pub fn attach_server_sink(&self) -> mpsc::UnboundedReceiver<SignalMsg> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let _ = self.server_sink.set(tx);
+        rx
     }
 
     /// Register a peer into `room` and return its bounded outbound signal receiver.
@@ -46,8 +56,14 @@ impl SignalHub {
         }
     }
 
-    /// Non-blocking forward of a signaling message to `target`.
+    /// Non-blocking forward of a signaling message to `target` (or `"server"` sink if attached).
     pub async fn send_to(&self, target: &str, msg: SignalMsg) -> Result<(), SignalError> {
+        if target == "server"
+            && let Some(sink) = self.server_sink.get()
+        {
+            let _ = sink.send(msg);
+            return Ok(());
+        }
         let Some(tx) = self.peers.get_async(target).await.map(|e| e.clone()) else {
             return Err(SignalError::PeerNotFound(PeerId::from(target)));
         };

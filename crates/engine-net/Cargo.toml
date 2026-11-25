@@ -11,7 +11,9 @@ engine-bus = { path = "../engine-bus" }
 engine-config = { path = "../engine-config" }
 engine-webrtc-protocol = { path = "../engine-webrtc-protocol" }
 futures-util = "0.3"
+mio = { version = "1.2.4", features = ["net", "os-poll"] }
 quinn-proto = "0.11"
+quinn-udp = "0.5"
 rcgen = "0.14.10"
 rustc-hash = "2"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "log"] }

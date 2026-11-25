@@ -8,8 +8,8 @@ use std::time::Instant;
 use bytes::{Bytes, BytesMut};
 use quinn_proto::crypto::rustls::QuicServerConfig;
 use quinn_proto::{
-    Connection, ConnectionError, ConnectionHandle, DatagramEvent, Endpoint, EndpointConfig,
-    Event, ServerConfig, StreamId, Transmit,
+    Connection, ConnectionError, ConnectionHandle, DatagramEvent, Dir, Endpoint, EndpointConfig,
+    Event, ServerConfig, StreamEvent, StreamId, Transmit,
 };
 use rustc_hash::FxHashMap;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -132,6 +132,22 @@ impl QuicEngine {
                             events.push(QuicEvent::Datagram { handle, bytes });
                         }
                     }
+                    Event::Stream(StreamEvent::Readable { id }) => {
+                        let mut acc = BytesMut::new();
+                        if let Ok(mut stream) = conn.recv_stream(id).read(true) {
+                            while let Ok(Some(chunk)) = stream.next(usize::MAX) {
+                                acc.extend_from_slice(&chunk.bytes);
+                            }
+                            let _ = stream.finalize();
+                        }
+                        if !acc.is_empty() {
+                            events.push(QuicEvent::StreamData {
+                                handle,
+                                id,
+                                bytes: acc.freeze(),
+                            });
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -177,6 +193,28 @@ impl QuicEngine {
             .send(data, true)
             .map_err(|e| NetError::Quic(format!("datagram send failed: {e:?}")))?;
         Ok(())
+    }
+
+    /// Open a reliable QUIC unidirectional stream, write `data`, and finish it.
+    pub fn send_reliable_stream(
+        &mut self,
+        handle: ConnectionHandle,
+        data: &[u8],
+    ) -> Result<StreamId, NetError> {
+        let conn = self
+            .connections
+            .get_mut(&handle)
+            .ok_or_else(|| NetError::Quic("connection handle not found".into()))?;
+        let id = conn
+            .streams()
+            .open(Dir::Uni)
+            .ok_or_else(|| NetError::Quic("no uni stream slots available".into()))?;
+        let mut stream = conn.send_stream(id);
+        let _ = stream
+            .write(data)
+            .map_err(|e| NetError::Quic(format!("stream write failed: {e:?}")))?;
+        let _ = stream.finish();
+        Ok(id)
     }
 
     pub fn poll_outbox(&mut self) -> Option<(SocketAddr, Bytes)> {

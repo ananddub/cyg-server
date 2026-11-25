@@ -1,25 +1,26 @@
-//! `GameHost` server orchestrator wiring all engine crates together.
+//! `GameHost` server orchestrator wiring pinned `mio` UDP, pinned `sim` loop, and `axum` signaling.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use engine_bus::Bus;
+use engine_bus::{Bus, PeerId, SimCommand, Via};
 use engine_config::{GameConfig, SharedConfig, audit_secrets, shared_config};
 use engine_manager::{RoomRegistry, ThreadState, ThreadSupervisor, TickTelemetry};
-use engine_net::{PeerRegistry, UdpTransport};
-use engine_signaling::{SignalHub, signaling_router};
+use engine_net::{MioUdpTransport, WsPeer};
+use engine_signaling::{SignalHub, SignalMsg, signaling_router};
 use engine_wasm::WasmRuntime;
-use tracing::info;
+use tracing::{debug, info};
 
 use crate::error::ServerError;
-use crate::net_pump::run_udp_pump;
+use crate::net_pump::{
+    WebRtcControl, WsPeers, push_decoded_input, run_mio_udp_pump_with_bridges,
+};
 use crate::sim::{SimLoopCtx, run_sim_loop, spawn_watchdog};
 
 pub struct GameHost {
     pub config: SharedConfig,
     pub bus: Arc<Bus>,
     pub rooms: Arc<RoomRegistry>,
-    pub peers: Arc<PeerRegistry>,
     pub signaling: Arc<SignalHub>,
     pub wasm: Arc<WasmRuntime>,
     pub telemetry: Arc<TickTelemetry>,
@@ -37,7 +38,6 @@ impl GameHost {
         let wasm = Arc::new(WasmRuntime::new(&cfg)?);
         let rooms = Arc::new(RoomRegistry::new(cfg.max_rooms));
         let bus = Bus::new(4096, 4096);
-        let peers = Arc::new(PeerRegistry::new());
         let signaling = Arc::new(SignalHub::new());
         let telemetry = Arc::new(TickTelemetry::new());
         let supervisor = ThreadSupervisor::new();
@@ -46,7 +46,6 @@ impl GameHost {
             config: shared_config(cfg),
             bus,
             rooms,
-            peers,
             signaling,
             wasm,
             telemetry,
@@ -73,13 +72,13 @@ impl GameHost {
             default_module_key,
         };
 
-        self.supervisor.spawn("cyg-sim", move |shutdown| {
+        self.supervisor.spawn_pinned("cyg-sim", 0, move |shutdown| {
             run_sim_loop(ctx, shutdown);
         });
         self.supervisor.mark_thread("cyg-sim", ThreadState::Running);
     }
 
-    /// Bind HTTP/WebSocket signaling + UDP game port and run until Ctrl+C.
+    /// Bind pinned `mio` UDP hot-plane (`SO_REUSEPORT`) + `axum` signaling and run until Ctrl+C.
     pub async fn serve_until_shutdown(self) -> Result<(), ServerError> {
         let cfg = self.config.load();
         let udp_addr: SocketAddr = format!("{}:{}", cfg.control.bind_addr, cfg.port)
@@ -89,24 +88,141 @@ impl GameHost {
             .parse()
             .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], cfg.web_port)));
 
-        let udp = Arc::new(UdpTransport::bind(udp_addr, 1024 * 1024, 1024 * 1024)?);
+        let udp = MioUdpTransport::bind(udp_addr, 1024 * 1024, 1024 * 1024, true)?;
+        let bound_udp = udp.local_addr();
+
+        let (webrtc_tx, webrtc_rx) = std::sync::mpsc::channel::<WebRtcControl>();
+        let ws_peers: WsPeers = Arc::new(scc::HashMap::new());
+
+        let mut sig_rx = self.signaling.attach_server_sink();
+        let sig_hub = self.signaling.clone();
+        let sig_webrtc_tx = webrtc_tx.clone();
+        tokio::spawn(async move {
+            while let Some(msg) = sig_rx.recv().await {
+                match msg {
+                    SignalMsg::Offer { from, sdp, .. } => {
+                        let (reply_tx, reply_rx) = oneshot::channel();
+                        if sig_webrtc_tx
+                            .send(WebRtcControl::Offer {
+                                peer_id: from.clone(),
+                                sdp,
+                                reply: reply_tx,
+                            })
+                            .is_ok()
+                            && let Ok(Ok(answer_sdp)) = reply_rx.await
+                        {
+                            debug!(peer = %from, "WebRTC SDP offer accepted, sending answer");
+                            let _ = sig_hub
+                                .send_to(
+                                    from.as_str(),
+                                    SignalMsg::Answer {
+                                        from: "server".into(),
+                                        to: from.clone(),
+                                        sdp: answer_sdp,
+                                    },
+                                )
+                                .await;
+                        }
+                    }
+                    SignalMsg::Ice {
+                        from, candidate, ..
+                    } => {
+                        let _ = sig_webrtc_tx.send(WebRtcControl::Ice {
+                            peer_id: from,
+                            candidate,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let ws_game_port = if cfg.port == 0 {
+            0
+        } else {
+            cfg.port.saturating_add(1)
+        };
+        let ws_addr: SocketAddr = format!("{}:{}", cfg.control.bind_addr, ws_game_port)
+            .parse()
+            .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], ws_game_port)));
+        let ws_listener = tokio::net::TcpListener::bind(ws_addr).await?;
+        let bound_ws = ws_listener.local_addr()?;
+        let ws_bus = self.bus.clone();
+        let ws_peers_accept = ws_peers.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, remote)) = ws_listener.accept().await {
+                let bus = ws_bus.clone();
+                let peers = ws_peers_accept.clone();
+                tokio::spawn(async move {
+                    let Ok(mut ws) = WsPeer::accept(stream).await else {
+                        return;
+                    };
+                    let peer_id = PeerId::from(format!("ws_{}", remote.port()));
+                    let (reply_tx, reply_rx) = oneshot::channel();
+                    if bus
+                        .commands
+                        .tx
+                        .try_send(SimCommand::BindPeer {
+                            peer_id: peer_id.clone(),
+                            room: "default".into(),
+                            reply: reply_tx,
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                    let Ok(pid) = reply_rx.await else {
+                        return;
+                    };
+                    let (tx, mut rx) = tokio::sync::mpsc::channel(128);
+                    let _ = peers.upsert_async(peer_id.clone(), tx).await;
+                    info!(%peer_id, %remote, pid, "WebSocket game client connected");
+                    loop {
+                        tokio::select! {
+                            outbound = rx.recv() => {
+                                let Some(bytes) = outbound else { break; };
+                                if ws.send_binary(bytes).await.is_err() {
+                                    break;
+                                }
+                            }
+                            inbound = ws.recv_binary() => {
+                                match inbound {
+                                    Some(Ok(bytes)) => push_decoded_input(&bus, pid, Via::Browser, &bytes),
+                                    _ => break,
+                                }
+                            }
+                        }
+                    }
+                    info!(%peer_id, pid, "WebSocket game client disconnected");
+                    let _ = peers.remove_async(&peer_id).await;
+                    let _ = bus.commands.tx.try_send(SimCommand::DropPeer { peer_id });
+                });
+            }
+        });
+
+        let net_bus = self.bus.clone();
+        self.supervisor.spawn_pinned("cyg-net-mio", 1, move |shutdown| {
+            run_mio_udp_pump_with_bridges(
+                udp,
+                net_bus,
+                "default".to_string(),
+                shutdown,
+                Some(webrtc_rx),
+                Some(ws_peers),
+            );
+        });
+        self.supervisor.mark_thread("cyg-net-mio", ThreadState::Running);
+
         let listener = tokio::net::TcpListener::bind(http_addr).await?;
         let app = signaling_router(self.signaling.clone());
 
         info!(
-            udp = %udp.local_addr(),
+            udp = %bound_udp,
+            ws_game = %bound_ws,
             signaling = %listener.local_addr()?,
             tick_rate = cfg.tick_rate,
-            "CYG Game Server listening"
+            "CYG Game Server listening (pinned mio UDP + pinned sim + WebRTC/QUIC/WS)"
         );
-
-        let pump_handle = tokio::spawn(run_udp_pump(
-            udp,
-            self.bus.clone(),
-            self.peers.clone(),
-            "default".to_string(),
-            self.supervisor.shutdown_flag(),
-        ));
 
         let shutdown_flag = self.supervisor.shutdown_flag();
         let server_fut = axum::serve(listener, app).with_graceful_shutdown(async move {
@@ -116,7 +232,6 @@ impl GameHost {
 
         server_fut.await?;
         self.shutdown();
-        let _ = pump_handle.await;
         Ok(())
     }
 

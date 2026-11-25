@@ -1,0 +1,12 @@
+[package]
+name = "engine-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Guest-side CYG game SDK for writing WIT Component rooms (Rust -> wasm32-wasip2)"
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+postcard = { version = "1", features = ["alloc"] }
+serde = { version = "1", features = ["derive"] }
+wit-bindgen = "0.51"

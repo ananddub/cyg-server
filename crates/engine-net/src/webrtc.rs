@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use str0m::change::SdpOffer;
 use str0m::channel::ChannelId;
+use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, Input, Output, Rtc};
 
 use crate::error::NetError;
@@ -60,6 +61,27 @@ impl WebRtcPeer {
         self.rtc
             .handle_input(Input::Timeout(now))
             .map_err(|e| NetError::WebRtc(format!("timeout input failed: {e:?}")))
+    }
+
+    /// Check if this `str0m` peer owns the incoming STUN/DTLS packet and process it.
+    pub fn accepts_and_handle(
+        &mut self,
+        from: SocketAddr,
+        local: SocketAddr,
+        packet: &[u8],
+        now: Instant,
+    ) -> Result<bool, NetError> {
+        let Ok(recv) = Receive::new(Protocol::Udp, from, local, packet) else {
+            return Ok(false);
+        };
+        let input = Input::Receive(now, recv);
+        if !self.rtc.accepts(&input) {
+            return Ok(false);
+        }
+        self.rtc
+            .handle_input(input)
+            .map_err(|e| NetError::WebRtc(format!("handle_input failed: {e:?}")))?;
+        Ok(true)
     }
 
     /// Poll pending `str0m` outputs, updating channel IDs on `ChannelOpen` events.

@@ -16,6 +16,7 @@ members = [
     "crates/engine-net",
     "crates/engine-manager",
     "crates/engine-server",
+    "crates/engine-sdk",
 ]
 
 [workspace.package]
@@ -39,6 +40,7 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+mimalloc = "0.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio = { version = "1", features = ["full"] }
@@ -47,3 +49,8 @@ engine-core = { path = "crates/engine-core" }
 engine-bus = { path = "crates/engine-bus" }
 engine-config = { path = "crates/engine-config" }
 engine-manager = { path = "crates/engine-manager" }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"

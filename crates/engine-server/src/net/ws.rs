@@ -115,18 +115,19 @@ pub(crate) fn handle_ws_token(
         state.evict_peer(key, bus, Some(poller));
         return;
     }
-    let (msgs, closed) = {
+    let mut msgs: smallvec::SmallVec<[Vec<u8>; 4]> = smallvec::SmallVec::new();
+    let closed = {
         let Some(entry) = state.peers.get_mut(key) else {
             return;
         };
         let Some(ref mut ws) = entry.ws else {
             return;
         };
-        let msgs = ws.drain_messages();
+        ws.drain_messages_with(|b| msgs.push(b.to_vec()));
         if !msgs.is_empty() {
             entry.last_seen = now_ms;
         }
-        (msgs, ws.is_closed())
+        ws.is_closed()
     };
     if !msgs.is_empty()
         && let Some(pid) = state.ensure_bound(key, bus, default_room)

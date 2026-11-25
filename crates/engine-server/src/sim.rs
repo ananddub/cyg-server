@@ -36,7 +36,7 @@ struct SimState {
     builtin_rooms: FxHashMap<SmolStr, BuiltinRoom>,
     peer_bindings: FxHashMap<PeerId, PeerBinding>,
     player_to_peer: FxHashMap<i64, PeerId>,
-    room_peers: FxHashMap<SmolStr, Vec<PeerId>>,
+    room_peers: FxHashMap<SmolStr, SmallVec<[PeerId; 16]>>,
     held_seats: FxHashMap<PeerId, (SmolStr, i64, u64)>,
     next_player_id: i64,
     rate_limits: MessageRateLimits,
@@ -298,7 +298,7 @@ impl SimState {
 fn dispatch_wasm_deltas(
     bus: &Bus,
     deltas: Vec<engine_wasm::OutboundDelta>,
-    peers: Option<&Vec<PeerId>>,
+    peers: Option<&SmallVec<[PeerId; 16]>>,
     player_to_peer: &FxHashMap<i64, PeerId>,
 ) {
     if deltas.is_empty() {

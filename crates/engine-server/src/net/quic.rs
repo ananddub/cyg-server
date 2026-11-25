@@ -20,9 +20,12 @@ pub(crate) fn handle_quic_packet(
     udp: &MioUdpTransport,
     bus: &Bus,
     quic: &mut Option<QuicEngine>,
+    quic_scratch: &mut BytesMut,
 ) {
     let Some(q) = quic else { return };
-    let events = q.handle_datagram(remote, BytesMut::from(pkt), now);
+    quic_scratch.clear();
+    quic_scratch.extend_from_slice(pkt);
+    let events = q.handle_datagram(remote, quic_scratch.split(), now);
     for ev in events {
         match ev {
             QuicEvent::Connected(handle) => {

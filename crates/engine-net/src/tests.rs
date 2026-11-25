@@ -71,7 +71,7 @@ fn mio_websocket_binary_lane_roundtrip() {
                 let msgs = c.drain_messages();
                 if !msgs.is_empty() {
                     assert_eq!(msgs[0], b"hello-ws");
-                    assert!(c.send_binary(b"ack-ws"));
+                    assert!(c.send_binary(bytes::Bytes::from_static(b"ack-ws")));
                     break;
                 }
             }

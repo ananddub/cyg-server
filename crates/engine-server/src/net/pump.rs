@@ -112,6 +112,8 @@ pub fn run_mio_udp_pump_with_bridges(
     let mut rx_bufs = vec![[0u8; 2048]; RX_BATCH];
     let mut recv_meta = [RecvMeta::default(); RX_BATCH];
     let mut tx_scratch = BytesMut::with_capacity(MAX_FRAME);
+    let mut quic_scratch = BytesMut::with_capacity(2048);
+    let mut udp_tx_batch: Vec<(std::net::SocketAddr, Bytes)> = Vec::with_capacity(64);
     let mut tx_seq: u16 = 0;
     let mut msg_id: u16 = 0;
     let mut ready_ws_tokens: SmallVec<[usize; 16]> = SmallVec::new();
@@ -216,6 +218,7 @@ pub fn run_mio_udp_pump_with_bridges(
                                 &udp,
                                 &bus,
                                 &mut quic,
+                                &mut quic_scratch,
                             ),
                         }
                     }
@@ -226,7 +229,8 @@ pub fn run_mio_udp_pump_with_bridges(
         // 2. Poll active WebRTC peers
         poll_webrtc_peers(&mut state, now, now_ms, &default_room, &udp, &bus);
 
-        // 3. Drain outbound deltas -> Raw UDP | WebRTC | QUIC | mio WebSocket
+        // 3. Drain outbound deltas -> Raw UDP (batched sendmmsg) | WebRTC | QUIC | mio WebSocket
+        udp_tx_batch.clear();
         while let Ok(frame) = bus.deltas.rx.try_recv() {
             let Some(&key) = state.peer_keys.get(&frame.peer_id) else {
                 continue;
@@ -238,7 +242,7 @@ pub fn run_mio_udp_pump_with_bridges(
                 let closed = if let Some(entry) = state.peers.get_mut(key)
                     && let Some(ref mut ws) = entry.ws
                 {
-                    let _ = ws.send_binary(&frame.bytes);
+                    let _ = ws.send_binary(frame.bytes);
                     ws.is_closed()
                 } else {
                     false
@@ -289,13 +293,12 @@ pub fn run_mio_udp_pump_with_bridges(
             match route {
                 PeerRoute::Udp(addr) => {
                     for pkt in send_pkts {
-                        if let Err(err) = udp.try_send_to(addr, &pkt) {
-                            debug!(?err, "mio udp try_send_to failed");
-                        } else if is_raw_reliable
+                        if is_raw_reliable
                             && let Some(ref mut r_state) = entry.reliable_udp
                         {
-                            r_state.track_sent(seq, pkt, now_ms);
+                            r_state.track_sent(seq, pkt.clone(), now_ms);
                         }
+                        udp_tx_batch.push((addr, pkt));
                     }
                 }
                 PeerRoute::WebRtc => {
@@ -323,6 +326,14 @@ pub fn run_mio_udp_pump_with_bridges(
                     }
                 }
                 PeerRoute::Ws => {}
+            }
+        }
+        if !udp_tx_batch.is_empty() {
+            let refs: SmallVec<[(std::net::SocketAddr, &[u8]); 32]> =
+                udp_tx_batch.iter().map(|(a, b)| (*a, b.as_ref())).collect();
+            let sent = udp.try_send_batch(&refs);
+            if sent < refs.len() {
+                debug!(sent, total = refs.len(), "mio udp try_send_batch partial");
             }
         }
 

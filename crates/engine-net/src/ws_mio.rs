@@ -4,6 +4,7 @@ use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
+use bytes::Bytes;
 use mio::Token;
 use mio::net::{TcpListener, TcpStream};
 use tungstenite::handshake::MidHandshake;
@@ -162,19 +163,18 @@ impl MioWsConn {
         }
     }
 
-    /// Drain all available WebSocket binary/text payloads without blocking.
-    pub fn drain_messages(&mut self) -> Vec<Vec<u8>> {
-        let mut out = Vec::new();
+    /// Drain all available WebSocket binary/text payloads via callback without allocating a `Vec`.
+    pub fn drain_messages_with(&mut self, mut on_msg: impl FnMut(&[u8])) {
         if !self.poll_handshake() {
-            return out;
+            return;
         }
         let WsPhase::Ready(ref mut ws) = self.phase else {
-            return out;
+            return;
         };
         loop {
             match ws.read() {
-                Ok(Message::Binary(b)) => out.push(b.to_vec()),
-                Ok(Message::Text(t)) => out.push(t.as_bytes().to_vec()),
+                Ok(Message::Binary(b)) => on_msg(&b),
+                Ok(Message::Text(t)) => on_msg(t.as_bytes()),
                 Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => {}
                 Ok(Message::Close(_)) | Err(WsError::ConnectionClosed | WsError::AlreadyClosed) => {
                     self.phase = WsPhase::Closed;
@@ -187,17 +187,23 @@ impl MioWsConn {
                 }
             }
         }
+    }
+
+    /// Drain all available WebSocket binary/text payloads into a `Vec`.
+    pub fn drain_messages(&mut self) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        self.drain_messages_with(|b| out.push(b.to_vec()));
         out
     }
 
-    pub fn send_binary(&mut self, data: &[u8]) -> bool {
+    pub fn send_binary(&mut self, data: Bytes) -> bool {
         if !self.poll_handshake() {
             return false;
         }
         let WsPhase::Ready(ref mut ws) = self.phase else {
             return false;
         };
-        match ws.send(Message::Binary(data.to_vec().into())) {
+        match ws.send(Message::Binary(data)) {
             Ok(()) => true,
             Err(WsError::Io(ref e)) if e.kind() == ErrorKind::WouldBlock => true,
             Err(_) => {

@@ -215,11 +215,7 @@ impl GameHost {
         self.supervisor.mark_thread("cyg-net-mio", ThreadState::Running);
 
         let listener = tokio::net::TcpListener::bind(http_addr).await?;
-        let mm_state = MatchmakeState {
-            rooms: self.rooms.clone(),
-            default_max_clients: cfg.max_clients,
-            ws_port: bound_ws.port(),
-        };
+        let mm_state = MatchmakeState::new(self.rooms.clone(), cfg.max_clients, bound_ws.port());
         let app = signaling_router(self.signaling.clone()).merge(matchmake_router(mm_state));
 
         info!(

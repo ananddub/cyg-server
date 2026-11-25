@@ -668,6 +668,63 @@ export class Room {
 
 let _activeRoom: Room | null = null;
 
+export class RelayRoom extends Room {
+  onJoin(client: Client): void {
+    this.broadcast("player_joined", client.id.toString());
+  }
+
+  onInput(client: Client, msg: Reader): void {
+    const raw = msg.bytes();
+    const keys = this.clients.keys();
+    for (let i = 0; i < keys.length; i++) {
+      const id = keys[i];
+      if (id != client.id) {
+        this.clients.get(id).sendRaw(raw, false);
+      }
+    }
+  }
+
+  onLeave(client: Client): void {
+    this.broadcast("player_left", client.id.toString());
+  }
+}
+
+export class QueueRoom extends Room {
+  protected waiting: Array<Client> = new Array<Client>();
+  targetSize: i32 = 2;
+
+  onJoin(client: Client): void {
+    this.waiting.push(client);
+    if (this.waiting.length >= this.targetSize) {
+      for (let i = 0; i < this.targetSize; i++) {
+        const c = this.waiting.shift();
+        c.send("match_ready", "ready");
+      }
+    }
+  }
+
+  onLeave(client: Client): void {
+    const idx = this.waiting.indexOf(client);
+    if (idx >= 0) this.waiting.splice(idx, 1);
+  }
+}
+
+export class LobbyRoom extends Room {
+  protected listings: Map<string, string> = new Map<string, string>();
+
+  upsertRoom(roomId: string, meta: string): void {
+    this.listings.set(roomId, meta);
+    this.broadcast("room_update", roomId + ":" + meta);
+  }
+
+  removeRoom(roomId: string): void {
+    if (this.listings.has(roomId)) {
+      this.listings.delete(roomId);
+      this.broadcast("room_remove", roomId);
+    }
+  }
+}
+
 export function mountRoom(room: Room): void {
   _activeRoom = room;
 }

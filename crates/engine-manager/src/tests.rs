@@ -66,3 +66,29 @@ fn thread_supervisor_and_hdrhistogram_telemetry() {
     assert_eq!(s.count, 4);
     assert!(s.p50_us >= 200 && s.p99_us >= 1_500);
 }
+
+#[test]
+fn seat_tickets_and_room_events_work() {
+    use std::sync::{Arc, Mutex};
+    let reg = RoomRegistry::new(4);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let ev_clone = Arc::clone(&events);
+    reg.on_event(Arc::new(move |ev| {
+        ev_clone.lock().unwrap().push(ev);
+    }));
+
+    reg.create_room("arena", "pvp", 2, false, 1_000).unwrap();
+    let ticket = reg.reserve_seat_ticket("arena", 1_100, 5_000).unwrap();
+    assert_eq!(reg.consume_seat_ticket(&ticket.token, 2_000).unwrap(), "arena");
+    assert_eq!(reg.get("arena").unwrap().connected, 1);
+
+    // Expired ticket is reaped and releases reserved_seats
+    let stale = reg.reserve_seat_ticket("arena", 2_500, 1_000).unwrap();
+    assert_eq!(reg.reap_expired_seats(5_000), 1);
+    assert_eq!(reg.get("arena").unwrap().reserved_seats, 0);
+    assert!(reg.consume_seat_ticket(&stale.token, 5_000).is_err());
+
+    let log = events.lock().unwrap();
+    assert!(matches!(log[0], RoomEvent::Created(_)));
+    assert!(matches!(log[1], RoomEvent::Updated(_)));
+}

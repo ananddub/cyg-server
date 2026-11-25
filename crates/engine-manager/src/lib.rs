@@ -6,7 +6,7 @@ pub mod telemetry;
 pub mod threads;
 
 pub use error::ManagerError;
-pub use rooms::{RoomId, RoomMeta, RoomRegistry, RoomSummary};
+pub use rooms::{RoomEvent, RoomEventListener, RoomId, RoomMeta, RoomRegistry, RoomSummary, SeatTicket};
 pub use telemetry::{TelemetrySummary, TickTelemetry};
 pub use threads::{ThreadState, ThreadSupervisor};
 

@@ -62,6 +62,14 @@ fn queue_room_forms_matches_by_size_and_timeout() {
     q.on_join(&ctx, 3);
     q.current_tick = 110;
     assert_eq!(q.drain_matches(), vec![vec![3]]);
+
+    // MMR matching pairs close ratings first, then expands with wait ticks
+    let mut mmr = QueueRoom::new(2, 500).with_mmr(100, 10);
+    mmr.join_with_rating(10, 1000);
+    mmr.join_with_rating(11, 1500);
+    assert!(mmr.drain_matches().is_empty());
+    mmr.join_with_rating(12, 1050);
+    assert_eq!(mmr.drain_matches(), vec![vec![10, 12]]);
 }
 
 #[test]

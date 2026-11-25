@@ -361,3 +361,100 @@ fn core_wasm_nav_grid_respects_feature_flag() {
     assert!(!path.contains(&(1, 0)));
     assert_eq!(path.last().copied(), Some((3, 0)));
 }
+
+#[test]
+fn core_wasm_runs_as_define_room_and_plugins() {
+    let sdk_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../sdk/server/assemblyscript")
+        .canonicalize()
+        .expect("canonical sdk_dir");
+    let ts_path = std::env::temp_dir().join("cyg_multi_room_plugin_test.ts");
+    let out_wasm = std::env::temp_dir().join("cyg_multi_room_plugin_test.wasm");
+
+    let ts_src = r#"
+import { Client, defineRoom, Reader, RelayRoom, Room, RoomPlugin } from "cyg";
+export { alloc, on_create, on_dispose, on_drop, on_input, on_join, on_leave, on_reconnect, on_tick } from "cyg";
+
+class AntiSpamPlugin extends RoomPlugin {
+  onMessage(_room: Room, _client: Client, type: string, _msg: Reader): bool {
+    return type == "spam";
+  }
+}
+
+class ArenaRoom extends Room {
+  onCreate(): void {
+    this.use(new AntiSpamPlugin());
+    this.onMessage("ping", (_client: Client, _msg: Reader, room: Room): void => {
+      room.broadcast("pong", "ok");
+    });
+  }
+}
+
+defineRoom("arena", (): Room => new ArenaRoom());
+defineRoom("relay", (): Room => new RelayRoom());
+"#;
+    std::fs::write(&ts_path, ts_src).expect("write temp ts");
+
+    let status = match std::process::Command::new("asc")
+        .args([
+            ts_path.to_str().unwrap(),
+            "--lib",
+            sdk_dir.to_str().unwrap(),
+            "--outFile",
+            out_wasm.to_str().unwrap(),
+            "--runtime",
+            "stub",
+            "--optimize",
+        ])
+        .status()
+    {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let _ = std::fs::remove_file(&ts_path);
+            return;
+        }
+        Err(e) => panic!("failed to invoke asc: {e}"),
+    };
+    assert!(status.success(), "asc compile failed");
+
+    let wasm_bytes = std::fs::read(&out_wasm).expect("read compiled wasm");
+    let _ = std::fs::remove_file(&ts_path);
+    let _ = std::fs::remove_file(&out_wasm);
+
+    let mut cfg = GameConfig::default();
+    cfg.wasm_pooling = false;
+    let rt = WasmRuntime::new(&cfg).expect("runtime");
+    let module = rt.compile_and_cache("as_multi_room", &wasm_bytes).expect("compile");
+
+    // 2) "relay_1" from the SAME WASM module resolves to built-in RelayRoom
+    let mut relay = WasmRoom::instantiate(&rt, &module, "relay_1", 2, 8).expect("spawn relay");
+    relay.call_on_create().expect("relay on_create");
+    relay.call_on_join(7).expect("relay on_join");
+    let relay_out = relay.take_outbound();
+    assert_eq!(relay_out.len(), 1, "relay_out was empty");
+    assert_eq!(
+        relay_out[0].data,
+        [0x02, 13, 0, b'p', b'l', b'a', b'y', b'e', b'r', b'_', b'j', b'o', b'i', b'n', b'e', b'd', b'7']
+    );
+
+    // 1) "arena_1" resolves to ArenaRoom + AntiSpamPlugin
+    let mut arena = WasmRoom::instantiate(&rt, &module, "arena_1", 1, 8).expect("spawn arena");
+    arena.call_on_create().expect("arena on_create");
+    arena.call_on_join(1).expect("arena on_join");
+    let _ = arena.take_outbound();
+
+    // "spam" is consumed by AntiSpamPlugin -> no outbound
+    let spam_msg = [0x02, 4, 0, b's', b'p', b'a', b'm'];
+    arena.call_on_input(1, &spam_msg).expect("spam input");
+    assert!(arena.take_outbound().is_empty());
+
+    // "ping" passes plugin and triggers ArenaRoom handler -> broadcasts "pong" "ok"
+    let ping_msg = [0x02, 4, 0, b'p', b'i', b'n', b'g'];
+    arena.call_on_input(1, &ping_msg).expect("ping input");
+    let arena_out = arena.take_outbound();
+    assert_eq!(arena_out.len(), 1, "arena_out was empty");
+    assert_eq!(
+        arena_out[0].data,
+        [0x02, 4, 0, b'p', b'o', b'n', b'g', b'o', b'k']
+    );
+}

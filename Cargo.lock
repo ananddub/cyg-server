@@ -1648,6 +1648,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
+ "tungstenite",
 ]
 
 [[package]]
@@ -1718,6 +1719,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-tracy",
+ "tungstenite",
  "wat",
 ]
 

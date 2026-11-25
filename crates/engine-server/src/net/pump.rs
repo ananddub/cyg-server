@@ -1,4 +1,4 @@
-//! Pinned single-thread `mio` UDP <-> (Raw CYG | WebRTC `str0m` | QUIC `quinn-proto`) <-> `engine-bus` pump.
+//! Pinned single-thread `mio` (UDP + WebRTC `str0m` + QUIC `quinn-proto` + WebSocket `tungstenite`) <-> `engine-bus` pump.
 
 use std::io::IoSliceMut;
 use std::sync::Arc;
@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 use bytes::{Bytes, BytesMut};
 use engine_bus::clock::mono_ns;
 use engine_bus::{Bus, FrameKind, InputMsg, PeerId, Via};
-use engine_net::{MioPoller, MioUdpTransport, QuicEngine, RecvMeta};
+use engine_manager::RoomRegistry;
+use engine_net::{
+    MioPoller, MioUdpTransport, MioWsListener, QuicEngine, RecvMeta, UDP_TOKEN, WS_LISTENER_TOKEN,
+};
 use engine_webrtc_protocol::{
     FrameHeader, MAX_FRAME, Opcode, decode_frame, encode_frame, fragment_payload,
 };
@@ -21,11 +24,10 @@ use super::quic::handle_quic_packet;
 use super::state::NetState;
 use super::udp::{handle_udp, retransmit_reliable};
 use super::webrtc::{drain_webrtc_controls, handle_webrtc_packet, poll_webrtc_peers};
+use super::ws::{accept_ws_connections, handle_ws_token};
 
 const PEER_IDLE_TIMEOUT_MS: u64 = 30_000;
 const GC_INTERVAL_MS: u64 = 5_000;
-
-pub type WsPeers = Arc<scc::HashMap<PeerId, tokio::sync::mpsc::Sender<Bytes>>>;
 
 pub enum WebRtcControl {
     Offer {
@@ -40,10 +42,12 @@ pub enum WebRtcControl {
 }
 
 pub(crate) fn push_decoded_input(bus: &Bus, player_id: i64, via: Via, raw: &[u8]) {
-    let Ok((hdr, body)) = decode_frame(raw) else {
+    if raw.is_empty() {
         return;
-    };
-    if matches!(hdr.opcode(), Ok(Opcode::Input)) {
+    }
+    if let Ok((hdr, body)) = decode_frame(raw)
+        && matches!(hdr.opcode(), Ok(Opcode::Input))
+    {
         let mut payload = [0u8; 20];
         let copy_len = body.len().min(20);
         payload[..copy_len].copy_from_slice(&body[..copy_len]);
@@ -54,7 +58,19 @@ pub(crate) fn push_decoded_input(bus: &Bus, player_id: i64, via: Via, raw: &[u8]
             arrival_ns: mono_ns(),
             via,
         });
+        return;
     }
+    // Direct binary / Colyseus-style 0x02 message input without FrameHeader (e.g. standard WebSocket)
+    let mut payload = [0u8; 20];
+    let copy_len = raw.len().min(20);
+    payload[..copy_len].copy_from_slice(&raw[..copy_len]);
+    bus.inputs.push(InputMsg {
+        player_id,
+        seq: 0,
+        payload,
+        arrival_ns: mono_ns(),
+        via,
+    });
 }
 
 pub fn run_mio_udp_pump(
@@ -63,7 +79,7 @@ pub fn run_mio_udp_pump(
     default_room: String,
     shutdown: Arc<AtomicBool>,
 ) {
-    run_mio_udp_pump_with_bridges(udp, bus, default_room, shutdown, None, None);
+    run_mio_udp_pump_with_bridges(udp, bus, default_room, shutdown, None, None, None);
 }
 
 pub fn run_mio_udp_pump_with_bridges(
@@ -72,13 +88,17 @@ pub fn run_mio_udp_pump_with_bridges(
     default_room: String,
     shutdown: Arc<AtomicBool>,
     webrtc_ctrl_rx: Option<std::sync::mpsc::Receiver<WebRtcControl>>,
-    ws_peers: Option<WsPeers>,
+    mut ws_listener: Option<MioWsListener>,
+    rooms: Option<Arc<RoomRegistry>>,
 ) {
     let Ok(mut poller) = MioPoller::new(128) else {
         return;
     };
     if poller.register_udp(&mut udp).is_err() {
         return;
+    }
+    if let Some(ref mut ws_l) = ws_listener {
+        let _ = poller.register_readable(ws_l.listener_mut(), WS_LISTENER_TOKEN.0);
     }
 
     let local_addr = udp.local_addr();
@@ -94,65 +114,110 @@ pub fn run_mio_udp_pump_with_bridges(
     let mut tx_scratch = BytesMut::with_capacity(MAX_FRAME);
     let mut tx_seq: u16 = 0;
     let mut msg_id: u16 = 0;
+    let mut ready_ws_tokens: SmallVec<[usize; 16]> = SmallVec::new();
 
     while !shutdown.load(Ordering::Relaxed) && !bus.is_draining() {
-        let _ = poller.poll_readable(Some(Duration::from_millis(1)));
+        let mut udp_ready = false;
+        let mut ws_accept_ready = false;
+        ready_ws_tokens.clear();
+
+        let _ = poller.poll_tokens(Some(Duration::from_millis(1)), |tok, readable, _| {
+            if !readable {
+                return;
+            }
+            if tok == UDP_TOKEN {
+                udp_ready = true;
+            } else if tok == WS_LISTENER_TOKEN {
+                ws_accept_ready = true;
+            } else {
+                ready_ws_tokens.push(tok.0);
+            }
+        });
+
         let now = Instant::now();
         let now_ms = start_time.elapsed().as_millis() as u64;
 
         drain_webrtc_controls(&mut state, &webrtc_ctrl_rx, local_addr, now_ms);
 
-        // 1. Batch-drain inbound UDP datagrams (recvmmsg + GRO) and demux
-        loop {
-            let mut io_slices: [IoSliceMut<'_>; RX_BATCH] = {
-                let mut iter = rx_bufs.iter_mut();
-                std::array::from_fn(|_| IoSliceMut::new(iter.next().unwrap()))
-            };
-            let Ok(count) = udp.try_recv_batch(&mut io_slices, &mut recv_meta) else {
-                break;
-            };
-            if count == 0 {
-                break;
-            }
-            for i in 0..count {
-                let meta = recv_meta[i];
-                let remote = meta.addr;
-                let stride = if meta.stride == 0 {
-                    meta.len
-                } else {
-                    meta.stride
+        // 1a. Accept pending mio WebSocket TCP connections
+        if ws_accept_ready && let Some(ref ws_l) = ws_listener {
+            accept_ws_connections(
+                &mut state,
+                ws_l,
+                &mut poller,
+                rooms.as_deref(),
+                &default_room,
+                &bus,
+                now_ms,
+            );
+        }
+
+        // 1b. Drain ready mio WebSocket connections
+        for &tok in &ready_ws_tokens {
+            handle_ws_token(
+                &mut state,
+                tok,
+                &mut poller,
+                rooms.as_deref(),
+                &default_room,
+                &bus,
+                now_ms,
+            );
+        }
+
+        // 1c. Batch-drain inbound UDP datagrams (recvmmsg + GRO) and demux
+        if udp_ready {
+            loop {
+                let mut io_slices: [IoSliceMut<'_>; RX_BATCH] = {
+                    let mut iter = rx_bufs.iter_mut();
+                    std::array::from_fn(|_| IoSliceMut::new(iter.next().unwrap()))
                 };
-                for pkt in rx_bufs[i][..meta.len].chunks(stride.max(1)) {
-                    match classify_packet(pkt) {
-                        PacketKind::Udp => handle_udp(
-                            &mut state,
-                            pkt,
-                            remote,
-                            now_ms,
-                            &default_room,
-                            &udp,
-                            &bus,
-                            &mut tx_scratch,
-                        ),
-                        PacketKind::WebRtc => handle_webrtc_packet(
-                            &mut state,
-                            pkt,
-                            remote,
-                            local_addr,
-                            now,
-                            now_ms,
-                        ),
-                        PacketKind::Quic => handle_quic_packet(
-                            &mut state,
-                            pkt,
-                            remote,
-                            now,
-                            now_ms,
-                            &default_room,
-                            &udp,
-                            &bus,
-                            &mut quic,
-                        ),
+                let Ok(count) = udp.try_recv_batch(&mut io_slices, &mut recv_meta) else {
+                    break;
+                };
+                if count == 0 {
+                    break;
+                }
+                for i in 0..count {
+                    let meta = recv_meta[i];
+                    let remote = meta.addr;
+                    let stride = if meta.stride == 0 {
+                        meta.len
+                    } else {
+                        meta.stride
+                    };
+                    for pkt in rx_bufs[i][..meta.len].chunks(stride.max(1)) {
+                        match classify_packet(pkt) {
+                            PacketKind::Udp => handle_udp(
+                                &mut state,
+                                pkt,
+                                remote,
+                                now_ms,
+                                &default_room,
+                                &udp,
+                                &bus,
+                                &mut tx_scratch,
+                            ),
+                            PacketKind::WebRtc => handle_webrtc_packet(
+                                &mut state,
+                                pkt,
+                                remote,
+                                local_addr,
+                                now,
+                                now_ms,
+                            ),
+                            PacketKind::Quic => handle_quic_packet(
+                                &mut state,
+                                pkt,
+                                remote,
+                                now,
+                                now_ms,
+                                &default_room,
+                                &udp,
+                                &bus,
+                                &mut quic,
+                            ),
+                        }
                     }
                 }
             }
@@ -161,19 +226,29 @@ pub fn run_mio_udp_pump_with_bridges(
         // 2. Poll active WebRTC peers
         poll_webrtc_peers(&mut state, now, now_ms, &default_room, &udp, &bus);
 
-        // 3. Drain outbound deltas -> Raw UDP | WebRTC | QUIC | WebSocket
+        // 3. Drain outbound deltas -> Raw UDP | WebRTC | QUIC | mio WebSocket
         while let Ok(frame) = bus.deltas.rx.try_recv() {
             let Some(&key) = state.peer_keys.get(&frame.peer_id) else {
-                if let Some(ref ws_map) = ws_peers
-                    && let Some(ws_tx) = ws_map.get_sync(&frame.peer_id)
-                {
-                    let _ = ws_tx.try_send(frame.bytes);
-                }
                 continue;
             };
             let Some(route) = state.peers.get(key).map(|e| e.route) else {
                 continue;
             };
+            if matches!(route, PeerRoute::Ws(_)) {
+                let closed = if let Some(entry) = state.peers.get_mut(key)
+                    && let Some(ref mut ws) = entry.ws
+                {
+                    let _ = ws.send_binary(&frame.bytes);
+                    ws.is_closed()
+                } else {
+                    false
+                };
+                if closed {
+                    state.evict_peer(key, &bus, Some(&mut poller));
+                }
+                continue;
+            }
+
             let reliable = frame.kind == FrameKind::Reliable;
             let is_raw_reliable = reliable && matches!(route, PeerRoute::Udp(_));
             let flags = if is_raw_reliable { 1 } else { 0 };
@@ -243,6 +318,7 @@ pub fn run_mio_udp_pump_with_bridges(
                         }
                     }
                 }
+                PeerRoute::Ws(_) => {}
             }
         }
 
@@ -252,10 +328,10 @@ pub fn run_mio_udp_pump_with_bridges(
             retransmit_reliable(&mut state, now_ms, &udp);
         }
 
-        // 5. Periodic dead-peer GC (evict crashed/idle UDP/WebRTC/QUIC peers every 5s)
+        // 5. Periodic dead-peer GC (evict crashed/idle UDP/WebRTC/QUIC/WS peers every 5s)
         if now_ms.saturating_sub(last_gc_ms) >= GC_INTERVAL_MS {
             last_gc_ms = now_ms;
-            state.gc_expired(now_ms, PEER_IDLE_TIMEOUT_MS, &bus);
+            state.gc_expired(now_ms, PEER_IDLE_TIMEOUT_MS, &bus, Some(&mut poller));
         }
     }
 }

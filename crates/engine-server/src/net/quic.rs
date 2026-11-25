@@ -33,7 +33,7 @@ pub(crate) fn handle_quic_packet(
             QuicEvent::Lost(handle, reason) => {
                 warn!(?handle, ?reason, "QUIC peer connection lost");
                 if let Some(&key) = state.quic_handles.get(&handle) {
-                    state.evict_peer(key, bus);
+                    state.evict_peer(key, bus, None);
                 }
             }
             QuicEvent::Datagram { handle, bytes } | QuicEvent::StreamData { handle, bytes, .. } => {

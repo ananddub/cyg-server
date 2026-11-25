@@ -1,154 +1,134 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-use axum::Router;
-use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
-use axum::response::IntoResponse;
-use axum::routing::get;
 use engine_bus::clock::mono_ns;
-use engine_bus::{Bus, InputMsg, PeerId, SimCommand, Via};
+use engine_bus::{Bus, PeerId, Via};
 use engine_manager::RoomRegistry;
-use engine_webrtc_protocol::{Opcode, decode_frame};
-use serde::Deserialize;
-use tokio_util::sync::CancellationToken;
-use tracing::info;
+use engine_net::{MioPoller, MioWsConn, MioWsListener};
+use smol_str::SmolStr;
+use tracing::{debug, info};
 
-use super::pump::WsPeers;
+use super::demux::PeerRoute;
+use super::pump::push_decoded_input;
+use super::state::{NetState, PeerKey};
 
-static WS_CONN_SEQ: AtomicU64 = AtomicU64::new(1);
-
-#[derive(Clone)]
-struct WsUpgradeState {
-    bus: Arc<Bus>,
-    rooms: Arc<RoomRegistry>,
-    ws_peers: WsPeers,
-    cancel: CancellationToken,
-}
-
-#[derive(Deserialize)]
-pub struct WsQuery {
-    #[serde(rename = "seatToken")]
-    pub seat_token: Option<String>,
-}
-
-#[inline]
-fn forward_ws_bytes(bus: &Bus, player_id: i64, raw: &[u8]) {
-    if raw.is_empty() {
-        return;
-    }
-    if let Ok((hdr, body)) = decode_frame(raw)
-        && matches!(hdr.opcode(), Ok(Opcode::Input))
-    {
-        let mut payload = [0u8; 20];
-        let copy_len = body.len().min(20);
-        payload[..copy_len].copy_from_slice(&body[..copy_len]);
-        bus.inputs.push(InputMsg {
-            player_id,
-            seq: hdr.seq,
-            payload,
-            arrival_ns: mono_ns(),
-            via: Via::Browser,
-        });
-        return;
-    }
-    // Direct binary / Colyseus-style 0x02 message input without FrameHeader
-    let mut payload = [0u8; 20];
-    let copy_len = raw.len().min(20);
-    payload[..copy_len].copy_from_slice(&raw[..copy_len]);
-    bus.inputs.push(InputMsg {
-        player_id,
-        seq: 0,
-        payload,
-        arrival_ns: mono_ns(),
-        via: Via::Browser,
-    });
-}
-
-async fn handle_ws_upgrade(
-    ws: WebSocketUpgrade,
-    Path(room): Path<String>,
-    Query(query): Query<WsQuery>,
-    State(st): State<WsUpgradeState>,
-) -> impl IntoResponse {
-    let now_ms = mono_ns() / 1_000_000;
-    if let Some(ref token) = query.seat_token {
-        match st.rooms.consume_seat_ticket(token, now_ms) {
-            Ok(ticket_room) if ticket_room.as_str() == room => {}
-            _ => return (StatusCode::UNAUTHORIZED, "invalid or expired seatToken").into_response(),
+/// Accept all pending non-blocking WebSocket TCP connections inside `cyg-net-mio`.
+pub(crate) fn accept_ws_connections(
+    state: &mut NetState,
+    listener: &MioWsListener,
+    poller: &mut MioPoller,
+    rooms: Option<&RoomRegistry>,
+    default_room: &str,
+    bus: &Bus,
+    now_ms: u64,
+) {
+    while let Ok(Some((stream, remote))) = listener.try_accept() {
+        let tok = state.alloc_ws_token();
+        let mut conn = MioWsConn::accept(stream);
+        if conn.is_closed() {
+            continue;
+        }
+        if let Some(stream_mut) = conn.stream_mut()
+            && poller.register_readable(stream_mut, tok).is_err()
+        {
+            continue;
+        }
+        let peer_id = PeerId::from(format!("ws_{tok}"));
+        let key = state.insert_peer(peer_id.clone(), PeerRoute::Ws(tok), now_ms);
+        if let Some(entry) = state.peers.get_mut(key) {
+            entry.ws = Some(conn);
+        }
+        info!(%peer_id, %remote, tok, "mio WebSocket TCP accepted");
+        if try_finalize_ws_handshake(state, key, rooms, default_room, bus, poller).is_err() {
+            state.evict_peer(key, bus, Some(poller));
         }
     }
-    ws.on_upgrade(move |socket| handle_axum_ws(socket, room, st))
-        .into_response()
 }
 
-async fn handle_axum_ws(mut socket: WebSocket, room: String, st: WsUpgradeState) {
-    let conn_id = WS_CONN_SEQ.fetch_add(1, Ordering::Relaxed);
-    let peer_id = PeerId::from(format!("ws_{conn_id}"));
-    let (reply_tx, reply_rx) = oneshot::channel();
-    if st
-        .bus
-        .commands
-        .tx
-        .try_send(SimCommand::BindPeer {
-            peer_id: peer_id.clone(),
-            room: room.clone().into(),
-            reply: reply_tx,
-        })
-        .is_err()
-    {
-        return;
+fn try_finalize_ws_handshake(
+    state: &mut NetState,
+    key: PeerKey,
+    rooms: Option<&RoomRegistry>,
+    default_room: &str,
+    bus: &Bus,
+    _poller: &MioPoller,
+) -> Result<(), ()> {
+    let (ready, room, seat_token, already_bound) = {
+        let Some(entry) = state.peers.get_mut(key) else {
+            return Err(());
+        };
+        let Some(ref mut ws) = entry.ws else {
+            return Err(());
+        };
+        let ready = ws.poll_handshake();
+        if ws.is_closed() {
+            return Err(());
+        }
+        let (room, seat_token) = ws.room_and_token();
+        (ready, room, seat_token, entry.bound_player.is_some())
+    };
+    if !ready || already_bound {
+        return Ok(());
     }
-    let Ok(pid) = reply_rx.await else {
+    let target_room = if room.is_empty() {
+        default_room.to_string()
+    } else {
+        room
+    };
+    if let Some(tok) = seat_token
+        && let Some(reg) = rooms
+    {
+        let wall_ms = mono_ns() / 1_000_000;
+        match reg.consume_seat_ticket(&tok, wall_ms) {
+            Ok(ticket_room) if ticket_room.as_str() == target_room => {}
+            _ => {
+                debug!(%target_room, "mio WebSocket invalid/expired seatToken");
+                return Err(());
+            }
+        }
+    }
+    if let Some(entry) = state.peers.get_mut(key) {
+        entry.room_override = Some(SmolStr::from(target_room));
+    }
+    let _ = state.ensure_bound(key, bus, default_room);
+    Ok(())
+}
+
+/// Read all available WebSocket frames for a `mio` token and push inputs to `engine-bus`.
+pub(crate) fn handle_ws_token(
+    state: &mut NetState,
+    tok: usize,
+    poller: &mut MioPoller,
+    rooms: Option<&RoomRegistry>,
+    default_room: &str,
+    bus: &Bus,
+    now_ms: u64,
+) {
+    let Some(&key) = state.ws_tokens.get(&tok) else {
         return;
     };
-    if pid < 0 {
+    if try_finalize_ws_handshake(state, key, rooms, default_room, bus, poller).is_err() {
+        state.evict_peer(key, bus, Some(poller));
         return;
     }
-
-    let (tx, mut rx) = tokio::sync::mpsc::channel(128);
-    let _ = st.ws_peers.upsert_async(peer_id.clone(), tx).await;
-    info!(%peer_id, %room, pid, "WebSocket (/ws/{room}) client connected");
-
-    loop {
-        tokio::select! {
-            _ = st.cancel.cancelled() => break,
-            outbound = rx.recv() => {
-                let Some(bytes) = outbound else { break; };
-                if socket.send(WsMessage::Binary(bytes)).await.is_err() {
-                    break;
-                }
-            }
-            inbound = socket.recv() => {
-                match inbound {
-                    Some(Ok(WsMessage::Binary(bytes))) => forward_ws_bytes(&st.bus, pid, &bytes),
-                    Some(Ok(WsMessage::Text(text))) => forward_ws_bytes(&st.bus, pid, text.as_bytes()),
-                    Some(Ok(WsMessage::Ping(_) | WsMessage::Pong(_))) => {}
-                    _ => break,
-                }
-            }
+    let (msgs, closed) = {
+        let Some(entry) = state.peers.get_mut(key) else {
+            return;
+        };
+        let Some(ref mut ws) = entry.ws else {
+            return;
+        };
+        let msgs = ws.drain_messages();
+        if !msgs.is_empty() {
+            entry.last_seen = now_ms;
+        }
+        (msgs, ws.is_closed())
+    };
+    if !msgs.is_empty()
+        && let Some(pid) = state.ensure_bound(key, bus, default_room)
+    {
+        for raw in msgs {
+            push_decoded_input(bus, pid, Via::Browser, &raw);
         }
     }
-
-    info!(%peer_id, %room, pid, "WebSocket (/ws/{room}) client disconnected");
-    let _ = st.ws_peers.remove_async(&peer_id).await;
-    let _ = st.bus.commands.tx.try_send(SimCommand::DropPeer { peer_id });
-}
-
-/// Unified HTTP-port WebSocket route: `GET /ws/{room}?seatToken=...`.
-pub(crate) fn ws_upgrade_router(
-    bus: Arc<Bus>,
-    rooms: Arc<RoomRegistry>,
-    ws_peers: WsPeers,
-    cancel: CancellationToken,
-) -> Router {
-    Router::new()
-        .route("/ws/{room}", get(handle_ws_upgrade))
-        .with_state(WsUpgradeState {
-            bus,
-            rooms,
-            ws_peers,
-            cancel,
-        })
+    if closed {
+        state.evict_peer(key, bus, Some(poller));
+    }
 }

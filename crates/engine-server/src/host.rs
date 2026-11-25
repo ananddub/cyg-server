@@ -6,7 +6,7 @@ use std::sync::Arc;
 use engine_bus::Bus;
 use engine_config::{GameConfig, SharedConfig, audit_secrets, shared_config};
 use engine_manager::{RoomRegistry, ThreadState, ThreadSupervisor, TickTelemetry};
-use engine_net::MioUdpTransport;
+use engine_net::{MioUdpTransport, MioWsListener};
 use engine_signaling::{SignalHub, signaling_router};
 use engine_wasm::WasmRuntime;
 use tokio_util::sync::CancellationToken;
@@ -15,8 +15,7 @@ use tracing::info;
 use crate::error::ServerError;
 use crate::matchmake::{MatchmakeState, matchmake_router};
 use crate::net::{
-    WebRtcControl, WsPeers, run_mio_udp_pump_with_bridges, spawn_signaling_bridge,
-    ws_upgrade_router,
+    WebRtcControl, run_mio_udp_pump_with_bridges, spawn_signaling_bridge,
 };
 use crate::sim::{SimLoopCtx, run_sim_loop, spawn_watchdog};
 
@@ -95,13 +94,23 @@ impl GameHost {
         let bound_udp = udp.local_addr();
 
         let (webrtc_tx, webrtc_rx) = std::sync::mpsc::channel::<WebRtcControl>();
-        let ws_peers: WsPeers = Arc::new(scc::HashMap::new());
         let cancel = CancellationToken::new();
 
         spawn_signaling_bridge(self.signaling.clone(), webrtc_tx, cancel.clone());
 
+        let ws_game_port = if cfg.port == 0 {
+            0
+        } else {
+            cfg.port.saturating_add(1)
+        };
+        let ws_addr: SocketAddr = format!("{}:{}", cfg.control.bind_addr, ws_game_port)
+            .parse()
+            .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], ws_game_port)));
+        let ws_listener = MioWsListener::bind(ws_addr)?;
+        let bound_ws = ws_listener.local_addr();
+
         let net_bus = self.bus.clone();
-        let pump_ws_peers = ws_peers.clone();
+        let net_rooms = self.rooms.clone();
         self.supervisor.spawn_pinned("cyg-net-mio", 1, move |shutdown| {
             run_mio_udp_pump_with_bridges(
                 udp,
@@ -109,28 +118,23 @@ impl GameHost {
                 "default".to_string(),
                 shutdown,
                 Some(webrtc_rx),
-                Some(pump_ws_peers),
+                Some(ws_listener),
+                Some(net_rooms),
             );
         });
         self.supervisor.mark_thread("cyg-net-mio", ThreadState::Running);
 
         let listener = tokio::net::TcpListener::bind(http_addr).await?;
         let bound_http = listener.local_addr()?;
-        let mm_state = MatchmakeState::new(self.rooms.clone(), cfg.max_clients, bound_http.port());
-        let app = signaling_router(self.signaling.clone())
-            .merge(matchmake_router(mm_state))
-            .merge(ws_upgrade_router(
-                self.bus.clone(),
-                self.rooms.clone(),
-                ws_peers,
-                cancel.clone(),
-            ));
+        let mm_state = MatchmakeState::new(self.rooms.clone(), cfg.max_clients, bound_ws.port());
+        let app = signaling_router(self.signaling.clone()).merge(matchmake_router(mm_state));
 
         info!(
             udp = %bound_udp,
-            http_ws = %bound_http,
+            ws_mio = %bound_ws,
+            http = %bound_http,
             tick_rate = cfg.tick_rate,
-            "CYG Game Server listening (pinned mio UDP + pinned sim + WebRTC/QUIC/WS)"
+            "CYG Game Server listening (pinned mio UDP+WebRTC+QUIC+WS + pinned sim + HTTP)"
         );
 
         let shutdown_flag = self.supervisor.shutdown_flag();

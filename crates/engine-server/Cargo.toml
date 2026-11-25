@@ -6,7 +6,7 @@ license.workspace = true
 description = "Authoritative game host, simulation loop, watchdog, and transport orchestration"
 
 [dependencies]
-axum = { version = "0.8", features = ["ws"] }
+axum = "0.8"
 bytes = "1.10"
 engine-bus = { path = "../engine-bus" }
 engine-config = { path = "../engine-config" }
@@ -36,4 +36,5 @@ tracing-tracy = { version = "0.11", optional = true }
 tracy = ["dep:tracing-tracy"]
 
 [dev-dependencies]
+tungstenite = "0.29"
 wat = "1"

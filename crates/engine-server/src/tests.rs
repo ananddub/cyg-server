@@ -67,6 +67,10 @@ fn host_boot_bind_peer_tick_and_graceful_shutdown() {
     assert_eq!(snap.room, "arena_1");
     assert!(!snap.bytes.is_empty());
 
+    let deadline = Instant::now() + Duration::from_millis(200);
+    while host.telemetry.summary().count == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(2));
+    }
     assert!(host.telemetry.summary().count >= 1);
     host.shutdown();
     assert!(host.bus.is_draining());
@@ -257,26 +261,28 @@ fn ws_fallback_delta_routing_and_webrtc_ctrl_channel() {
     cfg.port = 0;
     cfg.web_port = 0;
     let host = GameHost::boot(cfg).unwrap();
+    host.start_simulation(None);
 
     let server_udp =
         engine_net::MioUdpTransport::bind("127.0.0.1:0".parse().unwrap(), 65536, 65536, true)
             .unwrap();
+    let ws_listener =
+        engine_net::MioWsListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let ws_addr = ws_listener.local_addr();
     let bus_net = host.bus.clone();
+    let rooms_net = host.rooms.clone();
     let (webrtc_tx, webrtc_rx) = std::sync::mpsc::channel();
-    let ws_peers: crate::net::WsPeers = std::sync::Arc::new(scc::HashMap::new());
-    let (ws_tx, mut ws_rx) = tokio::sync::mpsc::channel(8);
-    let _ = ws_peers.upsert_sync(engine_bus::PeerId::from("ws_test"), ws_tx);
-    let ws_peers_pump = ws_peers.clone();
 
     host.supervisor
         .spawn_pinned("cyg-net-mio", 1, move |shutdown| {
             crate::net::run_mio_udp_pump_with_bridges(
                 server_udp,
                 bus_net,
-                "arena_ws".into(),
+                "relay".into(),
                 shutdown,
                 Some(webrtc_rx),
-                Some(ws_peers_pump),
+                Some(ws_listener),
+                Some(rooms_net),
             );
         });
 
@@ -292,27 +298,36 @@ fn ws_fallback_delta_routing_and_webrtc_ctrl_channel() {
     let res = reply_rx.recv().unwrap();
     assert!(res.is_err());
 
-    // 2. Outbound delta for a WS peer is routed to ws_rx
-    host.bus
-        .deltas
-        .tx
-        .try_send(engine_bus::OutFrame {
-            peer_id: engine_bus::PeerId::from("ws_test"),
-            kind: engine_bus::FrameKind::Reliable,
-            bytes: bytes::Bytes::from_static(b"ws-delta"),
-        })
-        .unwrap();
+    // 2. Live mio WebSocket client connects to /ws/relay and relays frames through cyg-net-mio
+    let url = format!("ws://{ws_addr}/ws/relay");
+    let (mut ws_a, _) = tungstenite::connect(&url).expect("ws_a connect");
+    let (mut ws_b, _) = tungstenite::connect(&url).expect("ws_b connect");
+    if let tungstenite::stream::MaybeTlsStream::Plain(s) = ws_b.get_mut() {
+        s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    }
 
-    let deadline = Instant::now() + Duration::from_secs(1);
-    let mut got = None;
-    while Instant::now() < deadline {
-        if let Ok(b) = ws_rx.try_recv() {
-            got = Some(b);
+    let mut scratch = bytes::BytesMut::new();
+    let pkt = engine_webrtc_protocol::encode_frame(
+        engine_webrtc_protocol::Opcode::Input,
+        0,
+        1,
+        0,
+        b"hi-ws",
+        &mut scratch,
+    );
+    ws_a.send(tungstenite::Message::Binary(pkt.to_vec().into()))
+        .expect("ws_a send");
+
+    let mut got_relay = false;
+    for _ in 0..10 {
+        if let Ok(tungstenite::Message::Binary(bytes)) = ws_b.read()
+            && bytes.starts_with(b"hi-ws")
+        {
+            got_relay = true;
             break;
         }
-        std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(got.unwrap(), bytes::Bytes::from_static(b"ws-delta"));
+    assert!(got_relay, "expected ws_b to receive relayed mio WebSocket frame");
 
     host.shutdown();
 }
@@ -392,8 +407,8 @@ fn builtin_relay_queue_and_lobby_rooms_work_without_wasm() {
 
 #[test]
 fn live_mio_udp_roundtrip_with_colyseus_assemblyscript_room() {
-    let sdk_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../sdk/server/assemblyscript");
+    let sdk_dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/server/assemblyscript");
     let out_wasm = std::env::temp_dir().join("cyg_as_server_live_test.wasm");
     let status = match std::process::Command::new("asc")
         .current_dir(&sdk_dir)
@@ -420,7 +435,9 @@ fn live_mio_udp_roundtrip_with_colyseus_assemblyscript_room() {
     cfg.wasm_pooling = false;
     cfg.tick_rate = 100;
     let host = GameHost::boot(cfg).unwrap();
-    host.wasm.compile_and_cache("as_arena", &wasm_bytes).unwrap();
+    host.wasm
+        .compile_and_cache("as_arena", &wasm_bytes)
+        .unwrap();
     host.start_simulation(Some("as_arena".into()));
 
     let server_udp =
@@ -463,7 +480,12 @@ fn live_mio_udp_roundtrip_with_colyseus_assemblyscript_room() {
         while let Ok(Some((n, _))) = client.try_recv_from(&mut buf) {
             let (hdr, body) = engine_webrtc_protocol::decode_frame(&buf[..n]).unwrap();
             if hdr.opcode().unwrap() == engine_webrtc_protocol::Opcode::Delta && !body.is_empty() {
-                if body == [0x02, 4, 0, b'c', b'h', b'a', b't', b'1', b' ', b'j', b'o', b'i', b'n', b'e', b'd', b'.'] {
+                if body
+                    == [
+                        0x02, 4, 0, b'c', b'h', b'a', b't', b'1', b' ', b'j', b'o', b'i', b'n',
+                        b'e', b'd', b'.',
+                    ]
+                {
                     saw_chat = true;
                 } else if body[0] == 0x01 {
                     saw_state = true;
@@ -471,8 +493,14 @@ fn live_mio_udp_roundtrip_with_colyseus_assemblyscript_room() {
             }
         }
     }
-    assert!(saw_chat, "expected AssemblyScript room join chat broadcast over UDP");
-    assert!(saw_state, "expected AssemblyScript room entity state delta over UDP");
+    assert!(
+        saw_chat,
+        "expected AssemblyScript room join chat broadcast over UDP"
+    );
+    assert!(
+        saw_state,
+        "expected AssemblyScript room entity state delta over UDP"
+    );
 
     host.shutdown();
 }

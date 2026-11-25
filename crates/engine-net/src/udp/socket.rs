@@ -236,6 +236,43 @@ impl MioPoller {
         Ok(())
     }
 
+    pub fn register_readable<S: mio::event::Source + ?Sized>(
+        &mut self,
+        source: &mut S,
+        token: usize,
+    ) -> Result<(), NetError> {
+        self.poll
+            .registry()
+            .register(source, Token(token), Interest::READABLE)?;
+        Ok(())
+    }
+
+    pub fn deregister_source<S: mio::event::Source + ?Sized>(
+        &mut self,
+        source: &mut S,
+    ) -> Result<(), NetError> {
+        self.poll.registry().deregister(source)?;
+        Ok(())
+    }
+
+    /// Poll for events up to `timeout` and invoke `on_event` for each ready token.
+    #[inline]
+    pub fn poll_tokens<F>(&mut self, timeout: Option<Duration>, mut on_event: F) -> Result<(), NetError>
+    where
+        F: FnMut(Token, bool, bool),
+    {
+        match self.poll.poll(&mut self.events, timeout) {
+            Ok(()) => {
+                for ev in self.events.iter() {
+                    on_event(ev.token(), ev.is_readable(), ev.is_writable());
+                }
+                Ok(())
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => Ok(()),
+            Err(e) => Err(NetError::Io(e)),
+        }
+    }
+
     /// Poll for UDP readability up to `timeout`; returns `true` if `UDP_TOKEN` is ready.
     #[inline]
     pub fn poll_readable(&mut self, timeout: Option<Duration>) -> Result<bool, NetError> {

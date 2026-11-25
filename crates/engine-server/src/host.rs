@@ -16,7 +16,7 @@ use crate::error::ServerError;
 use crate::matchmake::{MatchmakeState, matchmake_router};
 use crate::net::{
     WebRtcControl, WsPeers, run_mio_udp_pump_with_bridges, spawn_signaling_bridge,
-    spawn_ws_bridge, ws_upgrade_router,
+    ws_upgrade_router,
 };
 use crate::sim::{SimLoopCtx, run_sim_loop, spawn_watchdog};
 
@@ -100,18 +100,6 @@ impl GameHost {
 
         spawn_signaling_bridge(self.signaling.clone(), webrtc_tx, cancel.clone());
 
-        let ws_game_port = if cfg.port == 0 {
-            0
-        } else {
-            cfg.port.saturating_add(1)
-        };
-        let ws_addr: SocketAddr = format!("{}:{}", cfg.control.bind_addr, ws_game_port)
-            .parse()
-            .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], ws_game_port)));
-        let ws_listener = tokio::net::TcpListener::bind(ws_addr).await?;
-        let bound_ws = ws_listener.local_addr()?;
-        spawn_ws_bridge(ws_listener, self.bus.clone(), ws_peers.clone(), cancel.clone());
-
         let net_bus = self.bus.clone();
         let pump_ws_peers = ws_peers.clone();
         self.supervisor.spawn_pinned("cyg-net-mio", 1, move |shutdown| {
@@ -127,7 +115,8 @@ impl GameHost {
         self.supervisor.mark_thread("cyg-net-mio", ThreadState::Running);
 
         let listener = tokio::net::TcpListener::bind(http_addr).await?;
-        let mm_state = MatchmakeState::new(self.rooms.clone(), cfg.max_clients, bound_ws.port());
+        let bound_http = listener.local_addr()?;
+        let mm_state = MatchmakeState::new(self.rooms.clone(), cfg.max_clients, bound_http.port());
         let app = signaling_router(self.signaling.clone())
             .merge(matchmake_router(mm_state))
             .merge(ws_upgrade_router(
@@ -139,8 +128,7 @@ impl GameHost {
 
         info!(
             udp = %bound_udp,
-            ws_game = %bound_ws,
-            signaling = %listener.local_addr()?,
+            http_ws = %bound_http,
             tick_rate = cfg.tick_rate,
             "CYG Game Server listening (pinned mio UDP + pinned sim + WebRTC/QUIC/WS)"
         );

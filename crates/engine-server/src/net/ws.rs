@@ -10,10 +10,8 @@ use axum::routing::get;
 use engine_bus::clock::mono_ns;
 use engine_bus::{Bus, InputMsg, PeerId, SimCommand, Via};
 use engine_manager::RoomRegistry;
-use engine_net::WsPeer;
 use engine_webrtc_protocol::{Opcode, decode_frame};
 use serde::Deserialize;
-use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
@@ -153,73 +151,4 @@ pub(crate) fn ws_upgrade_router(
             ws_peers,
             cancel,
         })
-}
-
-/// Spawn the dedicated WebSocket game transport accept loop (`port + 1`) with graceful shutdown.
-pub(crate) fn spawn_ws_bridge(
-    listener: TcpListener,
-    bus: Arc<Bus>,
-    ws_peers: WsPeers,
-    cancel: CancellationToken,
-) {
-    tokio::spawn(async move {
-        loop {
-            let accepted = tokio::select! {
-                _ = cancel.cancelled() => break,
-                res = listener.accept() => res,
-            };
-            let Ok((stream, remote)) = accepted else {
-                break;
-            };
-            let bus = bus.clone();
-            let peers = ws_peers.clone();
-            let peer_cancel = cancel.clone();
-            let conn_id = WS_CONN_SEQ.fetch_add(1, Ordering::Relaxed);
-            tokio::spawn(async move {
-                let Ok(mut ws) = WsPeer::accept(stream).await else {
-                    return;
-                };
-                let peer_id = PeerId::from(format!("ws_{conn_id}"));
-                let (reply_tx, reply_rx) = oneshot::channel();
-                if bus
-                    .commands
-                    .tx
-                    .try_send(SimCommand::BindPeer {
-                        peer_id: peer_id.clone(),
-                        room: "default".into(),
-                        reply: reply_tx,
-                    })
-                    .is_err()
-                {
-                    return;
-                }
-                let Ok(pid) = reply_rx.await else {
-                    return;
-                };
-                let (tx, mut rx) = tokio::sync::mpsc::channel(128);
-                let _ = peers.upsert_async(peer_id.clone(), tx).await;
-                info!(%peer_id, %remote, pid, "WebSocket game client connected");
-                loop {
-                    tokio::select! {
-                        _ = peer_cancel.cancelled() => break,
-                        outbound = rx.recv() => {
-                            let Some(bytes) = outbound else { break; };
-                            if ws.send_binary(bytes).await.is_err() {
-                                break;
-                            }
-                        }
-                        inbound = ws.recv_binary() => {
-                            match inbound {
-                                Some(Ok(bytes)) => forward_ws_bytes(&bus, pid, &bytes),
-                                _ => break,
-                            }
-                        }
-                    }
-                }
-                info!(%peer_id, pid, "WebSocket game client disconnected");
-                let _ = peers.remove_async(&peer_id).await;
-                let _ = bus.commands.tx.try_send(SimCommand::DropPeer { peer_id });
-            });
-        }
-    });
 }

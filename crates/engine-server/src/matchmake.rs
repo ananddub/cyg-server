@@ -44,6 +44,7 @@ impl MatchmakeState {
 struct SeatReservation {
     room: String,
     ws_port: u16,
+    ws_path: String,
     reserved: bool,
     seat_token: String,
     expires_ms: u64,
@@ -88,6 +89,7 @@ fn reserve_seat_response(
         Ok(ticket) => (
             StatusCode::OK,
             Json(SeatReservation {
+                ws_path: format!("/ws/{room_name}"),
                 room: room_name,
                 ws_port: st.ws_port,
                 reserved: true,

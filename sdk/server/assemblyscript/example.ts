@@ -1,5 +1,10 @@
 // @ts-nocheck — Colyseus-style AssemblyScript Room
-import { Client, MapSchema, Reader, Room, Schema, mountRoom } from "./cyg";
+import { Client, MapSchema, Room, Schema, type } from "./cyg";
+
+class MoveMsg {
+  x: f32 = 0;
+  y: f32 = 0;
+}
 
 class Player extends Schema {
   @type("f32") x: f32 = 0;
@@ -11,23 +16,20 @@ class ArenaState extends Schema {
   players: MapSchema<Player> = new MapSchema<Player>();
 }
 
-class ArenaRoom extends Room {
+export class ArenaRoom extends Room {
   state: ArenaState = new ArenaState();
 
   onCreate(): void {
-    this.ctx.log.info("ArenaRoom created");
-
-    this.onMessage("ping", (client, msg, _room) => {
+    this.onMessage("ping", (client, msg) => {
       client.send("pong", msg.bytes());
     });
 
-    this.onMessage("move", (client, msg, room) => {
-      const self = room as ArenaRoom;
-      const player = self.state.players.get(client.sessionId);
+    this.onMessage("move", (client, msg: MoveMsg) => {
+      const player = this.state.players.get(client.sessionId);
       if (player !== null) {
-        player.x = msg.f32();
-        player.y = msg.f32();
-        self.ctx.spatial.upsert(client, player.x, player.y);
+        player.x = msg.x;
+        player.y = msg.y;
+        this.ctx.spatial.upsert(client, player.x, player.y);
       }
     });
   }
@@ -41,6 +43,3 @@ class ArenaRoom extends Room {
     this.state.players.delete(client.sessionId);
   }
 }
-
-mountRoom(new ArenaRoom());
-export { alloc, on_create, on_join, on_tick, on_input, on_leave, on_dispose } from "./cyg";

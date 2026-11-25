@@ -200,6 +200,12 @@ export class Reader {
   }
 }
 
+// --- Typed Message Base ---
+
+export class Message {
+  _decode(_r: Reader): void {}
+}
+
 // --- Client & Subsystems ---
 
 export class Client {

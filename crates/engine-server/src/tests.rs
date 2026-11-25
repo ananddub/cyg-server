@@ -389,3 +389,90 @@ fn builtin_relay_queue_and_lobby_rooms_work_without_wasm() {
 
     host.shutdown();
 }
+
+#[test]
+fn live_mio_udp_roundtrip_with_colyseus_assemblyscript_room() {
+    let sdk_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../sdk/server/assemblyscript");
+    let out_wasm = std::env::temp_dir().join("cyg_as_server_live_test.wasm");
+    let status = match std::process::Command::new("asc")
+        .current_dir(&sdk_dir)
+        .args([
+            "example.ts",
+            "--outFile",
+            out_wasm.to_str().unwrap(),
+            "--runtime",
+            "stub",
+            "--optimize",
+            "--transform",
+            "./transform.mjs",
+        ])
+        .status()
+    {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => panic!("failed to invoke asc: {e}"),
+    };
+    assert!(status.success(), "asc compile failed");
+
+    let wasm_bytes = std::fs::read(&out_wasm).expect("read compiled wasm");
+    let mut cfg = GameConfig::default();
+    cfg.wasm_pooling = false;
+    cfg.tick_rate = 100;
+    let host = GameHost::boot(cfg).unwrap();
+    host.wasm.compile_and_cache("as_arena", &wasm_bytes).unwrap();
+    host.start_simulation(Some("as_arena".into()));
+
+    let server_udp =
+        engine_net::MioUdpTransport::bind("127.0.0.1:0".parse().unwrap(), 65536, 65536, true)
+            .unwrap();
+    let server_addr = server_udp.local_addr();
+    let bus_net = host.bus.clone();
+    host.supervisor
+        .spawn_pinned("cyg-net-mio", 1, move |shutdown| {
+            run_mio_udp_pump(server_udp, bus_net, "as_arena_live".into(), shutdown);
+        });
+
+    let mut client =
+        engine_net::MioUdpTransport::bind("127.0.0.1:0".parse().unwrap(), 65536, 65536, false)
+            .unwrap();
+    let mut poller = engine_net::MioPoller::new(16).unwrap();
+    poller.register_udp(&mut client).unwrap();
+
+    let mut msg = vec![0x02, 4, 0, b'm', b'o', b'v', b'e'];
+    msg.extend_from_slice(&12.5f32.to_le_bytes());
+    msg.extend_from_slice(&24.0f32.to_le_bytes());
+
+    let mut scratch = bytes::BytesMut::new();
+    let pkt = engine_webrtc_protocol::encode_frame(
+        engine_webrtc_protocol::Opcode::Input,
+        0,
+        1,
+        0,
+        &msg,
+        &mut scratch,
+    );
+    client.try_send_to(server_addr, &pkt).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut buf = vec![0u8; engine_webrtc_protocol::MAX_FRAME];
+    let mut saw_chat = false;
+    let mut saw_state = false;
+    while Instant::now() < deadline && !(saw_chat && saw_state) {
+        let _ = poller.poll_readable(Some(Duration::from_millis(20)));
+        while let Ok(Some((n, _))) = client.try_recv_from(&mut buf) {
+            let (hdr, body) = engine_webrtc_protocol::decode_frame(&buf[..n]).unwrap();
+            if hdr.opcode().unwrap() == engine_webrtc_protocol::Opcode::Delta && !body.is_empty() {
+                if body == [0x02, 4, 0, b'c', b'h', b'a', b't', b'1', b' ', b'j', b'o', b'i', b'n', b'e', b'd', b'.'] {
+                    saw_chat = true;
+                } else if body[0] == 0x01 {
+                    saw_state = true;
+                }
+            }
+        }
+    }
+    assert!(saw_chat, "expected AssemblyScript room join chat broadcast over UDP");
+    assert!(saw_state, "expected AssemblyScript room entity state delta over UDP");
+
+    host.shutdown();
+}

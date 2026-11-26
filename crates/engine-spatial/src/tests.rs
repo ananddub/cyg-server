@@ -134,3 +134,145 @@ fn zero_alloc_into_and_grid_index_2d() {
     aoi.update_observer_into(&idx, 1, [0.0, 0.0], &mut diff);
     assert_eq!(diff.entered, vec![2]);
 }
+
+mod prop_tests {
+    use super::*;
+    use proptest::prelude::*;
+    use std::collections::{BTreeSet, HashMap};
+
+    fn finite_coord() -> impl Strategy<Value = f64> {
+        -10_000.0f64..10_000.0f64
+    }
+
+    proptest! {
+        #[test]
+        fn proptest_spatial_index_3d_matches_bruteforce_radius(
+            ops in prop::collection::vec(
+                (0u32..40, prop::option::of([finite_coord(), finite_coord(), finite_coord()])),
+                1..80
+            ),
+            center in [finite_coord(), finite_coord(), finite_coord()],
+            radius in 0.0f64..5_000.0f64,
+        ) {
+            let mut idx = SpatialIndex3D::new();
+            let mut truth: HashMap<u32, [f64; 3]> = HashMap::new();
+
+            for (id, maybe_pos) in ops {
+                match maybe_pos {
+                    Some(pos) => {
+                        idx.upsert(id, pos);
+                        truth.insert(id, pos);
+                    }
+                    None => {
+                        prop_assert_eq!(idx.remove(id), truth.remove(&id).is_some());
+                    }
+                }
+            }
+
+            prop_assert_eq!(idx.len(), truth.len());
+
+            let got: BTreeSet<u32> = idx
+                .query_radius(center, radius)
+                .into_iter()
+                .map(|h| h.entity_id)
+                .collect();
+
+            let r2 = radius * radius;
+            let expected: BTreeSet<u32> = truth
+                .iter()
+                .filter_map(|(&id, p)| {
+                    let dx = p[0] - center[0];
+                    let dy = p[1] - center[1];
+                    let dz = p[2] - center[2];
+                    let d2 = dx * dx + dy * dy + dz * dz;
+                    // Allow tiny FP epsilon at exact boundary
+                    (d2 <= r2 + 1e-6).then_some(id)
+                })
+                .collect();
+
+            // Every entity strictly inside radius must be returned, and no entity
+            // strictly outside radius may be returned.
+            for &id in &got {
+                let p = truth[&id];
+                let d2 = (p[0] - center[0]).powi(2)
+                    + (p[1] - center[1]).powi(2)
+                    + (p[2] - center[2]).powi(2);
+                prop_assert!(d2 <= r2 + 1e-6, "entity {id} outside radius: d2={d2}, r2={r2}");
+            }
+            for &id in &expected {
+                let p = truth[&id];
+                let d2 = (p[0] - center[0]).powi(2)
+                    + (p[1] - center[1]).powi(2)
+                    + (p[2] - center[2]).powi(2);
+                if d2 + 1e-6 < r2 {
+                    prop_assert!(got.contains(&id), "entity {id} inside radius missing");
+                }
+            }
+        }
+
+        #[test]
+        fn proptest_spatial_index_3d_nearest_is_minimum_distance(
+            entities in prop::collection::vec(
+                (1u32..100, [finite_coord(), finite_coord(), finite_coord()]),
+                1..50
+            ),
+            query in [finite_coord(), finite_coord(), finite_coord()],
+        ) {
+            let mut idx = SpatialIndex3D::new();
+            let mut truth: HashMap<u32, [f64; 3]> = HashMap::new();
+            for (id, pos) in entities {
+                idx.upsert(id, pos);
+                truth.insert(id, pos);
+            }
+
+            let hit = idx.nearest(query).expect("non-empty index must have nearest");
+            let min_dist = truth
+                .values()
+                .map(|p| {
+                    ((p[0] - query[0]).powi(2)
+                        + (p[1] - query[1]).powi(2)
+                        + (p[2] - query[2]).powi(2))
+                    .sqrt()
+                })
+                .fold(f64::INFINITY, f64::min);
+
+            prop_assert!((hit.distance() - min_dist).abs() < 1e-6);
+        }
+
+        #[test]
+        fn proptest_spatial_index_2d_never_panics_on_non_finite_coords(
+            x in any::<f64>(),
+            y in any::<f64>(),
+            r in any::<f64>(),
+        ) {
+            let mut idx = SpatialIndex2D::new();
+            idx.upsert(1, [x, y]);
+            let _ = idx.query_radius([x, y], r);
+            let _ = idx.nearest([0.0, 0.0]);
+        }
+
+        #[test]
+        fn proptest_aoi_hysteresis_disjoint_and_excludes_self(
+            positions in prop::collection::vec(
+                (1u32..20, [-200.0f64..200.0f64, -200.0f64..200.0f64]),
+                1..40
+            ),
+        ) {
+            let mut idx = SpatialIndex2D::new();
+            idx.upsert(0, [0.0, 0.0]);
+            for (id, pos) in &positions {
+                idx.upsert(*id, *pos);
+            }
+
+            let mut aoi = AoiTracker2D::new(50.0, 75.0);
+            let mut diff = AoiDiff::default();
+            aoi.update_observer_into(&idx, 0, [0.0, 0.0], &mut diff);
+
+            prop_assert!(!diff.entered.contains(&0));
+            prop_assert!(!diff.left.contains(&0));
+            for id in &diff.entered {
+                prop_assert!(!diff.left.contains(id));
+            }
+        }
+    }
+}

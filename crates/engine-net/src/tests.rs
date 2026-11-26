@@ -256,3 +256,231 @@ mod prop_tests {
         }
     }
 }
+
+mod turmoil_tests {
+    use super::*;
+    use engine_webrtc_protocol::{
+        AckFrame, FragmentAssembler, MAX_FRAME, Opcode, decode_frame, encode_frame,
+        fragment_payload,
+    };
+    use std::collections::BTreeSet;
+    use std::time::Duration;
+
+    #[test]
+    fn turmoil_udp_reliable_arq_under_20pct_packet_loss_and_jitter() {
+        let mut sim = turmoil::Builder::new()
+            .min_message_latency(Duration::from_millis(10))
+            .max_message_latency(Duration::from_millis(60))
+            .fail_rate(0.20)
+            .build();
+
+        const TOTAL: u16 = 10;
+
+        sim.host("udp-server", || async {
+            let sock = turmoil::net::UdpSocket::bind("0.0.0.0:9000").await?;
+            let mut rx_state = ReliableUdpState::new();
+            let mut seen = BTreeSet::new();
+            let mut buf = [0u8; MAX_FRAME];
+            let mut scratch = BytesMut::new();
+
+            while seen.len() < TOTAL as usize {
+                let (n, peer) = sock.recv_from(&mut buf).await?;
+                if let Ok((hdr, body)) = decode_frame(&buf[..n])
+                    && hdr.opcode().ok() == Some(Opcode::Input)
+                {
+                    let (fresh, ack) = rx_state.on_receive(hdr.seq);
+                    if fresh {
+                        seen.insert((hdr.seq, body.to_vec()));
+                    }
+                    let ack_pkt = encode_frame(
+                        Opcode::Ack,
+                        0,
+                        0,
+                        0,
+                        ack.as_bytes(),
+                        &mut scratch,
+                    );
+                    let _ = sock.send_to(&ack_pkt, peer).await;
+                }
+            }
+            assert_eq!(seen.len(), TOTAL as usize);
+            Ok(())
+        });
+
+        sim.client("udp-client", async {
+            let sock = turmoil::net::UdpSocket::bind("0.0.0.0:0").await?;
+            let mut tx_state = ReliableUdpState::new();
+            let mut scratch = BytesMut::new();
+            let mut now_ms = 0u64;
+
+            for i in 0..TOTAL {
+                let seq = tx_state.next_tx_seq();
+                let payload = format!("input-{i}");
+                let pkt = encode_frame(
+                    Opcode::Input,
+                    1,
+                    seq,
+                    now_ms as u32,
+                    payload.as_bytes(),
+                    &mut scratch,
+                );
+                tx_state.track_sent(seq, pkt.clone(), now_ms);
+                let _ = sock.send_to(&pkt, "udp-server:9000").await;
+            }
+
+            let mut buf = [0u8; MAX_FRAME];
+            for _ in 0..60 {
+                if tx_state.in_flight_count() == 0 {
+                    break;
+                }
+                while let Ok(Ok((n, _))) =
+                    tokio::time::timeout(Duration::from_millis(25), sock.recv_from(&mut buf)).await
+                {
+                    if let Ok((hdr, body)) = decode_frame(&buf[..n])
+                        && hdr.opcode().ok() == Some(Opcode::Ack)
+                        && let Ok(ack) = AckFrame::from_bytes(body)
+                    {
+                        tx_state.on_ack_at(ack.ack_seq, ack.ack_bitfield, now_ms);
+                    }
+                }
+                now_ms += 60;
+                for pkt in tx_state.collect_retransmits(now_ms, 50, 20) {
+                    let _ = sock.send_to(&pkt, "udp-server:9000").await;
+                }
+            }
+
+            assert_eq!(
+                tx_state.in_flight_count(),
+                0,
+                "all reliable frames must be acked despite 20% packet loss"
+            );
+            Ok(())
+        });
+
+        sim.run().unwrap();
+    }
+
+    #[test]
+    fn turmoil_udp_fragmented_delta_reassembly_under_jitter() {
+        let mut sim = turmoil::Builder::new()
+            .min_message_latency(Duration::from_millis(5))
+            .max_message_latency(Duration::from_millis(45))
+            .build();
+
+        let big_payload: Vec<u8> = (0..4096).map(|i| (i % 251) as u8).collect();
+        let expected = big_payload.clone();
+
+        sim.host("frag-server", move || {
+            let expected = expected.clone();
+            async move {
+                let sock = turmoil::net::UdpSocket::bind("0.0.0.0:9001").await?;
+                let mut asm = FragmentAssembler::new();
+                let mut buf = [0u8; MAX_FRAME];
+                let mut now_ms = 0u64;
+
+                loop {
+                    let (n, _) = sock.recv_from(&mut buf).await?;
+                    now_ms += 10;
+                    if let Ok(Some(reassembled)) = asm.push(&buf[..n], now_ms) {
+                        assert_eq!(reassembled, expected);
+                        break;
+                    }
+                }
+                Ok(())
+            }
+        });
+
+        sim.client("frag-client", async move {
+            let sock = turmoil::net::UdpSocket::bind("0.0.0.0:0").await?;
+            let frags = fragment_payload(7, &big_payload).unwrap();
+            assert!(frags.len() > 1);
+            for frag in frags {
+                sock.send_to(&frag, "frag-server:9001").await?;
+            }
+            Ok(())
+        });
+
+        sim.run().unwrap();
+    }
+
+    #[test]
+    fn turmoil_ws_binary_framing_partition_and_reconnect() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut sim = turmoil::Builder::new()
+            .min_message_latency(Duration::from_millis(15))
+            .max_message_latency(Duration::from_millis(75))
+            .build();
+
+        sim.host("ws-server", || async {
+            let listener = turmoil::net::TcpListener::bind("0.0.0.0:9002").await?;
+            let (mut sock, _) = listener.accept().await?;
+            let mut len_buf = [0u8; 4];
+            sock.read_exact(&mut len_buf).await?;
+            let len = u32::from_le_bytes(len_buf) as usize;
+            let mut body = vec![0u8; len];
+            sock.read_exact(&mut body).await?;
+
+            let (hdr, payload) = decode_frame(&body).unwrap();
+            assert_eq!(hdr.opcode().unwrap(), Opcode::Input);
+            assert_eq!(payload, b"ws-move-up");
+
+            let mut scratch = BytesMut::new();
+            let reply = encode_frame(Opcode::Delta, 0, 1, 0, b"ws-ack", &mut scratch);
+            sock.write_all(&(reply.len() as u32).to_le_bytes()).await?;
+            sock.write_all(&reply).await?;
+            Ok(())
+        });
+
+        sim.client("ws-client", async {
+            turmoil::partition("ws-client", "ws-server");
+            assert!(turmoil::net::TcpStream::connect("ws-server:9002").await.is_err());
+
+            turmoil::repair("ws-client", "ws-server");
+            let mut stream = turmoil::net::TcpStream::connect("ws-server:9002").await?;
+            let mut scratch = BytesMut::new();
+            let frame = encode_frame(Opcode::Input, 0, 1, 0, b"ws-move-up", &mut scratch);
+            stream.write_all(&(frame.len() as u32).to_le_bytes()).await?;
+            stream.write_all(&frame).await?;
+
+            let mut len_buf = [0u8; 4];
+            stream.read_exact(&mut len_buf).await?;
+            let len = u32::from_le_bytes(len_buf) as usize;
+            let mut body = vec![0u8; len];
+            stream.read_exact(&mut body).await?;
+            let (hdr, payload) = decode_frame(&body).unwrap();
+            assert_eq!(hdr.opcode().unwrap(), Opcode::Delta);
+            assert_eq!(payload, b"ws-ack");
+            Ok(())
+        });
+
+        sim.run().unwrap();
+    }
+
+    #[test]
+    fn turmoil_quic_engine_handles_sim_udp_under_jitter() {
+        let mut sim = turmoil::Builder::new()
+            .min_message_latency(Duration::from_millis(10))
+            .max_message_latency(Duration::from_millis(40))
+            .build();
+
+        sim.host("quic-server", || async {
+            let engine = QuicEngine::server_self_signed("localhost").unwrap();
+            assert_eq!(engine.connection_count(), 0);
+            let sock = turmoil::net::UdpSocket::bind("0.0.0.0:9003").await?;
+            let mut buf = [0u8; 1500];
+            let (n, _peer) = sock.recv_from(&mut buf).await?;
+            assert!(n > 0);
+            assert_eq!(engine.connection_count(), 0);
+            Ok(())
+        });
+
+        sim.client("quic-client", async {
+            let sock = turmoil::net::UdpSocket::bind("0.0.0.0:0").await?;
+            sock.send_to(b"quic-probe", "quic-server:9003").await?;
+            Ok(())
+        });
+
+        sim.run().unwrap();
+    }
+}

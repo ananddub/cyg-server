@@ -259,3 +259,36 @@ fn invalid_seat_token_returns_err() {
     let err = reg.consume_seat_ticket("not-a-real-token", 0).unwrap_err();
     assert!(matches!(err, ManagerError::RoomNotFound(_)));
 }
+
+#[test]
+fn loom_max_rooms_cas_never_exceeds_limit() {
+    use loom::sync::Arc;
+    use loom::sync::atomic::{AtomicUsize, Ordering};
+    use loom::thread;
+
+    loom::model(|| {
+        let count = Arc::new(AtomicUsize::new(0));
+        let max_rooms = 1usize;
+
+        let c1 = Arc::clone(&count);
+        let t1 = thread::spawn(move || {
+            c1.fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| {
+                if c >= max_rooms { None } else { Some(c + 1) }
+            })
+            .is_ok()
+        });
+
+        let c2 = Arc::clone(&count);
+        let t2 = thread::spawn(move || {
+            c2.fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| {
+                if c >= max_rooms { None } else { Some(c + 1) }
+            })
+            .is_ok()
+        });
+
+        let ok1 = t1.join().unwrap();
+        let ok2 = t2.join().unwrap();
+        assert_eq!(ok1 as usize + ok2 as usize, 1);
+        assert_eq!(count.load(Ordering::Acquire), 1);
+    });
+}

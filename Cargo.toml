@@ -18,6 +18,8 @@ members = [
     "crates/engine-server",
     "crates/engine-sdk",
     "crates/cyg-client",
+    "crates/cyg-loadtest",
+    "crates/cyg-bench",
 ]
 
 [workspace.package]

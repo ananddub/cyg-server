@@ -697,3 +697,77 @@ fn bug4_live_udp_distinct_addrs_give_distinct_peer_ids() {
     // Ports are different because OS assigns different ephemeral ports on loopback
     assert!(id1.starts_with("udp_127.0.0.1:"), "Format must include IP");
 }
+
+// ─── HTTP Matchmaking & Room Lifecycle Integration Tests ──────────────────────
+
+#[tokio::test]
+async fn http_matchmake_create_list_consume_and_refusals() {
+    use crate::matchmake::{MatchmakeState, matchmake_router};
+    use engine_manager::RoomRegistry;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let rooms = Arc::new(RoomRegistry::new(4));
+    let state = MatchmakeState::new(Arc::clone(&rooms), 2, 8080);
+    let app = matchmake_router(state);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    async fn http_req(addr: std::net::SocketAddr, method: &str, path: &str, body: &str) -> (u16, String) {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).await.unwrap();
+        let status = resp
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        let body_part = resp.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+        (status, body_part)
+    }
+
+    // 1. Create room via /matchmake/create/arena
+    let (st, body) = http_req(addr, "POST", "/matchmake/create/arena", "{}").await;
+    assert_eq!(st, 200, "create failed: {body}");
+    assert!(body.contains("seat-"), "expected seat token in {body}");
+
+    // 2. List rooms via /matchmake/rooms
+    let (st, body) = http_req(addr, "GET", "/matchmake/rooms", "").await;
+    assert_eq!(st, 200);
+    assert!(body.contains("arena"), "expected arena in {body}");
+
+    // 3. Invalid method -> 400
+    let (st, _) = http_req(addr, "POST", "/matchmake/invalidMethod/arena", "{}").await;
+    assert_eq!(st, 400);
+
+    // 4. Consume invalid token -> 404
+    let (st, _) = http_req(addr, "POST", "/matchmake/consume/seat-nonexistent", "").await;
+    assert_eq!(st, 404);
+
+    // 5. Fill remaining capacity via joinOrCreate, then 3rd request must be refused
+    let (st, _) = http_req(addr, "POST", "/matchmake/joinOrCreate/arena", "{}").await;
+    assert_eq!(st, 200);
+    let (st, _) = http_req(addr, "POST", "/matchmake/join/arena", "{}").await;
+    assert_ne!(st, 200, "full room must refuse 3rd player");
+
+    // 6. /readyz and /metrics endpoints
+    let (st, body) = http_req(addr, "GET", "/readyz", "").await;
+    assert_eq!(st, 200);
+    assert_eq!(body, "ok");
+
+    let (st, body) = http_req(addr, "GET", "/metrics", "").await;
+    assert_eq!(st, 200);
+    assert!(body.contains("cyg_rooms_active 1"), "metrics: {body}");
+
+    server.abort();
+}

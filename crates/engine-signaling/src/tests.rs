@@ -125,3 +125,63 @@ async fn server_sink_receives_offer_and_ice() {
         SignalMsg::Ice { from, .. } if from == "player_1"
     ));
 }
+
+#[test]
+fn turmoil_deterministic_network_delay_and_partition() {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut sim = turmoil::Builder::new()
+        .min_message_latency(Duration::from_millis(20))
+        .max_message_latency(Duration::from_millis(80))
+        .build();
+
+    let hub = std::sync::Arc::new(SignalHub::new());
+    let hub_srv = std::sync::Arc::clone(&hub);
+
+    sim.host("server", move || {
+        let hub = std::sync::Arc::clone(&hub_srv);
+        async move {
+            let mut server_rx = hub.attach_server_sink();
+            let _rx_p1 = hub.register("p1".into(), "room_1".into(), 16).await.unwrap();
+            let listener = turmoil::net::TcpListener::bind("0.0.0.0:9000").await?;
+            loop {
+                let (mut sock, _) = listener.accept().await?;
+                let mut buf = [0u8; 512];
+                let n = sock.read(&mut buf).await?;
+                if n > 0
+                    && let Ok(msg) = serde_json::from_slice::<SignalMsg>(&buf[..n])
+                {
+                    let _ = hub.send_to("server", msg).await;
+                    if let Ok(got) = server_rx.try_recv() {
+                        let out = serde_json::to_vec(&got).unwrap();
+                        sock.write_all(&out).await?;
+                    }
+                }
+            }
+        }
+    });
+
+    sim.client("player", async {
+        // 1. Partition network: connect must fail deterministically
+        turmoil::partition("player", "server");
+        assert!(turmoil::net::TcpStream::connect("server:9000").await.is_err());
+
+        // 2. Repair network: reconnect and exchange real SignalMsg::Offer through SignalHub
+        turmoil::repair("player", "server");
+        let mut stream = turmoil::net::TcpStream::connect("server:9000").await?;
+        let offer = SignalMsg::Offer {
+            from: "p1".into(),
+            to: "server".into(),
+            sdp: "v=0-turmoil".into(),
+        };
+        stream.write_all(&serde_json::to_vec(&offer).unwrap()).await?;
+        let mut buf = [0u8; 512];
+        let n = stream.read(&mut buf).await?;
+        let echoed: SignalMsg = serde_json::from_slice(&buf[..n]).unwrap();
+        assert_eq!(echoed, offer);
+        Ok(())
+    });
+
+    sim.run().unwrap();
+}

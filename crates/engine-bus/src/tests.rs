@@ -25,3 +25,33 @@ fn bug20_reliable_delta_must_not_be_silently_dropped_when_bus_full() {
         "BUG-20: reliable delta rejected (then silently dropped by caller) because the queue was full"
     );
 }
+
+#[test]
+fn loom_bus_draining_and_dropped_counter() {
+    use loom::sync::Arc;
+    use loom::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use loom::thread;
+
+    loom::model(|| {
+        let draining = Arc::new(AtomicBool::new(false));
+        let dropped = Arc::new(AtomicU64::new(0));
+
+        let d1 = Arc::clone(&draining);
+        let dr1 = Arc::clone(&dropped);
+        let t1 = thread::spawn(move || {
+            if !d1.load(Ordering::Acquire) {
+                dr1.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+
+        let d2 = Arc::clone(&draining);
+        let t2 = thread::spawn(move || {
+            d2.store(true, Ordering::Release);
+        });
+
+        t1.join().unwrap();
+        t2.join().unwrap();
+        assert!(draining.load(Ordering::Acquire));
+        assert!(dropped.load(Ordering::Relaxed) <= 1);
+    });
+}

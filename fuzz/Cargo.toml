@@ -1,0 +1,56 @@
+[package]
+name = "cyg-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1"
+engine-webrtc-protocol = { path = "../crates/engine-webrtc-protocol" }
+engine-schema = { path = "../crates/engine-schema" }
+engine-signaling = { path = "../crates/engine-signaling" }
+engine-nav = { path = "../crates/engine-nav" }
+engine-physics = { path = "../crates/engine-physics" }
+cyg-client = { path = "../crates/cyg-client" }
+
+[[bin]]
+name = "fuzz_decode_frame"
+path = "fuzz_targets/fuzz_decode_frame.rs"
+doc = false
+
+[[bin]]
+name = "fuzz_fragment_assembler"
+path = "fuzz_targets/fuzz_fragment_assembler.rs"
+doc = false
+
+[[bin]]
+name = "fuzz_client_feed_packet"
+path = "fuzz_targets/fuzz_client_feed_packet.rs"
+doc = false
+
+[[bin]]
+name = "fuzz_schema_decode"
+path = "fuzz_targets/fuzz_schema_decode.rs"
+doc = false
+
+[[bin]]
+name = "fuzz_signaling_json"
+path = "fuzz_targets/fuzz_signaling_json.rs"
+doc = false
+
+[[bin]]
+name = "fuzz_nav_json"
+path = "fuzz_targets/fuzz_nav_json.rs"
+doc = false
+
+[[bin]]
+name = "fuzz_physics_json"
+path = "fuzz_targets/fuzz_physics_json.rs"
+doc = false
+
+[workspace]
+members = ["."]

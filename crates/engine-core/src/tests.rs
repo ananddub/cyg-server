@@ -188,3 +188,10 @@ fn ringbuffer_evicts_oldest_on_overflow() {
     let interp = rewind.sample(eid, 8.5).unwrap();
     assert!((interp.pos.x - 85.0).abs() < 1e-4);
 }
+
+#[test]
+fn prod_room_rng_different_seeds_diverge() {
+    let mut a = RoomRng::from_u64(111);
+    let mut b = RoomRng::from_u64(222);
+    assert_ne!(a.next_u32(), b.next_u32());
+}

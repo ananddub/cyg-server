@@ -211,8 +211,23 @@ async fn list_rooms(State(st): State<MatchmakeState>) -> Json<Vec<RoomListing>> 
     Json(items)
 }
 
+async fn readyz() -> &'static str {
+    "ok"
+}
+
+async fn metrics(State(state): State<MatchmakeState>) -> String {
+    let rooms = state.rooms.list_rooms();
+    let total_rooms = rooms.len();
+    let total_clients: u32 = rooms.iter().map(|r| r.connected).sum();
+    format!(
+        "# TYPE cyg_rooms_active gauge\ncyg_rooms_active {total_rooms}\n# TYPE cyg_clients_connected gauge\ncyg_clients_connected {total_clients}\n"
+    )
+}
+
 pub fn matchmake_router(state: MatchmakeState) -> Router {
     Router::new()
+        .route("/readyz", get(readyz))
+        .route("/metrics", get(metrics))
         .route("/matchmake/{method}/{room}", post(handle_matchmake))
         .route("/matchmake/consume/{token}", post(consume_seat))
         .route("/matchmake/rooms", get(list_rooms))

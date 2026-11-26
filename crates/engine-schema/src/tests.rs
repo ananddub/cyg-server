@@ -214,3 +214,10 @@ fn lz4_snapshot_compress_and_error_handling() {
         Err(SchemaError::Decompress(_))
     ));
 }
+
+#[test]
+fn prod_schema_descriptor_empty_and_truncated_bytes_err() {
+    assert!(SchemaDescriptor::decode(&[]).is_err());
+    assert!(SchemaDescriptor::decode(&[0x01]).is_err());
+    assert!(SchemaDescriptor::decode(&[0xFF, 0xFF, 0xFF]).is_err());
+}

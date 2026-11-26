@@ -13,3 +13,6 @@ engine-schema = { path = "../engine-schema" }
 rustc-hash = "2"
 strum.workspace = true
 thiserror = "2"
+
+[dev-dependencies]
+proptest = "1"

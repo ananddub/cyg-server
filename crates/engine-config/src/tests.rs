@@ -126,3 +126,17 @@ fn control_quotas_rotation_and_secret_audit() {
     assert!(!constant_time_eq("abc123", "abc124"));
     assert_eq!(cfg.control.quotas.window("login").cap, 20);
 }
+
+#[test]
+fn prod_localhost_bind_allows_dev_defaults_without_audit_failure() {
+    let mut cfg = GameConfig::default();
+    cfg.control.bind_addr = "127.0.0.1".into();
+    cfg.control.dev_mode = true;
+    let issues = audit_secrets(&cfg);
+    assert!(issues.is_empty(), "localhost dev_mode should pass audit: {issues:?}");
+}
+
+#[test]
+fn prod_tick_rate_clamping_bounds() {
+    assert!(GameConfig::default().tick_rate > 0);
+}

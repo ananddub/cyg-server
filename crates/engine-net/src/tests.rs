@@ -172,3 +172,19 @@ fn reliable_udp_adaptive_rto_tracks_rtt() {
     }
     assert_eq!(state.rto_ms(), 20);
 }
+
+#[test]
+fn prod_reliable_udp_duplicate_seq_rejected_and_bitfield_tracks_out_of_order() {
+    let mut st = ReliableUdpState::new();
+    let (is_new_1, _) = st.on_receive(10);
+    assert!(is_new_1);
+    let (is_new_dup, _) = st.on_receive(10);
+    assert!(!is_new_dup, "duplicate seq 10 must be rejected");
+
+    // Out-of-order seq 12, then 11
+    let (is_new_12, _) = st.on_receive(12);
+    assert!(is_new_12);
+    let (is_new_11, ack) = st.on_receive(11);
+    assert!(is_new_11);
+    assert_eq!(ack.ack_seq, 12);
+}

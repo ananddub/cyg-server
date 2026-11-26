@@ -278,3 +278,21 @@ fn make_raw_frag_with_parts(
     buf.extend_from_slice(body);
     buf
 }
+
+mod prop_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn proptest_decode_frame_never_panics(data in prop::collection::vec(any::<u8>(), 0..512)) {
+            let _ = decode_frame(&data);
+        }
+
+        #[test]
+        fn proptest_fragment_assembler_never_panics(data in prop::collection::vec(any::<u8>(), 0..512)) {
+            let mut asm = FragmentAssembler::new();
+            let _ = asm.push(&data, 100);
+        }
+    }
+}

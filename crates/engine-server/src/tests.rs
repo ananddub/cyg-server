@@ -916,4 +916,100 @@ mod shuttle_tests {
             100,
         );
     }
+
+    #[test]
+    fn shuttle_matchmake_concurrent_reserve_and_consume_respects_capacity() {
+        shuttle::check_random(
+            || {
+                let rooms = Arc::new(engine_manager::RoomRegistry::new(4));
+                rooms.create_room("arena", "arena", 2, false, 0).unwrap();
+
+                let mut handles = Vec::new();
+                for _ in 0..4 {
+                    let r = Arc::clone(&rooms);
+                    handles.push(shuttle::thread::spawn(move || {
+                        if let Ok(t) = r.reserve_seat_ticket("arena", 100, 5_000) {
+                            shuttle::thread::yield_now();
+                            if r.consume_seat_ticket(&t.token, 200).is_ok() {
+                                r.join_peer("arena", 200).is_ok()
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    }));
+                }
+
+                let ok_count: usize = handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap() as usize)
+                    .sum();
+                assert!(ok_count <= 2);
+                let meta = rooms.get("arena").unwrap();
+                assert!(meta.connected <= 2);
+            },
+            100,
+        );
+    }
+
+    #[test]
+    fn shuttle_wasm_watchdog_epoch_concurrent_with_runtime() {
+        shuttle::check_random(
+            || {
+                let mut cfg = GameConfig::default();
+                cfg.wasm_pooling = false;
+                let host = GameHost::boot(cfg).unwrap();
+                let w1 = Arc::clone(&host.wasm);
+                let w2 = Arc::clone(&host.wasm);
+
+                let watchdog = shuttle::thread::spawn(move || {
+                    for _ in 0..5 {
+                        w1.tick_epoch();
+                        shuttle::thread::yield_now();
+                    }
+                });
+
+                let reader = shuttle::thread::spawn(move || {
+                    for _ in 0..5 {
+                        let _ = w2.get_module("default");
+                        shuttle::thread::yield_now();
+                    }
+                });
+
+                watchdog.join().unwrap();
+                reader.join().unwrap();
+            },
+            50,
+        );
+    }
+
+    #[test]
+    fn shuttle_telemetry_concurrent_tick_recording_and_metrics_read() {
+        shuttle::check_random(
+            || {
+                let telem = Arc::new(engine_manager::TickTelemetry::new());
+                let t1 = Arc::clone(&telem);
+                let sim = shuttle::thread::spawn(move || {
+                    for i in 1..=6u64 {
+                        t1.record_us(i * 100);
+                        shuttle::thread::yield_now();
+                    }
+                });
+
+                let t2 = Arc::clone(&telem);
+                let metrics = shuttle::thread::spawn(move || {
+                    for _ in 0..4 {
+                        let _ = t2.summary().p99_us;
+                        shuttle::thread::yield_now();
+                    }
+                });
+
+                sim.join().unwrap();
+                metrics.join().unwrap();
+                assert!(telem.summary().p99_us >= 100);
+            },
+            100,
+        );
+    }
 }

@@ -188,3 +188,71 @@ fn prod_reliable_udp_duplicate_seq_rejected_and_bitfield_tracks_out_of_order() {
     assert!(is_new_11);
     assert_eq!(ack.ack_seq, 12);
 }
+
+mod prop_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn proptest_reliable_udp_immediate_duplicate_always_rejected(
+            seqs in prop::collection::vec(0u16..256, 1..64)
+        ) {
+            let mut st = ReliableUdpState::new();
+            for seq in seqs {
+                let (first, _) = st.on_receive(seq);
+                if first {
+                    let (dup, _) = st.on_receive(seq);
+                    prop_assert!(!dup, "immediate duplicate seq {seq} must be rejected");
+                }
+            }
+        }
+
+        #[test]
+        fn proptest_reliable_udp_ack_clears_inflight_without_leak(
+            count in 1usize..16,
+            rto_ms in 20u64..200,
+        ) {
+            let mut sender = ReliableUdpState::new();
+            let mut receiver = ReliableUdpState::new();
+            let mut seqs = Vec::with_capacity(count);
+
+            for _ in 0..count {
+                let s = sender.next_tx_seq();
+                sender.track_sent(s, Bytes::from_static(b"pkt"), 0);
+                seqs.push(s);
+            }
+            prop_assert_eq!(sender.in_flight_count(), count);
+
+            let mut last_ack = None;
+            for &s in &seqs {
+                let (fresh, ack) = receiver.on_receive(s);
+                prop_assert!(fresh);
+                last_ack = Some(ack);
+            }
+            let ack = last_ack.unwrap();
+            sender.on_ack_at(ack.ack_seq, ack.ack_bitfield, rto_ms);
+            prop_assert_eq!(sender.in_flight_count(), 0);
+        }
+
+        #[test]
+        fn proptest_reliable_udp_retransmit_cap_never_leaks(
+            max_retries in 1u8..8,
+            rto_ms in 20u64..100,
+        ) {
+            let mut st = ReliableUdpState::new();
+            let seq = st.next_tx_seq();
+            st.track_sent(seq, Bytes::from_static(b"unacked"), 0);
+
+            let mut total_resends = 0usize;
+            let mut now = 0u64;
+            for _ in 0..(max_retries as usize + 5) {
+                now += rto_ms + 1;
+                total_resends += st.collect_retransmits(now, rto_ms, max_retries).len();
+            }
+
+            prop_assert_eq!(total_resends, max_retries as usize);
+            prop_assert_eq!(st.in_flight_count(), 0);
+        }
+    }
+}

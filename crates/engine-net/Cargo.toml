@@ -19,3 +19,6 @@ socket2 = { version = "0.6.5", features = ["all"] }
 str0m = "0.24.1"
 thiserror = "2"
 tungstenite = "0.29"
+
+[dev-dependencies]
+proptest = "1"

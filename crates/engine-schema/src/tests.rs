@@ -240,6 +240,155 @@ mod prop_tests {
         ) {
             let _ = SchemaDescriptor::decode(&data);
             let _ = decompress_snapshot(&data);
+            let _ = decode_wire(&data);
+        }
+
+        #[test]
+        fn proptest_dirty_mask_mark_iter_and_clear_invariant(
+            indices in prop::collection::vec(0u8..128, 0..64)
+        ) {
+            use std::collections::BTreeSet;
+            let mut mask = DirtyMask::default();
+            let mut expected = BTreeSet::new();
+            for idx in indices {
+                mask.mark(idx);
+                if idx < 64 {
+                    expected.insert(idx);
+                }
+            }
+            for idx in 0u8..64 {
+                prop_assert_eq!(mask.is_dirty(idx), expected.contains(&idx));
+            }
+            let got: Vec<u8> = mask.iter_dirty().collect();
+            let exp_vec: Vec<u8> = expected.into_iter().collect();
+            prop_assert_eq!(got, exp_vec);
+            mask.clear();
+            prop_assert!(mask.is_empty());
+        }
+
+        #[test]
+        fn proptest_schema_descriptor_encode_decode_roundtrip(
+            name in ".{1,32}",
+            field_specs in prop::collection::vec(
+                (".{1,16}", 0usize..6, any::<bool>(), any::<bool>()),
+                0..12
+            )
+        ) {
+            let kinds = [
+                WireKind::Bool,
+                WireKind::U16,
+                WireKind::U32,
+                WireKind::F32,
+                WireKind::String,
+                WireKind::Vec3,
+            ];
+            let fields: Vec<SchemaField> = field_specs
+                .into_iter()
+                .map(|(fname, k_idx, unreliable, owner_only)| {
+                    let mut flags = FieldFlags::empty();
+                    if unreliable {
+                        flags |= FieldFlags::UNRELIABLE;
+                    }
+                    if owner_only {
+                        flags |= FieldFlags::OWNER_ONLY;
+                    }
+                    SchemaField {
+                        name: fname,
+                        kind: kinds[k_idx],
+                        flags: flags.bits(),
+                    }
+                })
+                .collect();
+
+            let desc = SchemaDescriptor::new(name, fields);
+            let decoded = SchemaDescriptor::decode(&desc.encode()).unwrap();
+            prop_assert_eq!(decoded, desc);
+        }
+
+        #[test]
+        fn proptest_wire_message_input_and_delta_roundtrip(
+            tick in any::<u64>(),
+            ack_seq in any::<u16>(),
+            seq in any::<u16>(),
+            payload in prop::collection::vec(any::<u8>(), 0..256),
+            entity_id in any::<u32>(),
+            val in any::<u32>(),
+        ) {
+            let input_msg = WireMessage::Input {
+                seq: seq as u32,
+                payload: payload.clone(),
+            };
+            prop_assert_eq!(decode_wire(&encode_wire(&input_msg)).unwrap(), input_msg);
+
+            let delta_msg = WireMessage::Delta(DynamicDeltaBatch {
+                tick,
+                ack_seq: ack_seq as u32,
+                updated: vec![EntityPatch {
+                    entity_id,
+                    patches: vec![FieldPatch {
+                        field_idx: 0,
+                        op: PatchOp::Set(WireValue::U32(val)),
+                    }],
+                }],
+                removed: vec![],
+            });
+            let mut enc = WireEncoder::new();
+            let bytes = enc.encode_bytes(&delta_msg);
+            prop_assert_eq!(decode_wire(&bytes).unwrap(), delta_msg);
+        }
+
+        #[test]
+        fn proptest_split_by_reliability_conserves_all_patches(
+            reliable_flags in prop::collection::vec(any::<bool>(), 1..10),
+            patch_indices in prop::collection::vec(0u8..10, 1..20),
+        ) {
+            let fields: Vec<SchemaField> = reliable_flags
+                .iter()
+                .enumerate()
+                .map(|(i, &rel)| SchemaField {
+                    name: format!("f{i}"),
+                    kind: WireKind::U32,
+                    flags: if rel {
+                        FieldFlags::empty().bits()
+                    } else {
+                        FieldFlags::UNRELIABLE.bits()
+                    },
+                })
+                .collect();
+            let desc = SchemaDescriptor::new("PropEntity", fields);
+
+            let patches: Vec<FieldPatch> = patch_indices
+                .into_iter()
+                .map(|idx| FieldPatch {
+                    field_idx: idx % (reliable_flags.len() as u8),
+                    op: PatchOp::Set(WireValue::U32(42)),
+                })
+                .collect();
+            let total = patches.len();
+            let batch = DynamicDeltaBatch {
+                tick: 1,
+                ack_seq: 1,
+                updated: vec![EntityPatch {
+                    entity_id: 1,
+                    patches,
+                }],
+                removed: vec![99],
+            };
+
+            let split = split_by_reliability(batch, &desc);
+            let rel_count: usize = split
+                .reliable
+                .updated
+                .iter()
+                .map(|e| e.patches.len())
+                .sum();
+            let unrel_count: usize = split
+                .unreliable
+                .updated
+                .iter()
+                .map(|e| e.patches.len())
+                .sum();
+            prop_assert_eq!(rel_count + unrel_count, total);
         }
     }
 }

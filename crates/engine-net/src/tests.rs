@@ -483,4 +483,224 @@ mod turmoil_tests {
 
         sim.run().unwrap();
     }
+
+    #[test]
+    fn turmoil_udp_unreliable_vs_reliable_under_30pct_loss() {
+        let mut sim = turmoil::Builder::new()
+            .min_message_latency(Duration::from_millis(10))
+            .max_message_latency(Duration::from_millis(50))
+            .fail_rate(0.30)
+            .build();
+
+        const REL_COUNT: usize = 10;
+
+        sim.host("ur-server", || async {
+            let sock = turmoil::net::UdpSocket::bind("0.0.0.0:9004").await?;
+            let mut rx_state = ReliableUdpState::new();
+            let mut rel_seen = BTreeSet::new();
+            let mut buf = [0u8; MAX_FRAME];
+            let mut scratch = BytesMut::new();
+
+            while rel_seen.len() < REL_COUNT {
+                let (n, peer) = sock.recv_from(&mut buf).await?;
+                if let Ok((hdr, _body)) = decode_frame(&buf[..n])
+                    && hdr.opcode().ok() == Some(Opcode::Input)
+                    && hdr.flags == 1
+                {
+                    let (fresh, ack) = rx_state.on_receive(hdr.seq);
+                    if fresh {
+                        rel_seen.insert(hdr.seq);
+                    }
+                    let ack_pkt = encode_frame(Opcode::Ack, 0, 0, 0, ack.as_bytes(), &mut scratch);
+                    let _ = sock.send_to(&ack_pkt, peer).await;
+                }
+            }
+            assert_eq!(rel_seen.len(), REL_COUNT);
+            Ok(())
+        });
+
+        sim.client("ur-client", async {
+            let sock = turmoil::net::UdpSocket::bind("0.0.0.0:0").await?;
+            let mut tx_state = ReliableUdpState::new();
+            let mut scratch = BytesMut::new();
+            let mut now_ms = 0u64;
+
+            for i in 0..REL_COUNT {
+                // Unreliable frame (fire-and-forget)
+                let unrel = encode_frame(Opcode::Input, 0, i as u16, 0, b"unrel", &mut scratch);
+                let _ = sock.send_to(&unrel, "ur-server:9004").await;
+
+                // Reliable frame (ARQ tracked)
+                let seq = tx_state.next_tx_seq();
+                let rel = encode_frame(Opcode::Input, 1, seq, 0, b"rel", &mut scratch);
+                tx_state.track_sent(seq, rel.clone(), now_ms);
+                let _ = sock.send_to(&rel, "ur-server:9004").await;
+            }
+
+            let mut buf = [0u8; MAX_FRAME];
+            for _ in 0..80 {
+                if tx_state.in_flight_count() == 0 {
+                    break;
+                }
+                while let Ok(Ok((n, _))) =
+                    tokio::time::timeout(Duration::from_millis(25), sock.recv_from(&mut buf)).await
+                {
+                    if let Ok((hdr, body)) = decode_frame(&buf[..n])
+                        && hdr.opcode().ok() == Some(Opcode::Ack)
+                        && let Ok(ack) = AckFrame::from_bytes(body)
+                    {
+                        tx_state.on_ack_at(ack.ack_seq, ack.ack_bitfield, now_ms);
+                    }
+                }
+                now_ms += 60;
+                for pkt in tx_state.collect_retransmits(now_ms, 50, 30) {
+                    let _ = sock.send_to(&pkt, "ur-server:9004").await;
+                }
+            }
+
+            assert_eq!(tx_state.in_flight_count(), 0);
+            Ok(())
+        });
+
+        sim.run().unwrap();
+    }
+
+    #[test]
+    fn turmoil_udp_out_of_order_burst_and_duplicate_rejection() {
+        let mut sim = turmoil::Builder::new()
+            .min_message_latency(Duration::from_millis(5))
+            .max_message_latency(Duration::from_millis(30))
+            .build();
+
+        sim.host("ooo-server", || async {
+            let sock = turmoil::net::UdpSocket::bind("0.0.0.0:9005").await?;
+            let mut rx_state = ReliableUdpState::new();
+            let mut unique = BTreeSet::new();
+            let mut buf = [0u8; MAX_FRAME];
+
+            // Expect 10 packets total (5 unique sent twice out-of-order)
+            for _ in 0..10 {
+                let (n, _) = sock.recv_from(&mut buf).await?;
+                let (hdr, _) = decode_frame(&buf[..n]).unwrap();
+                let (fresh, _) = rx_state.on_receive(hdr.seq);
+                if fresh {
+                    assert!(unique.insert(hdr.seq), "duplicate seq {} accepted twice", hdr.seq);
+                }
+            }
+            assert_eq!(unique.len(), 5);
+            Ok(())
+        });
+
+        sim.client("ooo-client", async {
+            let sock = turmoil::net::UdpSocket::bind("0.0.0.0:0").await?;
+            let mut scratch = BytesMut::new();
+            let order = [5u16, 3, 4, 1, 2, 5, 3, 4, 1, 2];
+            for seq in order {
+                let pkt = encode_frame(Opcode::Input, 1, seq, 0, b"ooo", &mut scratch);
+                sock.send_to(&pkt, "ooo-server:9005").await?;
+            }
+            Ok(())
+        });
+
+        sim.run().unwrap();
+    }
+
+    #[test]
+    fn turmoil_udp_retransmit_cap_frees_slot_on_permanent_partition() {
+        let mut sim = turmoil::Builder::new()
+            .min_message_latency(Duration::from_millis(5))
+            .max_message_latency(Duration::from_millis(20))
+            .build();
+
+        sim.host("part-server", || async {
+            let _sock = turmoil::net::UdpSocket::bind("0.0.0.0:9006").await?;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            Ok(())
+        });
+
+        sim.client("part-client", async {
+            let sock = turmoil::net::UdpSocket::bind("0.0.0.0:0").await?;
+            turmoil::partition("part-client", "part-server");
+
+            let mut tx_state = ReliableUdpState::new();
+            let mut scratch = BytesMut::new();
+            let seq = tx_state.next_tx_seq();
+            let pkt = encode_frame(Opcode::Input, 1, seq, 0, b"lost", &mut scratch);
+            tx_state.track_sent(seq, pkt.clone(), 0);
+            let _ = sock.send_to(&pkt, "part-server:9006").await;
+
+            let mut total_resends = 0usize;
+            let mut now_ms = 0u64;
+            for _ in 0..10 {
+                now_ms += 100;
+                let resends = tx_state.collect_retransmits(now_ms, 50, 3);
+                total_resends += resends.len();
+                for p in resends {
+                    let _ = sock.send_to(&p, "part-server:9006").await;
+                }
+            }
+
+            assert_eq!(total_resends, 3);
+            assert_eq!(tx_state.in_flight_count(), 0);
+            Ok(())
+        });
+
+        sim.run().unwrap();
+    }
+
+    #[test]
+    fn turmoil_udp_adaptive_rto_tracks_high_latency_link() {
+        let mut sim = turmoil::Builder::new()
+            .min_message_latency(Duration::from_millis(120))
+            .max_message_latency(Duration::from_millis(180))
+            .build();
+
+        sim.host("rto-server", || async {
+            let sock = turmoil::net::UdpSocket::bind("0.0.0.0:9007").await?;
+            let mut rx_state = ReliableUdpState::new();
+            let mut buf = [0u8; MAX_FRAME];
+            let mut scratch = BytesMut::new();
+
+            for _ in 0..3 {
+                let (n, peer) = sock.recv_from(&mut buf).await?;
+                let (hdr, _) = decode_frame(&buf[..n]).unwrap();
+                let (_, ack) = rx_state.on_receive(hdr.seq);
+                let ack_pkt = encode_frame(Opcode::Ack, 0, 0, 0, ack.as_bytes(), &mut scratch);
+                sock.send_to(&ack_pkt, peer).await?;
+            }
+            Ok(())
+        });
+
+        sim.client("rto-client", async {
+            let sock = turmoil::net::UdpSocket::bind("0.0.0.0:0").await?;
+            let mut tx_state = ReliableUdpState::new();
+            let mut scratch = BytesMut::new();
+            let start = tokio::time::Instant::now();
+
+            for _ in 0..3 {
+                let seq = tx_state.next_tx_seq();
+                let sent_ms = start.elapsed().as_millis() as u64;
+                let pkt = encode_frame(Opcode::Input, 1, seq, 0, b"rtt", &mut scratch);
+                tx_state.track_sent(seq, pkt.clone(), sent_ms);
+                sock.send_to(&pkt, "rto-server:9007").await?;
+
+                let mut buf = [0u8; MAX_FRAME];
+                let (n, _) = sock.recv_from(&mut buf).await?;
+                let recv_ms = start.elapsed().as_millis() as u64;
+                let (hdr, body) = decode_frame(&buf[..n]).unwrap();
+                assert_eq!(hdr.opcode().unwrap(), Opcode::Ack);
+                let ack = AckFrame::from_bytes(body).unwrap();
+                tx_state.on_ack_at(ack.ack_seq, ack.ack_bitfield, recv_ms);
+            }
+
+            assert!(
+                tx_state.rto_ms() > 100,
+                "expected adaptive RTO > 100ms on 240-360ms RTT link, got {}ms",
+                tx_state.rto_ms()
+            );
+            Ok(())
+        });
+
+        sim.run().unwrap();
+    }
 }

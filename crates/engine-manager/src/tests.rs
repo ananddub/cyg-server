@@ -292,3 +292,60 @@ fn loom_max_rooms_cas_never_exceeds_limit() {
         assert_eq!(count.load(Ordering::Acquire), 1);
     });
 }
+
+mod shuttle_tests {
+    use super::*;
+
+    #[test]
+    fn shuttle_room_registry_concurrent_create_respects_max_rooms() {
+        shuttle::check_random(
+            || {
+                let reg = std::sync::Arc::new(RoomRegistry::new(2));
+                let mut handles = Vec::new();
+                for i in 0..4 {
+                    let r = std::sync::Arc::clone(&reg);
+                    handles.push(shuttle::thread::spawn(move || {
+                        r.create_room(format!("room_{i}"), "arena", 8, false, 0)
+                            .is_ok()
+                    }));
+                }
+                let created: usize = handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap() as usize)
+                    .sum();
+                assert_eq!(created, 2);
+                assert_eq!(reg.room_count(), 2);
+            },
+            100,
+        );
+    }
+
+    #[test]
+    fn shuttle_room_registry_concurrent_join_and_leave_consistent() {
+        shuttle::check_random(
+            || {
+                let reg = std::sync::Arc::new(RoomRegistry::new(8));
+                reg.create_room("arena", "arena", 4, false, 0).unwrap();
+
+                let mut handles = Vec::new();
+                for i in 0..4 {
+                    let r = std::sync::Arc::clone(&reg);
+                    handles.push(shuttle::thread::spawn(move || {
+                        let joined = r.join_peer("arena", (i as u64) * 100).is_ok();
+                        shuttle::thread::yield_now();
+                        if joined {
+                            r.leave_peer("arena", (i as u64) * 100 + 50);
+                        }
+                        joined
+                    }));
+                }
+
+                for h in handles {
+                    assert!(h.join().unwrap());
+                }
+                assert_eq!(reg.room_count(), 1);
+            },
+            100,
+        );
+    }
+}

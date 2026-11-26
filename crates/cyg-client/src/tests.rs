@@ -238,3 +238,171 @@ fn voice_packet_encode_and_decode_roundtrip() {
         }
     );
 }
+
+mod prop_tests {
+    use crate::core::ClientState;
+    use crate::prediction::{InterpBuffer, PredictionState};
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn proptest_feed_packet_arbitrary_bytes_never_panics(
+            data in prop::collection::vec(any::<u8>(), 0..1024)
+        ) {
+            let mut st = ClientState::new();
+            st.feed_packet(&data);
+            while st.pop_event().is_some() {}
+        }
+
+        #[test]
+        fn proptest_encode_input_voice_message_never_panics(
+            reliable in any::<bool>(),
+            tick in any::<u32>(),
+            kind in ".{0,32}",
+            payload in prop::collection::vec(any::<u8>(), 0..512),
+        ) {
+            let mut st = ClientState::new();
+            let inp = st.encode_input(reliable, tick, &payload);
+            prop_assert!(inp.len() >= 8 + payload.len());
+            let voice = st.encode_voice(&payload);
+            prop_assert_eq!(voice.len(), 8 + payload.len());
+            let msg = st.encode_message(&kind, &payload);
+            prop_assert!(msg.len() >= 8 + payload.len());
+        }
+
+        #[test]
+        fn proptest_client_predictor_reconcile_and_smooth_stay_finite(
+            steps in prop::collection::vec(
+                (-50.0f32..50.0f32, -50.0f32..50.0f32, -50.0f32..50.0f32, 0.001f32..0.1f32),
+                1..25
+            ),
+            server_pos in [-100.0f32..100.0f32, -100.0f32..100.0f32, -100.0f32..100.0f32],
+        ) {
+            let mut pred = PredictionState::new();
+            for (i, (dx, dy, dz, dt)) in steps.iter().enumerate() {
+                pred.push_and_predict((i + 1) as u32, *dx, *dy, *dz, *dt);
+            }
+            let ack = (steps.len() / 2).max(1) as u32;
+            pred.reconcile(ack, server_pos[0], server_pos[1], server_pos[2]);
+            pred.smooth_visual(0.016, 10.0);
+            prop_assert!(pred.visual[0].is_finite());
+            prop_assert!(pred.visual[1].is_finite());
+            prop_assert!(pred.visual[2].is_finite());
+        }
+
+        #[test]
+        fn proptest_snapshot_interpolator_sample_bounds(
+            t0 in 0u32..1000,
+            dt in 10u32..200,
+            p0 in [-100.0f32..100.0f32, -100.0f32..100.0f32, -100.0f32..100.0f32],
+            p1 in [-100.0f32..100.0f32, -100.0f32..100.0f32, -100.0f32..100.0f32],
+            frac in 0.0f32..=1.0f32,
+        ) {
+            let mut interp = InterpBuffer::default();
+            interp.push_snapshot(1, t0, p0[0], p0[1], p0[2]);
+            interp.push_snapshot(1, t0 + dt, p1[0], p1[1], p1[2]);
+
+            let render_ms = t0 as f32 + (dt as f32) * frac;
+            let sample = interp.sample(1, render_ms).expect("2 snapshots must sample");
+            for axis in 0..3 {
+                let lo = p0[axis].min(p1[axis]) - 1e-3;
+                let hi = p0[axis].max(p1[axis]) + 1e-3;
+                prop_assert!(
+                    sample[axis] >= lo && sample[axis] <= hi,
+                    "axis {} out of [{}, {}]: {}",
+                    axis, lo, hi, sample[axis]
+                );
+            }
+        }
+    }
+}
+
+mod turmoil_tests {
+    use crate::core::{ClientEvent, ClientState, OPCODE_VOICE};
+    use std::time::Duration;
+
+    #[test]
+    fn turmoil_client_state_voice_and_input_roundtrip_under_jitter() {
+        let mut sim = turmoil::Builder::new()
+            .min_message_latency(Duration::from_millis(10))
+            .max_message_latency(Duration::from_millis(50))
+            .build();
+
+        sim.host("game-srv", || async {
+            let sock = turmoil::net::UdpSocket::bind("0.0.0.0:9020").await?;
+            let mut buf = [0u8; 1024];
+            let (n, peer) = sock.recv_from(&mut buf).await?;
+            assert!(n >= 8);
+
+            // Reply with a Voice packet for ClientState::feed_packet
+            let mut reply = vec![OPCODE_VOICE, 0, 1, 0, 0, 0, 0, 0];
+            reply.extend_from_slice(&0.9f32.to_le_bytes());
+            reply.push(3);
+            reply.extend_from_slice(b"bob");
+            reply.extend_from_slice(b"hi-opus");
+            sock.send_to(&reply, peer).await?;
+            Ok(())
+        });
+
+        sim.client("game-cli", async {
+            let sock = turmoil::net::UdpSocket::bind("0.0.0.0:0").await?;
+            let mut st = ClientState::new();
+            let pkt = st.encode_input(true, 1, b"wsad");
+            sock.send_to(&pkt, "game-srv:9020").await?;
+
+            let mut buf = [0u8; 1024];
+            let (n, _) = sock.recv_from(&mut buf).await?;
+            st.feed_packet(&buf[..n]);
+            assert_eq!(
+                st.pop_event(),
+                Some(ClientEvent::Voice {
+                    speaker: "bob".into(),
+                    gain: 0.9,
+                    payload: b"hi-opus".to_vec(),
+                })
+            );
+            Ok(())
+        });
+
+        sim.run().unwrap();
+    }
+
+    #[test]
+    fn turmoil_client_partition_blocks_then_repair_recovers() {
+        let mut sim = turmoil::Builder::new()
+            .min_message_latency(Duration::from_millis(10))
+            .max_message_latency(Duration::from_millis(40))
+            .build();
+
+        sim.host("cli-srv", || async {
+            let sock = turmoil::net::UdpSocket::bind("0.0.0.0:9021").await?;
+            let mut buf = [0u8; 512];
+            let (n, peer) = sock.recv_from(&mut buf).await?;
+            sock.send_to(&buf[..n], peer).await?;
+            Ok(())
+        });
+
+        sim.client("cli-node", async {
+            let sock = turmoil::net::UdpSocket::bind("0.0.0.0:0").await?;
+            let mut st = ClientState::new();
+            let pkt = st.encode_input(false, 5, b"move");
+
+            turmoil::partition("cli-node", "cli-srv");
+            let _ = sock.send_to(&pkt, "cli-srv:9021").await;
+            let mut buf = [0u8; 512];
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), sock.recv_from(&mut buf))
+                    .await
+                    .is_err()
+            );
+
+            turmoil::repair("cli-node", "cli-srv");
+            sock.send_to(&pkt, "cli-srv:9021").await?;
+            let (n, _) = sock.recv_from(&mut buf).await?;
+            assert_eq!(&buf[..n], pkt.as_slice());
+            Ok(())
+        });
+
+        sim.run().unwrap();
+    }
+}

@@ -17,3 +17,8 @@ smol_str = "0.3"
 
 [build-dependencies]
 csbindgen = "1"
+
+[dev-dependencies]
+proptest = "1"
+tokio = { version = "1", features = ["rt", "macros", "time"] }
+turmoil = "0.6"

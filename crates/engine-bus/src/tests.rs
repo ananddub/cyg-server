@@ -55,3 +55,185 @@ fn loom_bus_draining_and_dropped_counter() {
         assert!(dropped.load(Ordering::Relaxed) <= 1);
     });
 }
+
+mod shuttle_tests {
+    use crate::{Bus, FrameKind, InputMsg, OutFrame, SimCommand, SimEvent, Via};
+
+    #[test]
+    fn shuttle_bus_ring_channel_push_and_drain_no_silent_loss() {
+        shuttle::check_random(
+            || {
+                let bus = Bus::new(4, 4);
+                const N: usize = 12;
+
+                let b1 = bus.clone();
+                let prod = shuttle::thread::spawn(move || {
+                    for seq in 0..N {
+                        b1.inputs.push(InputMsg {
+                            player_id: 1,
+                            seq: seq as u16,
+                            payload: [seq as u8; 20],
+                            arrival_ns: 0,
+                            via: Via::NativeUdp,
+                        });
+                        if seq % 3 == 0 {
+                            shuttle::thread::yield_now();
+                        }
+                    }
+                });
+
+                let b2 = bus.clone();
+                let cons = shuttle::thread::spawn(move || {
+                    let mut got = 0usize;
+                    for _ in 0..20 {
+                        while b2.inputs.rx.try_recv().is_ok() {
+                            got += 1;
+                        }
+                        shuttle::thread::yield_now();
+                    }
+                    got
+                });
+
+                prod.join().unwrap();
+                let mut received = cons.join().unwrap();
+                while bus.inputs.rx.try_recv().is_ok() {
+                    received += 1;
+                }
+                let dropped = bus.inputs.dropped() as usize;
+                assert_eq!(received + dropped, N, "every input must be either received or counted as dropped");
+            },
+            100,
+        );
+    }
+
+    #[test]
+    fn shuttle_bus_bounded_deltas_backpressure_and_drop_accounting() {
+        shuttle::check_random(
+            || {
+                let bus = Bus::new(4, 4);
+                const PRODUCERS: usize = 3;
+                const PER_PROD: usize = 5;
+
+                let mut handles = Vec::new();
+                for p in 0..PRODUCERS {
+                    let b = bus.clone();
+                    handles.push(shuttle::thread::spawn(move || {
+                        let mut sent = 0usize;
+                        for i in 0..PER_PROD {
+                            if b.deltas
+                                .tx
+                                .try_send(OutFrame {
+                                    peer_id: format!("p{p}").into(),
+                                    bytes: bytes::Bytes::from_static(b"delta"),
+                                    kind: if i % 2 == 0 { FrameKind::Reliable } else { FrameKind::Unreliable },
+                                })
+                                .is_ok()
+                            {
+                                sent += 1;
+                            }
+                            shuttle::thread::yield_now();
+                        }
+                        sent
+                    }));
+                }
+
+                let b_cons = bus.clone();
+                let cons = shuttle::thread::spawn(move || {
+                    let mut got = 0usize;
+                    for _ in 0..20 {
+                        while b_cons.deltas.rx.try_recv().is_ok() {
+                            got += 1;
+                        }
+                        shuttle::thread::yield_now();
+                    }
+                    got
+                });
+
+                let total_sent: usize = handles.into_iter().map(|h| h.join().unwrap()).sum();
+                let mut received = cons.join().unwrap();
+                while bus.deltas.rx.try_recv().is_ok() {
+                    received += 1;
+                }
+                assert_eq!(received, total_sent);
+            },
+            100,
+        );
+    }
+
+    #[test]
+    fn shuttle_bus_draining_flag_concurrent_with_pushes() {
+        shuttle::check_random(
+            || {
+                let bus = Bus::new(8, 8);
+
+                let b1 = bus.clone();
+                let t1 = shuttle::thread::spawn(move || {
+                    for i in 0..6 {
+                        b1.inputs.push(InputMsg {
+                            player_id: i,
+                            seq: i as u16,
+                            payload: [0; 20],
+                            arrival_ns: 0,
+                            via: Via::NativeUdp,
+                        });
+                        shuttle::thread::yield_now();
+                    }
+                });
+
+                let b2 = bus.clone();
+                let t2 = shuttle::thread::spawn(move || {
+                    b2.draining.store(true, std::sync::atomic::Ordering::Release);
+                });
+
+                t1.join().unwrap();
+                t2.join().unwrap();
+                assert!(bus.is_draining());
+            },
+            100,
+        );
+    }
+
+    #[test]
+    fn shuttle_bus_multi_channel_events_and_commands_concurrent() {
+        shuttle::check_random(
+            || {
+                let bus = Bus::new(16, 16);
+
+                let b1 = bus.clone();
+                let t1 = shuttle::thread::spawn(move || {
+                    for i in 0..4u64 {
+                        b1.events.push(SimEvent {
+                            room: "arena".into(),
+                            tick: i as i64,
+                            seq: i,
+                            target: 0,
+                            event: "ping".into(),
+                            payload: bytes::Bytes::from_static(b"ok"),
+                        });
+                        shuttle::thread::yield_now();
+                    }
+                });
+
+                let b2 = bus.clone();
+                let t2 = shuttle::thread::spawn(move || {
+                    for i in 0..4 {
+                        let _ = b2.commands.tx.try_send(SimCommand::DropPeer {
+                            peer_id: format!("p{i}").into(),
+                        });
+                        shuttle::thread::yield_now();
+                    }
+                });
+
+                t1.join().unwrap();
+                t2.join().unwrap();
+
+                let mut ev_count = 0usize;
+                while bus.events.rx.try_recv().is_ok() {
+                    ev_count += 1;
+                }
+                assert_eq!(ev_count, 4);
+            },
+            100,
+        );
+    }
+}

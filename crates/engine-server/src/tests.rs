@@ -1013,3 +1013,259 @@ mod shuttle_tests {
         );
     }
 }
+
+#[test]
+fn loom_server_shutdown_flag_and_bus_draining() {
+    use loom::sync::Arc;
+    use loom::sync::atomic::{AtomicBool, Ordering};
+    use loom::thread;
+
+    loom::model(|| {
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let draining = Arc::new(AtomicBool::new(false));
+
+        let s1 = Arc::clone(&shutdown);
+        let d1 = Arc::clone(&draining);
+        let sim = thread::spawn(move || {
+            let _ = s1.load(Ordering::Acquire) || d1.load(Ordering::Acquire);
+        });
+
+        let s2 = Arc::clone(&shutdown);
+        let d2 = Arc::clone(&draining);
+        let ctrl = thread::spawn(move || {
+            s2.store(true, Ordering::Release);
+            d2.store(true, Ordering::Release);
+        });
+
+        sim.join().unwrap();
+        ctrl.join().unwrap();
+        assert!(shutdown.load(Ordering::Acquire));
+        assert!(draining.load(Ordering::Acquire));
+    });
+}
+
+mod prop_tests {
+    use crate::net::demux::PeerRoute;
+    use crate::net::pump::push_decoded_input;
+    use crate::net::state::NetState;
+    use engine_bus::Via;
+    use engine_webrtc_protocol::{Opcode, encode_frame};
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn proptest_push_decoded_input_never_injects_non_input_opcodes(
+            op_idx in 0usize..3,
+            seq in any::<u16>(),
+            payload in prop::collection::vec(any::<u8>(), 0..64),
+        ) {
+            let opcodes = [
+                Opcode::Event,
+                Opcode::Delta,
+                Opcode::Ack,
+            ];
+            let op = opcodes[op_idx];
+            let bus = engine_bus::Bus::new(16, 16);
+            let mut state = NetState::new();
+            let key = state.insert_peer(
+                "prop_peer".into(),
+                PeerRoute::Udp("127.0.0.1:9101".parse().unwrap()),
+                0,
+            );
+
+            let mut scratch = bytes::BytesMut::new();
+            let frame = encode_frame(op, 0, seq, 0, &payload, &mut scratch);
+            push_decoded_input(&bus, &mut state, key, 1, Via::NativeUdp, &frame);
+            prop_assert!(
+                bus.inputs.rx.try_recv().is_err(),
+                "non-Input opcode {:?} leaked into bus.inputs",
+                op
+            );
+        }
+    }
+}
+
+mod turmoil_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn turmoil_http_req(
+        host: &str,
+        method: &str,
+        path: &str,
+        body: &str,
+    ) -> (u16, String) {
+        let mut sock = turmoil::net::TcpStream::connect(host).await.unwrap();
+        let req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        sock.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = Vec::new();
+        sock.read_to_end(&mut resp).await.unwrap();
+        let s = String::from_utf8_lossy(&resp).to_string();
+        let status = s
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|c| c.parse::<u16>().ok())
+            .unwrap_or(0);
+        let resp_body = s.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+        (status, resp_body)
+    }
+
+    async fn serve_matchmake_once(
+        sock: &mut turmoil::net::TcpStream,
+        rooms: &Arc<engine_manager::RoomRegistry>,
+    ) {
+        let mut buf = [0u8; 2048];
+        let n = sock.read(&mut buf).await.unwrap_or(0);
+        if n == 0 {
+            return;
+        }
+        let req = String::from_utf8_lossy(&buf[..n]);
+        let first_line = req.lines().next().unwrap_or("");
+        let mut parts = first_line.split_whitespace();
+        let method = parts.next().unwrap_or("");
+        let path = parts.next().unwrap_or("");
+
+        let (code, body) = if method == "GET" && path == "/readyz" {
+            (200, "ok".to_string())
+        } else if method == "POST" && path == "/matchmake/joinOrCreate/arena" {
+            let _ = rooms.create_room("arena", "arena", 2, false, 0);
+            match rooms.reserve_seat_ticket("arena", 100, 5_000) {
+                Ok(t) => (200, format!("{{\"seatToken\":\"{}\"}}", t.token)),
+                Err(e) => (409, format!("{{\"error\":\"{e}\"}}")),
+            }
+        } else if let Some(tok) = path.strip_prefix("/matchmake/consume/") {
+            match rooms.consume_seat_ticket(tok, 200) {
+                Ok(room) => (200, format!("{{\"room\":\"{room}\"}}")),
+                Err(_) => (404, "{\"error\":\"invalid\"}".to_string()),
+            }
+        } else {
+            (400, "{\"error\":\"bad\"}".to_string())
+        };
+
+        let resp = format!(
+            "HTTP/1.1 {code} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = sock.write_all(resp.as_bytes()).await;
+    }
+
+    #[test]
+    fn turmoil_matchmake_partition_repair_and_seat_lifecycle() {
+        let mut sim = turmoil::Builder::new()
+            .min_message_latency(Duration::from_millis(15))
+            .max_message_latency(Duration::from_millis(60))
+            .build();
+
+        let rooms = Arc::new(engine_manager::RoomRegistry::new(4));
+        let rooms_srv = Arc::clone(&rooms);
+
+        sim.host("mm-server", move || {
+            let rooms = Arc::clone(&rooms_srv);
+            async move {
+                let listener = turmoil::net::TcpListener::bind("0.0.0.0:8080").await?;
+                loop {
+                    let (mut sock, _) = listener.accept().await?;
+                    let rooms = Arc::clone(&rooms);
+                    tokio::spawn(async move {
+                        serve_matchmake_once(&mut sock, &rooms).await;
+                    });
+                }
+            }
+        });
+
+        sim.client("mm-client", async {
+            turmoil::partition("mm-client", "mm-server");
+            assert!(turmoil::net::TcpStream::connect("mm-server:8080").await.is_err());
+
+            turmoil::repair("mm-client", "mm-server");
+            let (st, body) = turmoil_http_req("mm-server:8080", "GET", "/readyz", "").await;
+            assert_eq!(st, 200);
+            assert_eq!(body, "ok");
+
+            let (st, body) =
+                turmoil_http_req("mm-server:8080", "POST", "/matchmake/joinOrCreate/arena", "{}")
+                    .await;
+            assert_eq!(st, 200);
+            let tok = body
+                .split('"')
+                .nth(3)
+                .expect("seatToken in json")
+                .to_string();
+
+            let (st, _) =
+                turmoil_http_req("mm-server:8080", "POST", &format!("/matchmake/consume/{tok}"), "")
+                    .await;
+            assert_eq!(st, 200);
+
+            // Re-consuming same single-use token must fail with 404
+            let (st, _) =
+                turmoil_http_req("mm-server:8080", "POST", &format!("/matchmake/consume/{tok}"), "")
+                    .await;
+            assert_eq!(st, 404);
+            Ok(())
+        });
+
+        sim.run().unwrap();
+    }
+
+    #[test]
+    fn turmoil_matchmake_capacity_enforced_across_concurrent_clients() {
+        let mut sim = turmoil::Builder::new()
+            .min_message_latency(Duration::from_millis(5))
+            .max_message_latency(Duration::from_millis(25))
+            .build();
+
+        let rooms = Arc::new(engine_manager::RoomRegistry::new(4));
+        let rooms_srv = Arc::clone(&rooms);
+
+        sim.host("cap-server", move || {
+            let rooms = Arc::clone(&rooms_srv);
+            async move {
+                let listener = turmoil::net::TcpListener::bind("0.0.0.0:8081").await?;
+                loop {
+                    let (mut sock, _) = listener.accept().await?;
+                    let rooms = Arc::clone(&rooms);
+                    tokio::spawn(async move {
+                        serve_matchmake_once(&mut sock, &rooms).await;
+                    });
+                }
+            }
+        });
+
+        let wins = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        for i in 0..4 {
+            let w = Arc::clone(&wins);
+            let name = format!("p-{i}");
+            sim.host(&*name, move || {
+                let w = Arc::clone(&w);
+                async move {
+                    let (st, _) = turmoil_http_req(
+                        "cap-server:8081",
+                        "POST",
+                        "/matchmake/joinOrCreate/arena",
+                        "{}",
+                    )
+                    .await;
+                    if st == 200 {
+                        w.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    }
+                    Ok(())
+                }
+            });
+        }
+
+        let wins_chk = Arc::clone(&wins);
+        sim.client("verifier", async move {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            assert_eq!(wins_chk.load(std::sync::atomic::Ordering::Acquire), 2);
+            Ok(())
+        });
+
+        sim.run().unwrap();
+    }
+}

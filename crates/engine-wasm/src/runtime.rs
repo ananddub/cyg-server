@@ -30,6 +30,7 @@ impl WasmRuntime {
         wasmtime_cfg.epoch_interruption(true);
         wasmtime_cfg.cranelift_opt_level(OptLevel::Speed);
         wasmtime_cfg.wasm_simd(true);
+        wasmtime_cfg.wasm_gc(true);
         wasmtime_cfg.wasm_component_model(false);
 
         let max_bytes = (cfg.wasm_max_memory_mb.max(1) as usize) * 1024 * 1024;

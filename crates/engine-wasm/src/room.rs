@@ -18,6 +18,7 @@ pub struct WasmRoom {
     on_drop_fn: Option<TypedFunc<i32, ()>>,
     on_reconnect_fn: Option<TypedFunc<i32, ()>>,
     on_dispose_fn: Option<TypedFunc<(), ()>>,
+    collect_fn: Option<TypedFunc<(), ()>>,
     epoch_deadline: u64,
 }
 
@@ -80,6 +81,9 @@ impl WasmRoom {
         let on_dispose_fn = instance
             .get_typed_func::<(), ()>(&mut store, "on_dispose")
             .ok();
+        let collect_fn = instance
+            .get_typed_func::<(), ()>(&mut store, "__collect")
+            .ok();
 
         Ok(Self {
             store,
@@ -93,6 +97,7 @@ impl WasmRoom {
             on_drop_fn,
             on_reconnect_fn,
             on_dispose_fn,
+            collect_fn,
             epoch_deadline,
         })
     }
@@ -147,6 +152,11 @@ impl WasmRoom {
         if let Some(ref f) = self.on_tick_fn {
             self.store.set_epoch_deadline(self.epoch_deadline);
             f.call(&mut self.store, (tick, dt))?;
+        }
+        // If guest exports an AssemblyScript / runtime GC collector, trigger it periodically (e.g. every 10 ticks)
+        if tick % 10 == 0 && let Some(ref gc) = self.collect_fn {
+            self.store.set_epoch_deadline(self.epoch_deadline);
+            let _ = gc.call(&mut self.store, ());
         }
         Ok(())
     }
@@ -226,6 +236,19 @@ impl WasmRoom {
         if let Some(ref f) = self.on_dispose_fn {
             self.store.set_epoch_deadline(self.epoch_deadline);
             f.call(&mut self.store, ())?;
+        }
+        if let Some(ref gc) = self.collect_fn {
+            self.store.set_epoch_deadline(self.epoch_deadline);
+            let _ = gc.call(&mut self.store, ());
+        }
+        Ok(())
+    }
+
+    /// Trigger guest Garbage Collector if exported (`__collect`).
+    pub fn collect_garbage(&mut self) -> Result<(), WasmError> {
+        if let Some(ref gc) = self.collect_fn {
+            self.store.set_epoch_deadline(self.epoch_deadline);
+            gc.call(&mut self.store, ())?;
         }
         Ok(())
     }

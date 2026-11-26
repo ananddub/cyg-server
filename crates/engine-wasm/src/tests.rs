@@ -35,6 +35,38 @@ fn bug17_snapshot_captures_guest_memory_not_only_room_id() {
 }
 
 #[test]
+fn wasm_guest_collect_garbage_and_tick_gc() {
+    let mut cfg = GameConfig::default();
+    cfg.wasm_pooling = false;
+    let rt = WasmRuntime::new(&cfg).expect("runtime");
+
+    let wat = r#"
+        (module
+            (memory (export "memory") 1)
+            (global $gc_runs (mut i32) (i32.const 0))
+            (func (export "__collect")
+                (global.set $gc_runs (i32.add (global.get $gc_runs) (i32.const 1)))
+            )
+            (func (export "on_tick") (param i32 f32)
+                ;; noop
+            )
+        )
+    "#;
+    let _module = rt.compile_and_cache("gc_test", wat.as_bytes()).expect("compile");
+    let pre = rt.get_pre_instance("gc_test").expect("pre");
+    let mut room = WasmRoom::instantiate_pre(&rt, &pre, "room-gc", 1, 4).expect("spawn");
+
+    // Explicit collect_garbage call
+    room.collect_garbage().expect("collect_garbage");
+
+    // Tick 10 triggers periodic GC
+    room.call_on_tick(10, 0.05).expect("on_tick");
+
+    // Dispose also triggers GC
+    room.call_on_dispose().expect("on_dispose");
+}
+
+#[test]
 fn core_wasm_lifecycle_input_and_outbound() {
     let mut cfg = GameConfig::default();
     cfg.wasm_pooling = false;

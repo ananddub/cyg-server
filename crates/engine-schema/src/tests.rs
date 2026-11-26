@@ -221,3 +221,25 @@ fn prod_schema_descriptor_empty_and_truncated_bytes_err() {
     assert!(SchemaDescriptor::decode(&[0x01]).is_err());
     assert!(SchemaDescriptor::decode(&[0xFF, 0xFF, 0xFF]).is_err());
 }
+
+mod prop_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn proptest_lz4_snapshot_roundtrip(raw in prop::collection::vec(any::<u8>(), 0..4096)) {
+            let compressed = compress_snapshot(&raw);
+            let decompressed = decompress_snapshot(&compressed).unwrap();
+            prop_assert_eq!(decompressed, raw);
+        }
+
+        #[test]
+        fn proptest_schema_and_decompress_arbitrary_bytes_never_panics(
+            data in prop::collection::vec(any::<u8>(), 0..512)
+        ) {
+            let _ = SchemaDescriptor::decode(&data);
+            let _ = decompress_snapshot(&data);
+        }
+    }
+}

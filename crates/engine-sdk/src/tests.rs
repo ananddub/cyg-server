@@ -218,3 +218,82 @@ fn map_tracker_emits_reliable_adds_removes_and_unreliable_updates() {
     assert_eq!(units.len(), 1);
     assert!(!units.snapshot().is_empty());
 }
+
+mod prop_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    define_state! {
+        pub struct PropPlayer {
+            pub hp: i32 => reliable,
+            pub x: f32 => unreliable,
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn proptest_envelope_state_and_timed_roundtrip(
+            bytes in prop::collection::vec(any::<u8>(), 0..2048),
+            now_ms in any::<u32>(),
+            seq in any::<u32>(),
+        ) {
+            let enc = encode_state(&bytes);
+            match decode_envelope(&enc) {
+                Some(Envelope::State(got)) => prop_assert_eq!(got, bytes.as_slice()),
+                other => prop_assert!(false, "expected State envelope, got {:?}", other),
+            }
+
+            let enc_timed = encode_state_timed(now_ms, seq, &bytes);
+            match decode_envelope(&enc_timed) {
+                Some(Envelope::StateTimed { s_now_ms, input_seq, payload: got }) => {
+                    prop_assert_eq!(s_now_ms, now_ms);
+                    prop_assert_eq!(input_seq, seq);
+                    prop_assert_eq!(got, bytes.as_slice());
+                }
+                other => prop_assert!(false, "expected StateTimed envelope, got {:?}", other),
+            }
+        }
+
+        #[test]
+        fn proptest_envelope_message_roundtrip_arbitrary_utf8(
+            msg_type in ".{0,64}",
+            payload in prop::collection::vec(any::<u8>(), 0..1024),
+        ) {
+            let enc = encode_message(&msg_type, &payload);
+            match decode_envelope(&enc) {
+                Some(Envelope::Message { msg_type: got_type, payload: got_payload }) => {
+                    prop_assert_eq!(got_type, msg_type.as_str());
+                    prop_assert_eq!(got_payload, payload.as_slice());
+                }
+                other => prop_assert!(false, "expected Message envelope, got {:?}", other),
+            }
+        }
+
+        #[test]
+        fn proptest_decode_envelope_arbitrary_bytes_never_panics(
+            data in prop::collection::vec(any::<u8>(), 0..512)
+        ) {
+            let _ = decode_envelope(&data);
+        }
+
+        #[test]
+        fn proptest_state_tracker_and_map_tracker_split_invariants(
+            ops in prop::collection::vec((0i32..200, -500.0f32..500.0f32), 1..30)
+        ) {
+            let mut tracker = StateTracker::new(PropPlayer { hp: 100, x: 0.0 });
+            for (new_hp, new_x) in ops {
+                let hp_changed = tracker.state.hp != new_hp;
+                let x_changed = tracker.state.x != new_x;
+                tracker.state.hp = new_hp;
+                tracker.state.x = new_x;
+
+                let split = tracker.take_split();
+                prop_assert_eq!(split.reliable.is_some(), hp_changed);
+                prop_assert_eq!(split.unreliable.is_some(), x_changed);
+
+                // Second take_split with no mutations must ALWAYS be empty
+                prop_assert!(tracker.take_split().is_empty());
+            }
+        }
+    }
+}

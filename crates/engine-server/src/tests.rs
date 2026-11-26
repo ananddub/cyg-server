@@ -771,3 +771,149 @@ async fn http_matchmake_create_list_consume_and_refusals() {
 
     server.abort();
 }
+
+mod shuttle_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[test]
+    fn shuttle_server_shutdown_and_bus_drain_coordination() {
+        shuttle::check_random(
+            || {
+                let shutdown = Arc::new(AtomicBool::new(false));
+                let bus = engine_bus::Bus::new(8, 8);
+                let exited = Arc::new(AtomicUsize::new(0));
+
+                let s1 = Arc::clone(&shutdown);
+                let b1 = bus.clone();
+                let e1 = Arc::clone(&exited);
+                let sim = shuttle::thread::spawn(move || {
+                    for _ in 0..8 {
+                        if s1.load(Ordering::Acquire) || b1.is_draining() {
+                            break;
+                        }
+                        shuttle::thread::yield_now();
+                    }
+                    e1.fetch_add(1, Ordering::AcqRel);
+                });
+
+                let s2 = Arc::clone(&shutdown);
+                let b2 = bus.clone();
+                let e2 = Arc::clone(&exited);
+                let net = shuttle::thread::spawn(move || {
+                    for _ in 0..8 {
+                        if s2.load(Ordering::Acquire) || b2.is_draining() {
+                            break;
+                        }
+                        shuttle::thread::yield_now();
+                    }
+                    e2.fetch_add(1, Ordering::AcqRel);
+                });
+
+                shutdown.store(true, Ordering::Release);
+                bus.draining.store(true, Ordering::Release);
+
+                sim.join().unwrap();
+                net.join().unwrap();
+                assert_eq!(exited.load(Ordering::Acquire), 2);
+            },
+            100,
+        );
+    }
+
+    #[test]
+    fn shuttle_shared_config_hot_reload_concurrent_reads() {
+        shuttle::check_random(
+            || {
+                let mut initial = GameConfig::default();
+                initial.tick_rate = 60;
+                let shared = GameHost::boot(initial).unwrap().config;
+
+                let mut readers = Vec::new();
+                for _ in 0..3 {
+                    let s = shared.clone();
+                    readers.push(shuttle::thread::spawn(move || {
+                        let cfg = s.load();
+                        assert!(cfg.tick_rate == 60 || cfg.tick_rate == 128);
+                    }));
+                }
+
+                let sw = shared.clone();
+                let writer = shuttle::thread::spawn(move || {
+                    let mut next = GameConfig::default();
+                    next.tick_rate = 128;
+                    sw.store(Arc::new(next));
+                });
+
+                for r in readers {
+                    r.join().unwrap();
+                }
+                writer.join().unwrap();
+                assert_eq!(shared.load().tick_rate, 128);
+            },
+            100,
+        );
+    }
+
+    #[test]
+    fn shuttle_net_pump_and_sim_bus_bidirectional_handoff() {
+        shuttle::check_random(
+            || {
+                let bus = engine_bus::Bus::new(16, 16);
+                const N: usize = 6;
+
+                let b_net = bus.clone();
+                let net = shuttle::thread::spawn(move || {
+                    for seq in 0..N {
+                        b_net.inputs.push(engine_bus::InputMsg {
+                            player_id: 1,
+                            seq: seq as u16,
+                            payload: [0; 20],
+                            arrival_ns: 0,
+                            via: engine_bus::Via::NativeUdp,
+                        });
+                        shuttle::thread::yield_now();
+                    }
+                    let mut deltas = 0usize;
+                    for _ in 0..12 {
+                        while b_net.deltas.rx.try_recv().is_ok() {
+                            deltas += 1;
+                        }
+                        shuttle::thread::yield_now();
+                    }
+                    deltas
+                });
+
+                let b_sim = bus.clone();
+                let sim = shuttle::thread::spawn(move || {
+                    let mut inputs = 0usize;
+                    for _ in 0..12 {
+                        while b_sim.inputs.rx.try_recv().is_ok() {
+                            inputs += 1;
+                            let _ = b_sim.deltas.tx.try_send(engine_bus::OutFrame {
+                                peer_id: "p1".into(),
+                                bytes: bytes::Bytes::from_static(b"d"),
+                                kind: engine_bus::FrameKind::Unreliable,
+                            });
+                        }
+                        shuttle::thread::yield_now();
+                    }
+                    inputs
+                });
+
+                let mut got_deltas = net.join().unwrap();
+                let mut got_inputs = sim.join().unwrap();
+                while bus.inputs.rx.try_recv().is_ok() {
+                    got_inputs += 1;
+                }
+                while bus.deltas.rx.try_recv().is_ok() {
+                    got_deltas += 1;
+                }
+                assert_eq!(got_inputs + bus.inputs.dropped() as usize, N);
+                assert!(got_deltas <= got_inputs);
+            },
+            100,
+        );
+    }
+}

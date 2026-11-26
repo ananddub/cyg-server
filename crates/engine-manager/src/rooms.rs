@@ -113,7 +113,7 @@ impl RoomRegistry {
         let id = id.into();
         // Atomically reserve a room slot before inserting to prevent max_rooms TOCTOU race.
         self.count
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |c| {
                 if c >= self.max_rooms as usize {
                     None
                 } else {

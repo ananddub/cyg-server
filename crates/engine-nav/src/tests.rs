@@ -76,3 +76,59 @@ fn nav_mesh_2d_trimesh_and_3d_bounds() {
     let nav3 = NavMesh3D::default();
     assert!(!nav3.is_in_bounds([999_999.0, 0.0, 0.0]));
 }
+
+mod prop_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn proptest_nav_grid_path_never_walks_through_solid_walls(
+            w in 2usize..20,
+            h in 2usize..20,
+            bits in prop::collection::vec(0u8..=1u8, 400),
+            sx in 0usize..20,
+            sy in 0usize..20,
+            gx in 0usize..20,
+            gy in 0usize..20,
+        ) {
+            let sx = sx % w;
+            let sy = sy % h;
+            let gx = gx % w;
+            let gy = gy % h;
+            let solid: Vec<u8> = bits.into_iter().take(w * h).collect();
+            let grid = NavGrid2D::new(w, h, solid.clone());
+
+            if let Some(path) = grid.find_path_8dir((sx as i32, sy as i32), (gx as i32, gy as i32)) {
+                prop_assert_eq!(path.first().copied(), Some((sx as i32, sy as i32)));
+                prop_assert_eq!(path.last().copied(), Some((gx as i32, gy as i32)));
+                for &(x, y) in &path {
+                    prop_assert!(x >= 0 && (x as usize) < w);
+                    prop_assert!(y >= 0 && (y as usize) < h);
+                    prop_assert_eq!(solid[y as usize * w + x as usize], 0, "path stepped on solid cell ({}, {})", x, y);
+                }
+                for win in path.windows(2) {
+                    let dx = (win[0].0 - win[1].0).abs();
+                    let dy = (win[0].1 - win[1].1).abs();
+                    prop_assert!(dx <= 1 && dy <= 1, "non-adjacent step: {:?} -> {:?}", win[0], win[1]);
+                }
+            }
+        }
+
+        #[test]
+        fn proptest_nav_grid_out_of_bounds_never_panics(
+            sx in any::<i32>(),
+            sy in any::<i32>(),
+            gx in any::<i32>(),
+            gy in any::<i32>(),
+        ) {
+            let grid = NavGrid2D::new(8, 8, vec![0u8; 64]);
+            let _ = grid.find_path_8dir((sx, sy), (gx, gy));
+        }
+
+        #[test]
+        fn proptest_nav_grid_from_json_arbitrary_str_never_panics(s in ".*") {
+            let _ = NavGrid2D::from_json(&s);
+        }
+    }
+}

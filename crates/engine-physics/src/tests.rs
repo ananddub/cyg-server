@@ -157,3 +157,55 @@ fn json_map_loader_2d_and_3d_with_fixed_step() {
         Err(PhysicsError::Json(_))
     ));
 }
+
+mod prop_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn proptest_physics_3d_dynamic_body_stays_finite(
+            px in -500.0f32..500.0f32,
+            py in -500.0f32..500.0f32,
+            pz in -500.0f32..500.0f32,
+            vx in -100.0f32..100.0f32,
+            vy in -100.0f32..100.0f32,
+            vz in -100.0f32..100.0f32,
+            steps in 1usize..10,
+        ) {
+            let mut w = PhysicsWorld3D::new(Vec3::new(0.0, -9.81, 0.0), 1.0 / 60.0);
+            w.spawn_body(
+                1,
+                BodyKind::Dynamic,
+                Vec3::new(px, py, pz),
+                ColliderShape3D::Ball { radius: 0.5 },
+                false,
+            );
+            w.set_velocity(1, Vec3::new(vx, vy, vz));
+            for _ in 0..steps {
+                w.step();
+            }
+            let pos = w.position(1).unwrap();
+            let vel = w.velocity(1).unwrap();
+            prop_assert!(pos.is_finite(), "position became non-finite: {pos:?}");
+            prop_assert!(vel.is_finite(), "velocity became non-finite: {vel:?}");
+        }
+
+        #[test]
+        fn proptest_physics_2d_and_3d_from_json_arbitrary_str_never_panics(s in ".*") {
+            let _ = PhysicsWorld2D::from_json(&s, 1.0 / 60.0);
+            let _ = PhysicsWorld3D::from_json(&s, 1.0 / 60.0);
+        }
+
+        #[test]
+        fn proptest_physics_3d_step_fixed_accumulator_bounded(
+            dt in 0.005f32..0.05f32,
+            elapsed in 0.0f32..0.5f32,
+        ) {
+            let mut w = PhysicsWorld3D::new(Vec3::new(0.0, -9.81, 0.0), dt);
+            let mut acc = 0.0f32;
+            let _steps = w.step_fixed(&mut acc, elapsed);
+            prop_assert!(acc.is_finite() && acc >= 0.0);
+        }
+    }
+}

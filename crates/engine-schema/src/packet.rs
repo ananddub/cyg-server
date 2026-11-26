@@ -1,0 +1,270 @@
+//! Dynamic `bitcode` field-patch deltas, DirtyMask tracking, reliability splitting, and LZ4 snapshots.
+
+use bitcode::{Decode, Encode};
+use bytes::Bytes;
+
+use crate::descriptor::SchemaDescriptor;
+use crate::error::SchemaError;
+use crate::flags::FieldFlags;
+
+/// Zero-allocation 64-field dirty tracker per entity (1 CPU instruction to mark a field).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DirtyMask(pub u64);
+
+impl DirtyMask {
+    #[inline]
+    pub fn mark(&mut self, field_idx: u8) {
+        if field_idx < 64 {
+            self.0 |= 1u64 << field_idx;
+        }
+    }
+
+    #[inline]
+    pub fn is_dirty(self, field_idx: u8) -> bool {
+        field_idx < 64 && (self.0 & (1u64 << field_idx)) != 0
+    }
+
+    #[inline]
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    #[inline]
+    pub fn clear(&mut self) {
+        self.0 = 0;
+    }
+
+    /// Iterate over all dirty field indices using hardware `trailing_zeros`.
+    pub fn iter_dirty(mut self) -> impl Iterator<Item = u8> {
+        std::iter::from_fn(move || {
+            if self.0 == 0 {
+                None
+            } else {
+                let idx = self.0.trailing_zeros() as u8;
+                self.0 &= self.0 - 1;
+                Some(idx)
+            }
+        })
+    }
+}
+
+/// Dynamic typed field value matching [`crate::descriptor::WireKind`] 1-to-1.
+#[derive(Debug, Clone, PartialEq, Encode, Decode)]
+pub enum WireValue {
+    Bool(bool),
+    I8(i8),
+    U8(u8),
+    I16(i16),
+    U16(u16),
+    I32(i32),
+    U32(u32),
+    F32(f32),
+    Vec2([f32; 2]),
+    Vec3([f32; 3]),
+    Str(String),
+    Bytes(Vec<u8>),
+}
+
+/// Scalar or collection patch operation for a schema field.
+#[derive(Debug, Clone, PartialEq, Encode, Decode)]
+pub enum PatchOp {
+    Set(WireValue),
+    MapSet { key: String, value: WireValue },
+    MapRemove { key: String },
+    ArrayPush(WireValue),
+    ArrayRemove { index: u32 },
+}
+
+/// Single changed field on an entity, addressed by schema field index.
+#[derive(Debug, Clone, PartialEq, Encode, Decode)]
+pub struct FieldPatch {
+    pub field_idx: u8,
+    pub op: PatchOp,
+}
+
+/// All changed fields for a single entity in the current tick.
+#[derive(Debug, Clone, PartialEq, Encode, Decode)]
+pub struct EntityPatch {
+    pub entity_id: u32,
+    pub patches: Vec<FieldPatch>,
+}
+
+/// Tick-level dynamic delta batch for any SaaS game schema.
+#[derive(Debug, Clone, PartialEq, Encode, Decode)]
+pub struct DynamicDeltaBatch {
+    pub tick: u64,
+    pub ack_seq: u32,
+    pub updated: Vec<EntityPatch>,
+    pub removed: Vec<u32>,
+}
+
+/// Result of splitting a delta batch into Reliable (gameplay/state) and Unreliable (positions) lanes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SplitDeltaBatch {
+    pub reliable: DynamicDeltaBatch,
+    pub unreliable: DynamicDeltaBatch,
+}
+
+/// Split a [`DynamicDeltaBatch`] by value into Reliable and Unreliable lanes with **zero clones**.
+pub fn split_by_reliability(
+    batch: DynamicDeltaBatch,
+    desc: &SchemaDescriptor,
+) -> SplitDeltaBatch {
+    let mut reliable_entities = Vec::with_capacity(batch.updated.len());
+    let mut unreliable_entities = Vec::with_capacity(batch.updated.len());
+
+    for ent in batch.updated {
+        let mut rel = Vec::new();
+        let mut unrel = Vec::new();
+        for p in ent.patches {
+            if desc.field_flags(p.field_idx).contains(FieldFlags::UNRELIABLE) {
+                unrel.push(p);
+            } else {
+                rel.push(p);
+            }
+        }
+        if !rel.is_empty() {
+            reliable_entities.push(EntityPatch {
+                entity_id: ent.entity_id,
+                patches: rel,
+            });
+        }
+        if !unrel.is_empty() {
+            unreliable_entities.push(EntityPatch {
+                entity_id: ent.entity_id,
+                patches: unrel,
+            });
+        }
+    }
+
+    SplitDeltaBatch {
+        reliable: DynamicDeltaBatch {
+            tick: batch.tick,
+            ack_seq: batch.ack_seq,
+            updated: reliable_entities,
+            removed: batch.removed,
+        },
+        unreliable: DynamicDeltaBatch {
+            tick: batch.tick,
+            ack_seq: batch.ack_seq,
+            updated: unreliable_entities,
+            removed: Vec::new(),
+        },
+    }
+}
+
+/// Partition a [`DynamicDeltaBatch`] into `(public_broadcast, owner_only_for_entity)`.
+/// Public fields encode once for the whole room; `OWNER_ONLY` fields stay hidden from other clients.
+pub fn partition_owner_fields(
+    batch: &DynamicDeltaBatch,
+    desc: &SchemaDescriptor,
+    owner_entity_id: u32,
+) -> (DynamicDeltaBatch, DynamicDeltaBatch) {
+    let mut public_entities = Vec::new();
+    let mut owner_entities = Vec::new();
+
+    for ent in &batch.updated {
+        let mut pub_patches = Vec::new();
+        let mut priv_patches = Vec::new();
+        for p in &ent.patches {
+            let flags = desc.field_flags(p.field_idx);
+            if flags.contains(FieldFlags::PRIVATE) {
+                continue;
+            }
+            if flags.contains(FieldFlags::OWNER_ONLY) {
+                if ent.entity_id == owner_entity_id {
+                    priv_patches.push(p.clone());
+                }
+            } else {
+                pub_patches.push(p.clone());
+            }
+        }
+        if !pub_patches.is_empty() {
+            public_entities.push(EntityPatch {
+                entity_id: ent.entity_id,
+                patches: pub_patches,
+            });
+        }
+        if !priv_patches.is_empty() {
+            owner_entities.push(EntityPatch {
+                entity_id: ent.entity_id,
+                patches: priv_patches,
+            });
+        }
+    }
+
+    (
+        DynamicDeltaBatch {
+            tick: batch.tick,
+            ack_seq: batch.ack_seq,
+            updated: public_entities,
+            removed: batch.removed.clone(),
+        },
+        DynamicDeltaBatch {
+            tick: batch.tick,
+            ack_seq: batch.ack_seq,
+            updated: owner_entities,
+            removed: Vec::new(),
+        },
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Encode, Decode)]
+pub enum WireMessage {
+    /// Opaque customer-defined input payload routed straight to the room's WASM `on_input`.
+    Input { seq: u32, payload: Vec<u8> },
+    /// Dynamic field-index delta sync (works for any game without server rebuild).
+    Delta(DynamicDeltaBatch),
+    /// Named custom game event.
+    Event { name: String, payload: Vec<u8> },
+    /// LZ4-compressed full room snapshot.
+    SnapshotCompressed(Vec<u8>),
+}
+
+/// Reusable scratch encoder that avoids heap allocations across 128Hz ticks.
+#[derive(Default)]
+pub struct WireEncoder {
+    buf: bitcode::Buffer,
+}
+
+impl WireEncoder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Encode into the reusable internal buffer (zero heap reallocations after warmup).
+    #[inline]
+    pub fn encode(&mut self, msg: &WireMessage) -> &[u8] {
+        self.buf.encode(msg)
+    }
+
+    /// Encode into a shared `Bytes` frame ready for `engine-bus`.
+    #[inline]
+    pub fn encode_bytes(&mut self, msg: &WireMessage) -> Bytes {
+        Bytes::copy_from_slice(self.buf.encode(msg))
+    }
+}
+
+/// Encode any [`WireMessage`] into compact `bitcode` bytes wrapped in zero-copy `Bytes`.
+#[inline]
+pub fn encode_wire(msg: &WireMessage) -> Bytes {
+    Bytes::from(bitcode::encode(msg))
+}
+
+/// Decode a `bitcode` byte slice into a [`WireMessage`].
+#[inline]
+pub fn decode_wire(bytes: &[u8]) -> Result<WireMessage, SchemaError> {
+    Ok(bitcode::decode(bytes)?)
+}
+
+/// Compress a large state snapshot using fast `lz4_flex` with prepended uncompressed size.
+#[inline]
+pub fn compress_snapshot(raw: &[u8]) -> Vec<u8> {
+    lz4_flex::compress_prepend_size(raw)
+}
+
+/// Decompress an LZ4 snapshot created by [`compress_snapshot`].
+#[inline]
+pub fn decompress_snapshot(compressed: &[u8]) -> Result<Vec<u8>, SchemaError> {
+    Ok(lz4_flex::decompress_size_prepended(compressed)?)
+}

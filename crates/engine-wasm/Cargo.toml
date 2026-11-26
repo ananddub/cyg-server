@@ -1,0 +1,26 @@
+[package]
+name = "engine-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Wasmtime sandbox runtime, pooling allocator, epoch watchdog, and full engine host bridges"
+
+[dependencies]
+blake3 = "1"
+engine-config = { path = "../engine-config" }
+engine-core = { path = "../engine-core" }
+engine-nav = { path = "../engine-nav" }
+engine-physics = { path = "../engine-physics" }
+engine-spatial = { path = "../engine-spatial" }
+glam = "0.32"
+lz4_flex = "0.11"
+parking_lot = "0.12"
+rustc-hash = "2"
+smallvec = "1"
+thiserror = "2.0.21"
+tracing = "0.1"
+wasmtime = "50.0.0"
+
+[dev-dependencies]
+shuttle = "0.8"
+wat = "1"

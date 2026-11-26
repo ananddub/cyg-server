@@ -1,0 +1,24 @@
+[package]
+name = "cyg-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared CYG client core (C-ABI .so/.dll/.dylib for Godot/Unity/Unreal + wasm32 for Web)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+arrayvec = "0.7"
+bytemuck = { version = "1", features = ["derive"] }
+rustc-hash = "2"
+smallvec = "1"
+smol_str = "0.3"
+
+[build-dependencies]
+csbindgen = "1"
+
+[dev-dependencies]
+proptest = "1"
+tokio = { version = "1", features = ["rt", "macros", "time"] }
+turmoil = "0.6"

@@ -1,0 +1,7 @@
+/target/
+**/*.rs.bk
+**/*.cwasm
+.env
+*.log
+.DS_Store
+fuzz/target/

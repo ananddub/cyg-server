@@ -1,0 +1,61 @@
+[package]
+name = "cyg-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dev-dependencies]
+bytes = "1"
+criterion = { version = "0.5", features = ["html_reports"] }
+cyg-client = { path = "../cyg-client" }
+engine-bus = { path = "../engine-bus" }
+engine-config = { path = "../engine-config" }
+engine-core = { path = "../engine-core" }
+engine-manager = { path = "../engine-manager" }
+engine-nav = { path = "../engine-nav" }
+engine-physics = { path = "../engine-physics" }
+engine-spatial = { path = "../engine-spatial" }
+engine-voice = { path = "../engine-voice" }
+engine-wasm = { path = "../engine-wasm" }
+engine-webrtc-protocol = { path = "../engine-webrtc-protocol" }
+glam = "0.32"
+
+[[bench]]
+name = "sdk_client"
+harness = false
+
+[[bench]]
+name = "protocol"
+harness = false
+
+[[bench]]
+name = "spatial"
+harness = false
+
+[[bench]]
+name = "voice"
+harness = false
+
+[[bench]]
+name = "nav"
+harness = false
+
+[[bench]]
+name = "wasm"
+harness = false
+
+[[bench]]
+name = "bus"
+harness = false
+
+[[bench]]
+name = "manager"
+harness = false
+
+[[bench]]
+name = "physics"
+harness = false
+
+[[bench]]
+name = "core"
+harness = false

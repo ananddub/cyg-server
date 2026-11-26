@@ -1,0 +1,14 @@
+[package]
+name = "engine-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Guest-side CYG game SDK for writing Core WASM rooms (Rust -> wasm32-unknown-unknown)"
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+postcard = { version = "1", features = ["alloc"] }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+proptest = "1"

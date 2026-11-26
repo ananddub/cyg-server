@@ -1,0 +1,60 @@
+[workspace]
+resolver = "2"
+members = [
+    ".",
+    "crates/engine-bus",
+    "crates/engine-config",
+    "crates/engine-schema",
+    "crates/engine-webrtc-protocol",
+    "crates/engine-spatial",
+    "crates/engine-voice",
+    "crates/engine-nav",
+    "crates/engine-physics",
+    "crates/engine-core",
+    "crates/engine-wasm",
+    "crates/engine-signaling",
+    "crates/engine-net",
+    "crates/engine-manager",
+    "crates/engine-server",
+    "crates/engine-sdk",
+    "crates/cyg-client",
+    "crates/cyg-loadtest",
+    "crates/cyg-bench",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+derive_more = { version = "2", features = ["from", "into", "display", "deref", "add"] }
+smart-default = "0.7"
+strum = { version = "0.26", features = ["derive"] }
+
+[package]
+name = "cyg-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+mimalloc = "0.1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { version = "1", features = ["full"] }
+engine-server = { path = "crates/engine-server" }
+engine-core = { path = "crates/engine-core" }
+engine-bus = { path = "crates/engine-bus" }
+engine-config = { path = "crates/engine-config" }
+engine-manager = { path = "crates/engine-manager" }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

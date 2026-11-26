@@ -1,0 +1,24 @@
+//! Top-level server boot and runtime error types.
+
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum ServerError {
+    #[error("configuration error: {0}")]
+    Config(#[from] engine_config::ConfigError),
+
+    #[error("wasm runtime error: {0}")]
+    Wasm(#[from] engine_wasm::WasmError),
+
+    #[error("network error: {0}")]
+    Net(#[from] engine_net::NetError),
+
+    #[error("manager error: {0}")]
+    Manager(#[from] engine_manager::ManagerError),
+
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("security audit failed with {0} weak/placeholder secret(s) on public bind")]
+    SecurityAudit(usize),
+}

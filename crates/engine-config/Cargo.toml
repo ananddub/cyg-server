@@ -1,0 +1,19 @@
+[package]
+name = "engine-config"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Game server and runtime configuration using layered Figment + Serde schemas"
+
+[dependencies]
+arc-swap = "1"
+figment = { version = "0.10", features = ["toml", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+smart-default.workspace = true
+strum.workspace = true
+thiserror = "2"
+toml = "0.8"
+
+[dev-dependencies]
+figment = { version = "0.10", features = ["toml", "env", "test"] }

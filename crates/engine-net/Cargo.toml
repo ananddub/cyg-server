@@ -1,0 +1,28 @@
+[package]
+name = "engine-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure sync/sans-I/O multi-transport network plane: mio UDP/WS, Reliable UDP ARQ, str0m WebRTC, quinn-proto QUIC"
+
+[dependencies]
+bytes = "1.12.1"
+engine-webrtc-protocol = { path = "../engine-webrtc-protocol" }
+libc = "0.2"
+mio = { version = "1.2.4", features = ["net", "os-poll"] }
+quinn-proto = "0.11"
+quinn-udp = "0.5"
+rcgen = "0.14.10"
+rustc-hash = "2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "log"] }
+socket2 = { version = "0.6.5", features = ["all"] }
+str0m = "0.24.1"
+thiserror = "2"
+tungstenite = "0.29"
+
+[dev-dependencies]
+loom = "0.7"
+proptest = "1"
+shuttle = "0.8"
+tokio = { version = "1", features = ["rt", "macros", "time", "io-util"] }
+turmoil = "0.6"

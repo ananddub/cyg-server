@@ -1,0 +1,21 @@
+[package]
+name = "engine-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core game loop, timing, sessions, rate-limiting, rewind, and ECS state traits"
+
+[dependencies]
+bevy_ecs = { version = "0.15", default-features = false }
+derive_more.workspace = true
+glam = "0.32"
+governor = "0.8"
+quanta = "0.12"
+rand = { version = "0.8", default-features = false }
+rand_chacha = "0.3"
+rand_seeder = "0.3"
+ringbuffer = "0.15"
+rustc-hash = "2"
+smallvec = "1"
+smol_str = "0.3"
+spin_sleep = "1"

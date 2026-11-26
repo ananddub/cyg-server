@@ -1,0 +1,152 @@
+use oneshot::Sender;
+use serde::{Deserialize, Serialize};
+use smol_str::SmolStr;
+use crate::init::frames::PeerId;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RoomPhase {
+    Created,
+    #[default]
+    Active,
+    Hibernating,
+    Closed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MatchFinished {
+    pub room: SmolStr,
+    pub game_id: String,
+    pub end_reason: String,
+    pub start_at_unix: i64,
+    pub ended_at_unix: i64,
+    pub ticks: i64,
+    pub peak_players: i64,
+    pub snapshot_seq: i64,
+    pub result: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RoomSnapshot {
+    pub room: SmolStr,
+    pub backend: String,
+    pub seq: i64,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub struct SnapshotFetch {
+    pub room: SmolStr,
+    pub reply: Sender<Option<RoomSnapshot>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RoomOwnership {
+    pub room: SmolStr,
+    pub node: String,
+    pub game: String,
+    pub state: RoomPhase,
+    pub peer: i64,
+    pub tick: i64,
+    pub snapshot_seq: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StatWrite {
+    pub room: SmolStr,
+    pub write_id: String,
+    pub tick: i64,
+    pub seat: i64,
+    pub stat: String,
+    pub delta: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SeatUpdate {
+    pub room: SmolStr,
+    pub seat: i64,
+    pub user_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReloadKind {
+    Upload,
+    Rollback,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WasmReload {
+    pub game_id: String,
+    pub game_key: String,
+    pub version: i32,
+    pub sha256: String,
+    pub bytes: Vec<u8>,
+    pub kind: ReloadKind,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MapReload {
+    pub game_key: String,
+    pub version: i32,
+    pub format: String,
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct SettingsReload {
+    pub tick_rate: u32,
+}
+
+#[derive(Debug)]
+pub enum SimCommand {
+    BindPeer {
+        peer_id: PeerId,
+        room: SmolStr,
+        reply: Sender<i64>,
+    },
+    DropPeer {
+        peer_id: PeerId,
+    },
+    Event {
+        room: SmolStr,
+        target: Option<PeerId>,
+        bytes: Vec<u8>,
+    },
+    PeerRtt {
+        peer_id: PeerId,
+        rtt_ms: f32,
+        jitter_ms: f32,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum VoiceCommand {
+    JoinRoom {
+        peer_id: PeerId,
+        room: SmolStr,
+    },
+    LeaveRoom {
+        peer_id: PeerId,
+        room: SmolStr,
+    },
+    SetPosition {
+        peer_id: PeerId,
+        pos: [f32; 3],
+    },
+    SetGlobalMute {
+        peer_id: PeerId,
+        muted: bool,
+    },
+    SetDeafened {
+        peer_id: PeerId,
+        deafened: bool,
+    },
+    SetPeerMute {
+        listener: PeerId,
+        speaker: PeerId,
+        muted: bool,
+    },
+    DropRoom {
+        room: SmolStr,
+    },
+}

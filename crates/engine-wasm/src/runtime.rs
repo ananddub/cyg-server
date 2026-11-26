@@ -1,0 +1,152 @@
+//! Shared `wasmtime::Engine`, pooling allocator, epoch watchdog, and Core WASM `Module` cache.
+
+use std::path::Path;
+
+use engine_config::{FeaturesConfig, GameConfig};
+use parking_lot::RwLock;
+use rustc_hash::FxHashMap;
+use wasmtime::{
+    Config, Engine, InstanceAllocationStrategy, InstancePre, Linker, Module, OptLevel,
+    PoolingAllocationConfig,
+};
+
+use crate::error::WasmError;
+use crate::host::register_core_host;
+use crate::state::HostState;
+
+pub struct WasmRuntime {
+    pub engine: Engine,
+    pub linker: Linker<HostState>,
+    max_memory_bytes: usize,
+    features: FeaturesConfig,
+    rewind_history_ticks: usize,
+    modules: RwLock<FxHashMap<String, Module>>,
+    pre_instances: RwLock<FxHashMap<String, InstancePre<HostState>>>,
+}
+
+impl WasmRuntime {
+    pub fn new(cfg: &GameConfig) -> Result<Self, WasmError> {
+        let mut wasmtime_cfg = Config::new();
+        wasmtime_cfg.epoch_interruption(true);
+        wasmtime_cfg.cranelift_opt_level(OptLevel::Speed);
+        wasmtime_cfg.wasm_simd(true);
+        wasmtime_cfg.wasm_gc(true);
+        wasmtime_cfg.wasm_component_model(false);
+
+        let max_bytes = (cfg.wasm_max_memory_mb.max(1) as usize) * 1024 * 1024;
+        if cfg.wasm_pooling {
+            let mut pool = PoolingAllocationConfig::default();
+            let max_rooms = cfg.max_rooms.max(1) as u32;
+            pool.total_core_instances(max_rooms);
+            pool.total_memories(max_rooms);
+            pool.total_tables(max_rooms);
+            pool.max_memory_size(max_bytes);
+            wasmtime_cfg.allocation_strategy(InstanceAllocationStrategy::Pooling(pool));
+        }
+
+        let engine = Engine::new(&wasmtime_cfg)?;
+        let mut linker = Linker::new(&engine);
+        register_core_host(&mut linker)?;
+
+        Ok(Self {
+            engine,
+            linker,
+            max_memory_bytes: max_bytes,
+            features: cfg.features,
+            rewind_history_ticks: cfg.netcode.rollback.history_ticks as usize,
+            modules: RwLock::new(FxHashMap::default()),
+            pre_instances: RwLock::new(FxHashMap::default()),
+        })
+    }
+
+    #[inline]
+    pub fn max_memory_bytes(&self) -> usize {
+        self.max_memory_bytes
+    }
+
+    #[inline]
+    pub fn features(&self) -> FeaturesConfig {
+        self.features
+    }
+
+    #[inline]
+    pub fn rewind_history_ticks(&self) -> usize {
+        self.rewind_history_ticks
+    }
+
+    fn cache_module(&self, key: &str, module: Module) -> Result<Module, WasmError> {
+        let pre = self.linker.instantiate_pre(&module)?;
+        self.modules.write().insert(key.to_string(), module.clone());
+        self.pre_instances.write().insert(key.to_string(), pre);
+        Ok(module)
+    }
+
+    /// Compile a Core WASM binary/WAT once and cache `InstancePre` for microsecond room spawn.
+    pub fn compile_and_cache(&self, key: &str, wasm_bytes: &[u8]) -> Result<Module, WasmError> {
+        let module = Module::new(&self.engine, wasm_bytes)?;
+        self.cache_module(key, module)
+    }
+
+    pub fn get_module(&self, key: &str) -> Option<Module> {
+        self.modules.read().get(key).cloned()
+    }
+
+    pub fn get_pre_instance(&self, key: &str) -> Option<InstancePre<HostState>> {
+        self.pre_instances.read().get(key).cloned()
+    }
+
+    /// Export a cached compiled `Module` as `.cwasm` bytes for instant 0ms boot on restart.
+    pub fn serialize_module(&self, key: &str) -> Result<Option<Vec<u8>>, WasmError> {
+        let guard = self.modules.read();
+        let Some(module) = guard.get(key) else {
+            return Ok(None);
+        };
+        Ok(Some(module.serialize()?))
+    }
+
+    /// Load trusted `.cwasm` bytes previously produced by [`Self::serialize_module`].
+    ///
+    /// # Safety
+    /// `cwasm_bytes` must come from a trusted `Module::serialize` call on this Wasmtime version.
+    pub unsafe fn load_precompiled(
+        &self,
+        key: &str,
+        cwasm_bytes: &[u8],
+    ) -> Result<Module, WasmError> {
+        let module = unsafe { Module::deserialize(&self.engine, cwasm_bytes)? };
+        self.cache_module(key, module)
+    }
+
+    /// Load pre-compiled `.cwasm` keyed by `blake3(wasm_bytes)`, or compile and persist it.
+    ///
+    /// # Safety
+    /// Any pre-existing `.cwasm` file must be a trusted artifact from this Wasmtime version.
+    pub unsafe fn compile_or_load_cached(
+        &self,
+        key: &str,
+        wasm_bytes: &[u8],
+        cache_path: &Path,
+    ) -> Result<Module, WasmError> {
+        let hash = blake3::hash(wasm_bytes).to_hex();
+        let hashed_path = cache_path.with_extension(format!("{}.cwasm", &hash[..16]));
+        if hashed_path.exists()
+            && let Ok(module) = unsafe { Module::deserialize_file(&self.engine, &hashed_path) }
+        {
+            return self.cache_module(key, module);
+        }
+        let module = self.compile_and_cache(key, wasm_bytes)?;
+        if let Ok(serialized) = module.serialize() {
+            if let Some(parent) = hashed_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(&hashed_path, serialized);
+        }
+        Ok(module)
+    }
+
+    /// Advance the global epoch counter (called periodically by watchdog thread).
+    #[inline]
+    pub fn tick_epoch(&self) {
+        self.engine.increment_epoch();
+    }
+}

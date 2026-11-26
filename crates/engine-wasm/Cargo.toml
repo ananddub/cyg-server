@@ -22,4 +22,5 @@ tracing = "0.1"
 wasmtime = "50.0.0"
 
 [dev-dependencies]
+shuttle = "0.8"
 wat = "1"

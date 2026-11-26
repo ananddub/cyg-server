@@ -520,3 +520,174 @@ defineRoom("relay", (): Room => new RelayRoom());
         [0x02, 4, 0, b'p', b'o', b'n', b'g', b'o', b'k']
     );
 }
+
+mod shuttle_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn minimal_room_wasm() -> Vec<u8> {
+        wat::parse_str(
+            r#"
+            (module
+              (memory (export "memory") 1)
+              (func (export "on_create"))
+              (func (export "on_join") (param i32))
+              (func (export "on_tick") (param i32 f32))
+            )
+            "#,
+        )
+        .unwrap()
+    }
+
+    fn test_runtime() -> Arc<WasmRuntime> {
+        let mut cfg = GameConfig::default();
+        cfg.wasm_pooling = false;
+        Arc::new(WasmRuntime::new(&cfg).unwrap())
+    }
+
+    fn run_shuttle<F>(f: F)
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        let mut cfg = shuttle::Config::new();
+        cfg.stack_size = 2 * 1024 * 1024;
+        let scheduler = shuttle::scheduler::RandomScheduler::new(10);
+        shuttle::Runner::new(scheduler, cfg).run(f);
+    }
+
+    #[test]
+    fn shuttle_wasm_concurrent_compile_and_get_module() {
+        let wasm = Arc::new(minimal_room_wasm());
+        run_shuttle(move || {
+                let rt = test_runtime();
+                let mut handles = Vec::new();
+
+                for _ in 0..2 {
+                    let r = Arc::clone(&rt);
+                    let w = Arc::clone(&wasm);
+                    handles.push(shuttle::thread::spawn(move || {
+                        r.compile_and_cache("arena", &w).unwrap();
+                    }));
+                }
+
+                for _ in 0..3 {
+                    let r = Arc::clone(&rt);
+                    handles.push(shuttle::thread::spawn(move || {
+                        let _ = r.get_module("arena");
+                        shuttle::thread::yield_now();
+                        let _ = r.get_pre_instance("arena");
+                    }));
+                }
+
+                for h in handles {
+                    h.join().unwrap();
+                }
+                assert!(rt.get_module("arena").is_some());
+                assert!(rt.get_pre_instance("arena").is_some());
+        });
+    }
+
+    #[test]
+    fn shuttle_wasm_concurrent_serialize_and_recompile() {
+        let wasm = Arc::new(minimal_room_wasm());
+        run_shuttle(move || {
+                let rt = test_runtime();
+                rt.compile_and_cache("arena", &wasm).unwrap();
+
+                let r1 = Arc::clone(&rt);
+                let w1 = Arc::clone(&wasm);
+                let writer = shuttle::thread::spawn(move || {
+                    r1.compile_and_cache("arena", &w1).unwrap();
+                });
+
+                let r2 = Arc::clone(&rt);
+                let reader = shuttle::thread::spawn(move || {
+                    let bytes = r2.serialize_module("arena").unwrap();
+                    assert!(bytes.is_some());
+                    assert!(!bytes.unwrap().is_empty());
+                });
+
+                writer.join().unwrap();
+                reader.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn shuttle_wasm_epoch_watchdog_concurrent_with_room_ticks() {
+        let wasm = Arc::new(minimal_room_wasm());
+        run_shuttle(move || {
+                let rt = test_runtime();
+                let module = rt.compile_and_cache("arena", &wasm).unwrap();
+
+                let r_wd = Arc::clone(&rt);
+                let watchdog = shuttle::thread::spawn(move || {
+                    for _ in 0..4 {
+                        r_wd.tick_epoch();
+                        shuttle::thread::yield_now();
+                    }
+                });
+
+                let r_sim = Arc::clone(&rt);
+                let m_sim = module.clone();
+                let sim = shuttle::thread::spawn(move || {
+                    let mut room =
+                        WasmRoom::instantiate(&r_sim, &m_sim, "arena", 1, 8).unwrap();
+                    room.call_on_create().unwrap();
+                    room.call_on_tick(1, 0.016).unwrap();
+                });
+
+                watchdog.join().unwrap();
+                sim.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn shuttle_wasm_concurrent_room_instantiation_isolated() {
+        let wasm = Arc::new(minimal_room_wasm());
+        run_shuttle(move || {
+                let rt = test_runtime();
+                let module = rt.compile_and_cache("arena", &wasm).unwrap();
+
+                let mut handles = Vec::new();
+                for i in 0..3 {
+                    let r = Arc::clone(&rt);
+                    let m = module.clone();
+                    handles.push(shuttle::thread::spawn(move || {
+                        let mut room =
+                            WasmRoom::instantiate(&r, &m, &format!("room_{i}"), i as u64 + 1, 8)
+                                .unwrap();
+                        room.call_on_create().unwrap();
+                        room.call_on_join(1).unwrap();
+                    }));
+                }
+
+                for h in handles {
+                    h.join().unwrap();
+                }
+        });
+    }
+
+    #[test]
+    fn shuttle_wasm_concurrent_hot_reload_multiple_keys() {
+        let wasm = Arc::new(minimal_room_wasm());
+        run_shuttle(move || {
+                let rt = test_runtime();
+                let mut handles = Vec::new();
+
+                for i in 0..4 {
+                    let r = Arc::clone(&rt);
+                    let w = Arc::clone(&wasm);
+                    handles.push(shuttle::thread::spawn(move || {
+                        let key = format!("mod_{}", i % 2);
+                        r.compile_and_cache(&key, &w).unwrap();
+                        shuttle::thread::yield_now();
+                        assert!(r.get_module(&key).is_some());
+                    }));
+                }
+
+                for h in handles {
+                    h.join().unwrap();
+                }
+        });
+    }
+}

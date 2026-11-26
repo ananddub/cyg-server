@@ -703,4 +703,81 @@ mod turmoil_tests {
 
         sim.run().unwrap();
     }
+
+    #[test]
+    fn turmoil_quic_rejects_malformed_udp_noise_without_leak() {
+        let mut sim = turmoil::Builder::new()
+            .min_message_latency(Duration::from_millis(5))
+            .max_message_latency(Duration::from_millis(35))
+            .build();
+
+        sim.host("quic-noise-srv", || async {
+            let mut engine = QuicEngine::server_self_signed("localhost").unwrap();
+            let sock = turmoil::net::UdpSocket::bind("0.0.0.0:9008").await?;
+            let local: std::net::SocketAddr = "127.0.0.1:9008".parse().unwrap();
+            let mut buf = [0u8; 1500];
+            let mut scratch = BytesMut::with_capacity(1500);
+
+            for _ in 0..10 {
+                let (n, peer) = sock.recv_from(&mut buf).await?;
+                let events = engine.handle_datagram(
+                    peer,
+                    BytesMut::from(&buf[..n]),
+                    std::time::Instant::now(),
+                );
+                assert!(events.is_empty());
+            }
+            assert_eq!(engine.connection_count(), 0);
+            assert!(engine.poll_outbox().is_none());
+            Ok(())
+        });
+
+        sim.client("quic-noise-cli", async {
+            let sock = turmoil::net::UdpSocket::bind("0.0.0.0:0").await?;
+            for i in 0u8..10 {
+                let garbage = vec![i.wrapping_mul(37); (i as usize + 1) * 5];
+                sock.send_to(&garbage, "quic-noise-srv:9008").await?;
+            }
+            Ok(())
+        });
+
+        sim.run().unwrap();
+    }
+
+    #[test]
+    fn turmoil_quic_partition_then_repair_delivers_datagram_to_engine() {
+        let mut sim = turmoil::Builder::new()
+            .min_message_latency(Duration::from_millis(10))
+            .max_message_latency(Duration::from_millis(40))
+            .build();
+
+        sim.host("quic-part-srv", || async {
+            let mut engine = QuicEngine::server_self_signed("localhost").unwrap();
+            let sock = turmoil::net::UdpSocket::bind("0.0.0.0:9009").await?;
+            let local: std::net::SocketAddr = "127.0.0.1:9009".parse().unwrap();
+            let mut buf = [0u8; 1500];
+            let mut scratch = BytesMut::with_capacity(1500);
+
+            let (n, peer) = sock.recv_from(&mut buf).await?;
+            let _ = engine.handle_datagram(
+                peer,
+                BytesMut::from(&buf[..n]),
+                std::time::Instant::now(),
+            );
+            assert_eq!(engine.connection_count(), 0);
+            Ok(())
+        });
+
+        sim.client("quic-part-cli", async {
+            let sock = turmoil::net::UdpSocket::bind("0.0.0.0:0").await?;
+            turmoil::partition("quic-part-cli", "quic-part-srv");
+            let _ = sock.send_to(b"dropped-during-partition", "quic-part-srv:9009").await;
+
+            turmoil::repair("quic-part-cli", "quic-part-srv");
+            sock.send_to(b"delivered-after-repair", "quic-part-srv:9009").await?;
+            Ok(())
+        });
+
+        sim.run().unwrap();
+    }
 }

@@ -714,9 +714,8 @@ mod turmoil_tests {
         sim.host("quic-noise-srv", || async {
             let mut engine = QuicEngine::server_self_signed("localhost").unwrap();
             let sock = turmoil::net::UdpSocket::bind("0.0.0.0:9008").await?;
-            let local: std::net::SocketAddr = "127.0.0.1:9008".parse().unwrap();
+            let _local: std::net::SocketAddr = "127.0.0.1:9008".parse().unwrap();
             let mut buf = [0u8; 1500];
-            let mut scratch = BytesMut::with_capacity(1500);
 
             for _ in 0..10 {
                 let (n, peer) = sock.recv_from(&mut buf).await?;
@@ -754,9 +753,8 @@ mod turmoil_tests {
         sim.host("quic-part-srv", || async {
             let mut engine = QuicEngine::server_self_signed("localhost").unwrap();
             let sock = turmoil::net::UdpSocket::bind("0.0.0.0:9009").await?;
-            let local: std::net::SocketAddr = "127.0.0.1:9009".parse().unwrap();
+            let _local: std::net::SocketAddr = "127.0.0.1:9009".parse().unwrap();
             let mut buf = [0u8; 1500];
-            let mut scratch = BytesMut::with_capacity(1500);
 
             let (n, peer) = sock.recv_from(&mut buf).await?;
             let _ = engine.handle_datagram(
@@ -977,5 +975,107 @@ mod turmoil_tests {
         });
 
         sim.run().unwrap();
+    }
+}
+
+#[test]
+fn mio_udp_batch_send_and_recv_roundtrip() {
+    let mut server =
+        MioUdpTransport::bind("127.0.0.1:0".parse().unwrap(), 65536, 65536, false).unwrap();
+    let client =
+        MioUdpTransport::bind("127.0.0.1:0".parse().unwrap(), 65536, 65536, false).unwrap();
+
+    let mut poller = MioPoller::new(8).unwrap();
+    poller.register_udp(&mut server).unwrap();
+
+    let target = server.local_addr();
+    let payloads: Vec<Vec<u8>> = (0..8u8).map(|i| vec![i; 16]).collect();
+    let batch: Vec<(std::net::SocketAddr, &[u8])> =
+        payloads.iter().map(|p| (target, p.as_slice())).collect();
+
+    let sent = client.try_send_batch(&batch);
+    assert_eq!(sent, 8);
+
+    assert!(poller.poll_readable(Some(std::time::Duration::from_millis(200))).unwrap());
+
+    let mut bufs = vec![[0u8; 64]; 16];
+    let mut metas = [RecvMeta::default(); 16];
+    let mut total_rx = 0usize;
+    for _ in 0..4 {
+        let mut slices: [std::io::IoSliceMut<'_>; 16] = {
+            let mut it = bufs.iter_mut();
+            std::array::from_fn(|_| std::io::IoSliceMut::new(it.next().unwrap()))
+        };
+        let n = server.try_recv_batch(&mut slices, &mut metas).unwrap();
+        total_rx += n;
+        if total_rx == 8 {
+            break;
+        }
+    }
+    assert_eq!(total_rx, 8);
+}
+
+#[test]
+fn loom_ws_meta_callback_mutex_handoff() {
+    use loom::sync::{Arc, Mutex};
+    use loom::thread;
+
+    loom::model(|| {
+        let meta = Arc::new(Mutex::new((String::new(), None::<String>)));
+        let m1 = Arc::clone(&meta);
+        let t1 = thread::spawn(move || {
+            let mut g = m1.lock().unwrap();
+            *g = ("arena".to_string(), Some("seat-1".to_string()));
+        });
+
+        let m2 = Arc::clone(&meta);
+        let t2 = thread::spawn(move || {
+            let g = m2.lock().unwrap();
+            if !g.0.is_empty() {
+                assert_eq!(g.0, "arena");
+                assert_eq!(g.1.as_deref(), Some("seat-1"));
+            }
+        });
+
+        t1.join().unwrap();
+        t2.join().unwrap();
+        let final_g = meta.lock().unwrap();
+        assert_eq!(final_g.0, "arena");
+    });
+}
+
+mod shuttle_tests {
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn shuttle_ws_meta_concurrent_read_write() {
+        shuttle::check_random(
+            || {
+                let meta = Arc::new(Mutex::new((String::new(), None::<String>)));
+                let m_w = Arc::clone(&meta);
+                let writer = shuttle::thread::spawn(move || {
+                    let mut g = m_w.lock().unwrap();
+                    *g = ("arena".to_string(), Some("tok-99".to_string()));
+                });
+
+                let mut readers = Vec::new();
+                for _ in 0..3 {
+                    let m_r = Arc::clone(&meta);
+                    readers.push(shuttle::thread::spawn(move || {
+                        let g = m_r.lock().unwrap();
+                        if !g.0.is_empty() {
+                            assert_eq!(g.0, "arena");
+                            assert_eq!(g.1.as_deref(), Some("tok-99"));
+                        }
+                    }));
+                }
+
+                writer.join().unwrap();
+                for r in readers {
+                    r.join().unwrap();
+                }
+            },
+            100,
+        );
     }
 }

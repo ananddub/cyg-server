@@ -690,4 +690,91 @@ mod shuttle_tests {
                 }
         });
     }
+
+    fn broadcasting_room_wasm() -> Vec<u8> {
+        wat::parse_str(
+            r#"
+            (module
+              (import "env" "host_broadcast" (func $bcast (param i32 i32 i32)))
+              (memory (export "memory") 1)
+              (data (i32.const 0) "\de\ad\be\ef")
+              (func (export "alloc") (param i32) (result i32) (i32.const 64))
+              (func (export "on_create"))
+              (func (export "on_join") (param i32))
+              (func (export "on_input") (param i32 i32 i32)
+                (call $bcast (i32.const 0) (i32.const 0) (i32.const 4))
+              )
+              (func (export "on_tick") (param i32 f32)
+                (call $bcast (i32.const 0) (i32.const 0) (i32.const 4))
+              )
+              (func (export "on_leave") (param i32))
+            )
+            "#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn shuttle_wasm_host_broadcast_and_take_outbound_isolated_across_rooms() {
+        let wasm = Arc::new(broadcasting_room_wasm());
+        run_shuttle(move || {
+            let rt = test_runtime();
+            let module = rt.compile_and_cache("bcast", &wasm).unwrap();
+
+            let mut handles = Vec::new();
+            for i in 0..3 {
+                let r = Arc::clone(&rt);
+                let m = module.clone();
+                handles.push(shuttle::thread::spawn(move || {
+                    let mut room =
+                        WasmRoom::instantiate(&r, &m, &format!("bcast_{i}"), i as u64 + 1, 8)
+                            .unwrap();
+                    room.call_on_create().unwrap();
+                    room.call_on_join(1).unwrap();
+                    room.call_on_tick(1, 0.016).unwrap();
+                    let out = room.take_outbound();
+                    assert_eq!(out.len(), 1);
+                    assert_eq!(&out[0].data[..], &[0xde, 0xad, 0xbe, 0xef]);
+                    assert!(room.take_outbound().is_empty());
+                }));
+            }
+
+            for h in handles {
+                h.join().unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn shuttle_wasm_full_lifecycle_input_tick_leave_with_watchdog() {
+        let wasm = Arc::new(broadcasting_room_wasm());
+        run_shuttle(move || {
+            let rt = test_runtime();
+            let module = rt.compile_and_cache("life", &wasm).unwrap();
+
+            let r_wd = Arc::clone(&rt);
+            let watchdog = shuttle::thread::spawn(move || {
+                for _ in 0..4 {
+                    r_wd.tick_epoch();
+                    shuttle::thread::yield_now();
+                }
+            });
+
+            let r_sim = Arc::clone(&rt);
+            let m_sim = module.clone();
+            let sim = shuttle::thread::spawn(move || {
+                let mut room = WasmRoom::instantiate(&r_sim, &m_sim, "life_1", 42, 8).unwrap();
+                room.call_on_create().unwrap();
+                room.call_on_join(7).unwrap();
+                room.call_on_input(7, &[1, 2, 3, 4]).unwrap();
+                room.call_on_tick(1, 0.016).unwrap();
+                let out = room.take_outbound();
+                assert_eq!(out.len(), 2);
+                room.call_on_leave(7).unwrap();
+            });
+
+            watchdog.join().unwrap();
+            sim.join().unwrap();
+        });
+    }
 }

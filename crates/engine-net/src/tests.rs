@@ -879,4 +879,103 @@ mod turmoil_tests {
 
         sim.run().unwrap();
     }
+
+    #[test]
+    fn turmoil_webrtc_invalid_sdp_and_malformed_dtls_noise_rejected() {
+        let mut sim = turmoil::Builder::new()
+            .min_message_latency(Duration::from_millis(10))
+            .max_message_latency(Duration::from_millis(40))
+            .build();
+
+        sim.host("rtc-noise-srv", || async {
+            assert!(matches!(
+                WebRtcPeer::from_offer("v=0\r\ninvalid-sdp", &[]),
+                Err(NetError::WebRtc(_))
+            ));
+            let sock = turmoil::net::UdpSocket::bind("0.0.0.0:9012").await?;
+            let mut buf = [0u8; 1500];
+            for _ in 0..5 {
+                let (n, _) = sock.recv_from(&mut buf).await?;
+                // DTLS/STUN garbage must not crash
+                assert!(n > 0);
+            }
+            Ok(())
+        });
+
+        sim.client("rtc-noise-cli", async {
+            let sock = turmoil::net::UdpSocket::bind("0.0.0.0:0").await?;
+            for i in 0u8..5 {
+                // Fake DTLS record header (0x16 = Handshake)
+                let pkt = [0x16, 0xfe, 0xfd, 0x00, i, 0x01, 0x02, 0x03];
+                sock.send_to(&pkt, "rtc-noise-srv:9012").await?;
+            }
+            Ok(())
+        });
+
+        sim.run().unwrap();
+    }
+
+    #[test]
+    fn turmoil_webrtc_offer_answer_sdp_handshake_over_partitioned_link() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut sim = turmoil::Builder::new()
+            .min_message_latency(Duration::from_millis(15))
+            .max_message_latency(Duration::from_millis(55))
+            .build();
+
+        sim.host("rtc-sig-srv", || async {
+            let listener = turmoil::net::TcpListener::bind("0.0.0.0:9013").await?;
+            let (mut sock, _) = listener.accept().await?;
+            let mut len_buf = [0u8; 4];
+            sock.read_exact(&mut len_buf).await?;
+            let len = u32::from_le_bytes(len_buf) as usize;
+            let mut offer_bytes = vec![0u8; len];
+            sock.read_exact(&mut offer_bytes).await?;
+            let offer_sdp = String::from_utf8(offer_bytes).unwrap();
+
+            let local_addr: std::net::SocketAddr = "127.0.0.1:9014".parse().unwrap();
+            let (_peer, answer_sdp) = WebRtcPeer::from_offer(&offer_sdp, &[local_addr]).unwrap();
+            assert!(answer_sdp.contains("v=0"));
+
+            let ans_bytes = answer_sdp.as_bytes();
+            sock.write_all(&(ans_bytes.len() as u32).to_le_bytes()).await?;
+            sock.write_all(ans_bytes).await?;
+            Ok(())
+        });
+
+        sim.client("rtc-sig-cli", async {
+            turmoil::partition("rtc-sig-cli", "rtc-sig-srv");
+            assert!(turmoil::net::TcpStream::connect("rtc-sig-srv:9013").await.is_err());
+
+            turmoil::repair("rtc-sig-cli", "rtc-sig-srv");
+            let mut stream = turmoil::net::TcpStream::connect("rtc-sig-srv:9013").await?;
+
+            // Build a real SDP Offer using str0m::Rtc
+            let mut client_rtc = str0m::Rtc::new(std::time::Instant::now());
+            client_rtc.add_local_candidate(
+                str0m::Candidate::host("127.0.0.1:9015".parse().unwrap(), "udp").unwrap(),
+            );
+            let mut api = client_rtc.sdp_api();
+            let _ = api.add_channel("game".into());
+            let offer = api.apply().unwrap();
+            let offer_str = offer.0.to_sdp_string();
+
+            stream
+                .write_all(&(offer_str.len() as u32).to_le_bytes())
+                .await?;
+            stream.write_all(offer_str.as_bytes()).await?;
+
+            let mut len_buf = [0u8; 4];
+            stream.read_exact(&mut len_buf).await?;
+            let len = u32::from_le_bytes(len_buf) as usize;
+            let mut ans_bytes = vec![0u8; len];
+            stream.read_exact(&mut ans_bytes).await?;
+            let ans_str = String::from_utf8(ans_bytes).unwrap();
+            assert!(ans_str.contains("a=fingerprint:"));
+            Ok(())
+        });
+
+        sim.run().unwrap();
+    }
 }

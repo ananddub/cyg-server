@@ -94,7 +94,6 @@ fn seat_tickets_and_room_events_work() {
     assert!(matches!(log[1], RoomEvent::Updated(_)));
 }
 
-// ─── BUG-6: Seat double-count ─────────────────────────────────────────────────
 /// `consume_seat_ticket` calls `join_peer` (connected += 1).
 /// Then sim's BindPeer → `join_peer` again → connected = 2 for 1 player.
 /// Fix: `consume_seat_ticket` should only decrement reserved_seats and return
@@ -170,7 +169,6 @@ fn bug14_concurrent_create_room_never_exceeds_max_rooms() {
     }
 }
 
-// ─── BUG-7: Seat token predictability ────────────────────────────────────────
 /// Sequential tokens of format "seat-{seq}-{now_ms}" are trivially guessable.
 /// After fix, tokens are hex-encoded splitmix64 output — not sequential.
 #[test]

@@ -32,7 +32,7 @@ struct Cli {
     #[arg(long)]
     wasm: Option<PathBuf>,
 
-    /// Log level filter (trace, debug, info, warn, error; overridden by RUST_LOG)
+    
     #[arg(long, default_value = "info")]
     log_level: String,
 }

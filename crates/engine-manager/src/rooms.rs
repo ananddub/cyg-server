@@ -164,8 +164,6 @@ impl RoomRegistry {
     ) -> Result<SeatTicket, ManagerError> {
         self.reserve_seat(room_id, now_ms)?;
         let seq = self.seat_seq.fetch_add(1, Ordering::Relaxed);
-        // BUG-7 fix: unguessable token via splitmix64 mixing of (seq XOR time).
-        // No new crate — pure arithmetic.
         let mut z = seq ^ now_ms.wrapping_mul(0x9e3779b97f4a7c15);
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);

@@ -97,7 +97,7 @@ impl FragmentAssembler {
             });
         }
         // SAFETY: Use pod_read_unaligned — UDP buffer is not guaranteed to be
-        // aligned to DeltaFragHeader's alignment (BUG-3 fix).
+        
         let hdr: DeltaFragHeader =
             bytemuck::pod_read_unaligned(&frame[..DeltaFragHeader::SIZE]);
         if hdr.opcode != Opcode::Delta as u8 {
@@ -123,7 +123,7 @@ impl FragmentAssembler {
             return Ok(Some(body));
         }
 
-        // BUG-2 fix: cap total_len to prevent 4 GB allocation from untrusted wire value.
+        
         const MAX_REASSEMBLED: usize = MAX_FRAGMENTS as usize * MAX_FRAG_BODY;
         if hdr.total_len as usize > MAX_REASSEMBLED {
             return Err(ProtocolError::InvalidFragment {
@@ -139,7 +139,7 @@ impl FragmentAssembler {
             parts: vec![None; hdr.frag_count as usize],
         });
 
-        // BUG-1 fix: reject mismatched frag_count to prevent index OOB panic.
+        
         if hdr.frag_count as usize != entry.parts.len() {
             return Err(ProtocolError::InvalidFragment {
                 idx: hdr.frag_idx,
@@ -147,7 +147,7 @@ impl FragmentAssembler {
             });
         }
 
-        // BUG-1 fix: guard frag_idx < parts.len() (should always hold after above, but be safe).
+        
         if hdr.frag_idx as usize >= entry.parts.len() {
             return Err(ProtocolError::InvalidFragment {
                 idx: hdr.frag_idx,

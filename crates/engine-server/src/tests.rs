@@ -657,7 +657,6 @@ fn live_mio_udp_3d_spatial_voice_routing() {
     host.shutdown();
 }
 
-// ─── BUG-4: UDP PeerId uses full addr (ip+port), not port only ───────────────
 /// Two clients on different IPs but same ephemeral port must get distinct PeerIds.
 /// Before fix: both → "udp_12345" → collision.
 /// After fix:  "udp_1.2.3.4:12345" vs "udp_5.6.7.8:12345" → distinct.
@@ -680,7 +679,6 @@ fn bug4_udp_peer_id_uses_full_socket_addr_not_port_only() {
     assert!(id_b.contains("127.0.0.2"), "PeerId must include IP");
 }
 
-// ─── BUG-4 live: two UDP sockets on same port collision smoke test ───────────
 /// Real integration: two clients, verify their PeerIds in NetState are distinct.
 /// This just tests the format function used in udp.rs.
 #[test]
@@ -692,7 +690,10 @@ fn bug4_live_udp_distinct_addrs_give_distinct_peer_ids() {
     let id1 = format!("udp_{}", s1.local_addr().unwrap());
     let id2 = format!("udp_{}", s2.local_addr().unwrap());
 
-    assert_ne!(id1, id2, "BUG-4: distinct sockets must have distinct peer ids");
+    assert_ne!(
+        id1, id2,
+        "BUG-4: distinct sockets must have distinct peer ids"
+    );
     // Ports are different because OS assigns different ephemeral ports on loopback
     assert!(id1.starts_with("udp_127.0.0.1:"), "Format must include IP");
 }

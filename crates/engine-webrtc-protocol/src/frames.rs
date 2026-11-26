@@ -110,7 +110,7 @@ impl AckFrame {
     }
 
     /// Decode from a wire buffer. Uses `pod_read_unaligned` for safety on
-    /// unaligned UDP slices (BUG-3 fix). Returns owned value.
+    
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ProtocolError> {
         if bytes.len() < Self::SIZE {
             return Err(ProtocolError::TruncatedFrame {
@@ -153,7 +153,7 @@ impl ChecksumFrame {
     }
 
     /// Decode from a wire buffer. Uses `pod_read_unaligned` for safety on
-    /// unaligned UDP slices (BUG-3 fix). Returns owned value.
+    
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ProtocolError> {
         if bytes.len() < Self::SIZE {
             return Err(ProtocolError::TruncatedFrame {

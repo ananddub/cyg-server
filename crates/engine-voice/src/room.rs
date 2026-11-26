@@ -40,7 +40,7 @@ impl VoiceRoom {
     pub fn join(&mut self, peer: impl Into<VoicePeerId>, pos: Vec3) {
         let peer = peer.into();
         if let Some(&existing) = self.peer_to_id.get(&peer) {
-            // BUG-11 fix: peer already joined — do NOT reset their position.
+            
             // Position is updated via update_position / SetPosition commands.
             let _ = existing;
             return;

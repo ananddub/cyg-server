@@ -87,7 +87,7 @@ fn quantize_len_and_angle_roundtrip() {
     assert!((dequantize_angle(q_ang) - std::f32::consts::FRAC_PI_2).abs() < 1e-3);
 }
 
-// ─── BUG-1: Fragment index OOB — mismatched frag_count ───────────────────────
+
 /// Attacker sends first fragment with frag_count=2, then a second packet for the
 /// same msg_id with frag_count=4 and frag_idx=3.  Without the fix this would
 /// index `entry.parts[3]` on a len-2 vec → panic.  With the fix we get Err.
@@ -107,7 +107,7 @@ fn bug1_fragment_mismatched_frag_count_returns_err_not_panic() {
     );
 }
 
-// ─── BUG-2: 4 GB allocation — malicious total_len ────────────────────────────
+
 /// A single-fragment or multi-fragment packet with total_len = u32::MAX must be
 /// rejected before `BytesMut::with_capacity` is called.
 #[test]
@@ -123,7 +123,7 @@ fn bug2_malicious_total_len_does_not_allocate_4gb() {
     );
 }
 
-// ─── BUG-3: bytemuck misaligned — odd-offset slice ───────────────────────────
+
 /// If the slice passed to `decode_frame` / `AckFrame::from_bytes` is not aligned
 /// to the struct's natural alignment, the old `bytemuck::from_bytes` casts a
 /// reference → UB / panic.  `pod_read_unaligned` copies instead → safe.

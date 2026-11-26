@@ -46,7 +46,7 @@ impl NetVoiceRouter {
                         .rooms
                         .entry(room)
                         .or_insert_with(|| VoiceRoom::new(self.config));
-                    // BUG-11 fix: preserve existing position on rejoin; apply pending if any.
+                    
                     // VoiceRoom::join already preserves pos for existing peers (uses existing id).
                     // We only override with pending or zero if peer is brand-new.
                     let pos = self
@@ -67,7 +67,7 @@ impl NetVoiceRouter {
                     {
                         vr.update_position(&peer_id, Vec3::from_array(pos));
                     } else {
-                        // BUG-12 fix: buffer pending position — applied when JoinRoom arrives.
+                        
                         self.pending_positions
                             .insert(peer_id, Vec3::from_array(pos));
                     }

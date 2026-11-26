@@ -97,7 +97,7 @@ fn mute_deafen_global_mute_and_leave() {
     assert_eq!(room.peer_count(), 2);
 }
 
-// ─── BUG-11 fix verification: join must NOT reset position on rejoin ──────────
+
 
 #[test]
 fn bug11_join_rejoin_does_not_reset_position() {
@@ -118,7 +118,7 @@ fn bug11_join_rejoin_does_not_reset_position() {
     };
     assert_eq!(room.route_packet(&pkt).len(), 1, "bob should hear alice at 10m");
 
-    // Rejoin alice at ZERO — BUG-11 fix: position must NOT be overwritten
+    
     room.join("alice", Vec3::ZERO);
 
     // alice should still be at ~10m, NOT at origin
@@ -128,7 +128,7 @@ fn bug11_join_rejoin_does_not_reset_position() {
     assert_eq!(routed.len(), 1, "BUG-11: rejoin must not evict bob from routing");
 }
 
-// ─── BUG-12 fix verification: SetPosition before JoinRoom via pending buffer ──
+
 
 #[test]
 fn bug12_position_set_before_join_is_applied_on_join() {
@@ -244,7 +244,7 @@ fn peer_count_tracks_joins_and_leaves() {
     assert_eq!(room.peer_count(), 2);
     room.leave("a");
     assert_eq!(room.peer_count(), 1);
-    // Double join same peer doesn't inflate count (BUG-11 fix)
+    
     room.join("b", Vec3::new(5.0, 0.0, 0.0));
     assert_eq!(room.peer_count(), 1);
 }

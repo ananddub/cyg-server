@@ -28,7 +28,7 @@ pub(crate) fn handle_udp(
         }
         k
     } else {
-        let id = PeerId::from(format!("udp_{}", remote)); // BUG-4 fix: full addr (ip+port)
+        let id = PeerId::from(format!("udp_{}", remote));
         info!(peer_id = %id, %remote, "Raw UDP peer connected");
         state.insert_peer(id, PeerRoute::Udp(remote), now_ms)
     };

@@ -43,15 +43,23 @@ fn signal_msg_tagged_json_roundtrip() {
 #[tokio::test]
 async fn hub_register_route_and_unregister() {
     let hub = SignalHub::new();
-    let mut rx_alice = hub.register("alice".into(), "room_1".into(), 16).await.unwrap();
-    let mut rx_bob = hub.register("bob".into(), "room_1".into(), 16).await.unwrap();
+    let mut rx_alice = hub
+        .register("alice".into(), "room_1".into(), 16)
+        .await
+        .unwrap();
+    let mut rx_bob = hub
+        .register("bob".into(), "room_1".into(), 16)
+        .await
+        .unwrap();
 
     assert_eq!(hub.peer_count(), 2);
     assert_eq!(hub.room_peers("room_1").await.len(), 2);
 
     // Duplicate peer rejected
     assert_eq!(
-        hub.register("alice".into(), "room_1".into(), 16).await.unwrap_err(),
+        hub.register("alice".into(), "room_1".into(), 16)
+            .await
+            .unwrap_err(),
         SignalError::PeerAlreadyExists("alice".into())
     );
 
@@ -79,7 +87,10 @@ async fn hub_register_route_and_unregister() {
         },
     )
     .await;
-    assert!(matches!(rx_bob.recv().await.unwrap(), SignalMsg::PeerJoined { .. }));
+    assert!(matches!(
+        rx_bob.recv().await.unwrap(),
+        SignalMsg::PeerJoined { .. }
+    ));
     assert!(rx_alice.try_recv().is_err());
 
     hub.unregister("alice", "room_1").await;
@@ -92,7 +103,10 @@ async fn hub_register_route_and_unregister() {
 async fn server_sink_receives_offer_and_ice() {
     let hub = SignalHub::new();
     let mut server_rx = hub.attach_server_sink();
-    let _rx_p1 = hub.register("player_1".into(), "room_1".into(), 16).await.unwrap();
+    let _rx_p1 = hub
+        .register("player_1".into(), "room_1".into(), 16)
+        .await
+        .unwrap();
 
     hub.send_to(
         "server",
@@ -207,7 +221,9 @@ fn turmoil_partition_repair_sdp_offer_answer_exchange() {
         // Phase 1 — partition: connection MUST be rejected.
         turmoil::partition("player", "server");
         assert!(
-            turmoil::net::TcpStream::connect("server:9000").await.is_err(),
+            turmoil::net::TcpStream::connect("server:9000")
+                .await
+                .is_err(),
             "player must not reach server while partitioned"
         );
 
@@ -279,8 +295,10 @@ fn turmoil_ice_candidate_routing_bidirectional() {
     sim.host("alice", move || {
         let hub = std::sync::Arc::clone(&hub_a);
         async move {
-            let mut rx_alice =
-                hub.register("alice".into(), "room".into(), 16).await.unwrap();
+            let mut rx_alice = hub
+                .register("alice".into(), "room".into(), 16)
+                .await
+                .unwrap();
             let _rx_bob = hub.register("bob".into(), "room".into(), 16).await.unwrap();
 
             let mut sock = turmoil::net::TcpStream::connect("relay:9100").await?;
@@ -330,7 +348,10 @@ fn turmoil_ice_candidate_routing_bidirectional() {
             .await;
         }
         // Bob's local hub channel receives alice's ICE.
-        let mut rx_bob = hub.register("bob-verify".into(), "room-verify".into(), 4).await.unwrap();
+        let mut rx_bob = hub
+            .register("bob-verify".into(), "room-verify".into(), 4)
+            .await
+            .unwrap();
         // Inject alice ICE directly (simulating relay delivery) for local verification.
         hub.send_to(
             "bob-verify",
@@ -391,16 +412,17 @@ fn turmoil_flapping_network_partition_repair_cycles() {
             // ── PARTITION: must not connect ──────────────────────────────────
             turmoil::partition("flap-client", "flap-server");
             assert!(
-                turmoil::net::TcpStream::connect("flap-server:9200").await.is_err(),
+                turmoil::net::TcpStream::connect("flap-server:9200")
+                    .await
+                    .is_err(),
                 "cycle {cycle}: connected during partition"
             );
 
             // ── REPAIR: must connect and deliver a PeerJoined message ────────
             turmoil::repair("flap-client", "flap-server");
-            let mut stream =
-                turmoil::net::TcpStream::connect("flap-server:9200").await.unwrap_or_else(|e| {
-                    panic!("cycle {cycle}: connect failed after repair: {e}")
-                });
+            let mut stream = turmoil::net::TcpStream::connect("flap-server:9200")
+                .await
+                .unwrap_or_else(|e| panic!("cycle {cycle}: connect failed after repair: {e}"));
 
             write_msg(
                 &mut stream,
@@ -462,9 +484,7 @@ fn turmoil_concurrent_n_player_room_join_and_broadcast() {
                         let msg = read_msg(&mut sock).await;
                         if let SignalMsg::Join { room, peer_id } = msg {
                             // Register peer (may already exist from a previous sim step).
-                            let _ = hub
-                                .register(peer_id.clone(), room.clone(), N * 2)
-                                .await;
+                            let _ = hub.register(peer_id.clone(), room.clone(), N * 2).await;
                             // Broadcast PeerJoined to all existing room members except self.
                             hub.broadcast_room(
                                 room.as_str(),
@@ -488,8 +508,7 @@ fn turmoil_concurrent_n_player_room_join_and_broadcast() {
         sim.host(&*name, move || {
             let _hub = std::sync::Arc::clone(&hub_p);
             async move {
-                let mut sock =
-                    turmoil::net::TcpStream::connect("coord:9300").await?;
+                let mut sock = turmoil::net::TcpStream::connect("coord:9300").await?;
                 write_msg(
                     &mut sock,
                     &SignalMsg::Join {
@@ -611,8 +630,10 @@ fn turmoil_server_crash_and_recovery_no_stale_peer_state() {
         );
 
         // Fresh registrations on the new hub work normally.
-        let mut rx =
-            fresh_hub.register("new-peer".into(), "session".into(), 4).await.unwrap();
+        let mut rx = fresh_hub
+            .register("new-peer".into(), "session".into(), 4)
+            .await
+            .unwrap();
         fresh_hub
             .send_to(
                 "new-peer",
@@ -654,7 +675,10 @@ fn turmoil_high_latency_link_message_ordering_preserved() {
         let hub = std::sync::Arc::clone(&hub_srv);
         async move {
             let mut server_rx = hub.attach_server_sink();
-            let _rx_p = hub.register("remote-p".into(), "hll-room".into(), 16).await.unwrap();
+            let _rx_p = hub
+                .register("remote-p".into(), "hll-room".into(), 16)
+                .await
+                .unwrap();
             let listener = turmoil::net::TcpListener::bind("0.0.0.0:9500").await?;
             let (mut sock, _) = listener.accept().await?;
 
@@ -685,13 +709,7 @@ fn turmoil_high_latency_link_message_ordering_preserved() {
             // Reply with the ordered list as a JSON Error message so the client
             // can verify ordering without an extra channel.
             let summary = received.join("|");
-            write_msg(
-                &mut sock,
-                &SignalMsg::Error {
-                    message: summary,
-                },
-            )
-            .await;
+            write_msg(&mut sock, &SignalMsg::Error { message: summary }).await;
             Ok(())
         }
     });
@@ -748,4 +766,114 @@ fn turmoil_high_latency_link_message_ordering_preserved() {
     });
 
     sim.run().unwrap();
+}
+
+mod prop_tests {
+    use super::*;
+    use proptest::prelude::*;
+    use std::collections::{HashMap, HashSet};
+
+    fn arb_signal_msg() -> impl Strategy<Value = SignalMsg> {
+        prop_oneof![
+            (".*", ".*").prop_map(|(room, peer_id)| SignalMsg::Join {
+                room: room.into(),
+                peer_id: peer_id.into(),
+            }),
+            (".*", ".*", ".*").prop_map(|(from, to, sdp)| SignalMsg::Offer {
+                from: from.into(),
+                to: to.into(),
+                sdp,
+            }),
+            (".*", ".*", ".*").prop_map(|(from, to, sdp)| SignalMsg::Answer {
+                from: from.into(),
+                to: to.into(),
+                sdp,
+            }),
+            (".*", ".*", ".*", prop::option::of(".*"), prop::option::of(any::<u16>())).prop_map(
+                |(from, to, candidate, sdp_mid, sdp_mline_index)| SignalMsg::Ice {
+                    from: from.into(),
+                    to: to.into(),
+                    candidate,
+                    sdp_mid,
+                    sdp_mline_index,
+                }
+            ),
+            ".*".prop_map(|peer_id| SignalMsg::PeerJoined {
+                peer_id: peer_id.into(),
+            }),
+            ".*".prop_map(|peer_id| SignalMsg::PeerLeft {
+                peer_id: peer_id.into(),
+            }),
+            ".*".prop_map(|message| SignalMsg::Error { message }),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn proptest_signal_msg_json_roundtrip_all_variants(msg in arb_signal_msg()) {
+            let json = serde_json::to_string(&msg).unwrap();
+            let decoded: SignalMsg = serde_json::from_str(&json).unwrap();
+            prop_assert_eq!(decoded, msg);
+        }
+
+        #[test]
+        fn proptest_signal_msg_arbitrary_bytes_never_panics(
+            data in prop::collection::vec(any::<u8>(), 0..512)
+        ) {
+            let _ = serde_json::from_slice::<SignalMsg>(&data);
+        }
+
+        #[test]
+        fn proptest_signal_hub_register_unregister_matches_model(
+            ops in prop::collection::vec((any::<bool>(), 0u8..12, 0u8..4), 1..60)
+        ) {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let hub = SignalHub::new();
+                // peer_id -> room_id
+                let mut truth: HashMap<String, String> = HashMap::new();
+                let mut _rxs = Vec::new();
+
+                for (is_reg, pid_num, room_num) in ops {
+                    let pid = format!("p{pid_num}");
+                    let room = format!("r{room_num}");
+                    if is_reg {
+                        let res = hub.register(pid.clone().into(), room.clone().into(), 8).await;
+                        if truth.contains_key(&pid) {
+                            prop_assert!(res.is_err());
+                        } else {
+                            let rx = res.unwrap();
+                            _rxs.push(rx);
+                            truth.insert(pid, room);
+                        }
+                    } else if let Some(actual_room) = truth.get(&pid).cloned()
+                        && actual_room == room
+                    {
+                        hub.unregister(&pid, &room).await;
+                        truth.remove(&pid);
+                    }
+                }
+
+                prop_assert_eq!(hub.peer_count(), truth.len());
+
+                for r in 0u8..4 {
+                    let room = format!("r{r}");
+                    let expected: HashSet<String> = truth
+                        .iter()
+                        .filter_map(|(p, rm)| (*rm == room).then_some(p.clone()))
+                        .collect();
+                    let got: HashSet<String> = hub
+                        .room_peers(&room)
+                        .await
+                        .into_iter()
+                        .map(|p| p.to_string())
+                        .collect();
+                    prop_assert_eq!(got, expected);
+                }
+                Ok(())
+            })?;
+        }
+    }
 }

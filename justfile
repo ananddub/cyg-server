@@ -27,6 +27,37 @@ clippy:
 bench:
     cargo bench --workspace
 
+# Run all 10 cyg-bench suites and print a clean CLI summary table
+bench-table:
+    #!/usr/bin/env python3
+    import re, subprocess, sys
+    p = subprocess.Popen(
+        ["cargo", "bench", "-p", "cyg-bench", "--", "--warm-up-time", "0.5", "--measurement-time", "1"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+    )
+    rows, name = [], ""
+    for line in p.stdout:
+        s = line.strip()
+        if "/" in s and "time:" not in s and not s.startswith(("Benchmarking", "Warning", "Found", "Gnuplot", "Analyzing", "change:", "thrpt:", "Running", "Finished", "Compiling", "[")):
+            name = s
+        if "time:" in s and "[" in s:
+            m = re.search(r"time:\s+\[([^\]]+)\]", s)
+            if m:
+                parts = m.group(1).split()
+                if len(parts) >= 6:
+                    rows.append((name or s.split("time:")[0].strip(), f"{parts[0]} {parts[1]}", f"{parts[2]} {parts[3]}", f"{parts[4]} {parts[5]}"))
+                    name = ""
+    rc = p.wait()
+    w = max([len(r[0]) for r in rows] + [24])
+    sep = f"+-{'-'*w}-+-{'-'*14}-+-{'-'*14}-+-{'-'*14}-+"
+    print(sep)
+    print(f"| {'Benchmark':<{w}} | {'Min':>14} | {'Median':>14} | {'Max':>14} |")
+    print(sep)
+    for n, lo, med, hi in rows:
+        print(f"| {n:<{w}} | {lo:>14} | {med:>14} | {hi:>14} |")
+    print(sep)
+    sys.exit(rc)
+
 # Run a single fuzz target (e.g. `just fuzz fuzz_decode_frame 10`)
 fuzz target="fuzz_decode_frame" secs="10":
     cargo +nightly fuzz run {{target}} -- -max_total_time={{secs}}

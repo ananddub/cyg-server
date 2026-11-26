@@ -780,4 +780,103 @@ mod turmoil_tests {
 
         sim.run().unwrap();
     }
+
+    #[test]
+    fn turmoil_ws_flapping_network_and_multi_frame_stream() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut sim = turmoil::Builder::new()
+            .min_message_latency(Duration::from_millis(10))
+            .max_message_latency(Duration::from_millis(50))
+            .build();
+
+        sim.host("ws-flap-srv", || async {
+            let listener = turmoil::net::TcpListener::bind("0.0.0.0:9010").await?;
+            for _cycle in 0..3 {
+                let (mut sock, _) = listener.accept().await?;
+                let mut scratch = BytesMut::new();
+                for seq in 0u16..5 {
+                    let mut len_buf = [0u8; 4];
+                    sock.read_exact(&mut len_buf).await?;
+                    let len = u32::from_le_bytes(len_buf) as usize;
+                    let mut body = vec![0u8; len];
+                    sock.read_exact(&mut body).await?;
+                    let (hdr, _) = decode_frame(&body).unwrap();
+                    assert_eq!(hdr.seq, seq);
+                }
+                let ack = encode_frame(Opcode::Delta, 0, 99, 0, b"burst-ok", &mut scratch);
+                sock.write_all(&(ack.len() as u32).to_le_bytes()).await?;
+                sock.write_all(&ack).await?;
+            }
+            Ok(())
+        });
+
+        sim.client("ws-flap-cli", async {
+            let mut scratch = BytesMut::new();
+            for _cycle in 0..3 {
+                turmoil::partition("ws-flap-cli", "ws-flap-srv");
+                assert!(turmoil::net::TcpStream::connect("ws-flap-srv:9010").await.is_err());
+
+                turmoil::repair("ws-flap-cli", "ws-flap-srv");
+                let mut stream = turmoil::net::TcpStream::connect("ws-flap-srv:9010").await?;
+                for seq in 0u16..5 {
+                    let f = encode_frame(Opcode::Input, 0, seq, 0, b"step", &mut scratch);
+                    stream.write_all(&(f.len() as u32).to_le_bytes()).await?;
+                    stream.write_all(&f).await?;
+                }
+                let mut len_buf = [0u8; 4];
+                stream.read_exact(&mut len_buf).await?;
+                let len = u32::from_le_bytes(len_buf) as usize;
+                let mut body = vec![0u8; len];
+                stream.read_exact(&mut body).await?;
+                let (hdr, payload) = decode_frame(&body).unwrap();
+                assert_eq!(hdr.opcode().unwrap(), Opcode::Delta);
+                assert_eq!(payload, b"burst-ok");
+            }
+            Ok(())
+        });
+
+        sim.run().unwrap();
+    }
+
+    #[test]
+    fn turmoil_ws_fragmented_tcp_writes_reassembled_cleanly() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut sim = turmoil::Builder::new()
+            .min_message_latency(Duration::from_millis(20))
+            .max_message_latency(Duration::from_millis(60))
+            .build();
+
+        sim.host("ws-frag-srv", || async {
+            let listener = turmoil::net::TcpListener::bind("0.0.0.0:9011").await?;
+            let (mut sock, _) = listener.accept().await?;
+            let mut len_buf = [0u8; 4];
+            sock.read_exact(&mut len_buf).await?;
+            let len = u32::from_le_bytes(len_buf) as usize;
+            let mut body = vec![0u8; len];
+            sock.read_exact(&mut body).await?;
+            let (hdr, payload) = decode_frame(&body).unwrap();
+            assert_eq!(hdr.opcode().unwrap(), Opcode::Input);
+            assert_eq!(payload, b"split-tcp-payload-12345");
+            Ok(())
+        });
+
+        sim.client("ws-frag-cli", async {
+            let mut stream = turmoil::net::TcpStream::connect("ws-frag-srv:9011").await?;
+            let mut scratch = BytesMut::new();
+            let frame = encode_frame(Opcode::Input, 0, 7, 0, b"split-tcp-payload-12345", &mut scratch);
+            let mut full = (frame.len() as u32).to_le_bytes().to_vec();
+            full.extend_from_slice(&frame);
+
+            // Drip-feed 3 bytes at a time to force TCP segmentation
+            for chunk in full.chunks(3) {
+                stream.write_all(chunk).await?;
+                tokio::task::yield_now().await;
+            }
+            Ok(())
+        });
+
+        sim.run().unwrap();
+    }
 }

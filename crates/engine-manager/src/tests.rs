@@ -348,4 +348,143 @@ mod shuttle_tests {
             100,
         );
     }
+
+    #[test]
+    fn shuttle_seat_ticket_single_use_under_concurrent_consume() {
+        shuttle::check_random(
+            || {
+                let reg = std::sync::Arc::new(RoomRegistry::new(4));
+                reg.create_room("arena", "arena", 2, false, 0).unwrap();
+                let ticket = reg.reserve_seat_ticket("arena", 100, 5_000).unwrap();
+
+                let mut handles = Vec::new();
+                for _ in 0..4 {
+                    let r = std::sync::Arc::clone(&reg);
+                    let tok = ticket.token.clone();
+                    handles.push(shuttle::thread::spawn(move || {
+                        r.consume_seat_ticket(&tok, 200).is_ok()
+                    }));
+                }
+
+                let wins: usize = handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap() as usize)
+                    .sum();
+                assert_eq!(wins, 1, "exactly 1 thread may consume a single-use ticket");
+                let meta = reg.get("arena").unwrap();
+                assert_eq!(meta.connected, 0);
+                assert_eq!(meta.reserved_seats, 0);
+            },
+            100,
+        );
+    }
+
+    #[test]
+    fn shuttle_concurrent_reserve_seat_respects_max_clients() {
+        shuttle::check_random(
+            || {
+                let reg = std::sync::Arc::new(RoomRegistry::new(4));
+                reg.create_room("arena", "arena", 2, false, 0).unwrap();
+
+                let mut handles = Vec::new();
+                for _ in 0..5 {
+                    let r = std::sync::Arc::clone(&reg);
+                    handles.push(shuttle::thread::spawn(move || {
+                        r.reserve_seat("arena", 100).is_ok()
+                    }));
+                }
+
+                let reserved: usize = handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap() as usize)
+                    .sum();
+                assert_eq!(reserved, 2);
+                let meta = reg.get("arena").unwrap();
+                assert_eq!(meta.reserved_seats, 2);
+            },
+            100,
+        );
+    }
+
+    #[test]
+    fn shuttle_consume_races_with_reap_expired_seats() {
+        shuttle::check_random(
+            || {
+                let reg = std::sync::Arc::new(RoomRegistry::new(4));
+                reg.create_room("arena", "arena", 2, false, 0).unwrap();
+                let ticket = reg.reserve_seat_ticket("arena", 100, 50).unwrap();
+
+                let r1 = std::sync::Arc::clone(&reg);
+                let tok = ticket.token.clone();
+                let t1 = shuttle::thread::spawn(move || r1.consume_seat_ticket(&tok, 200).is_ok());
+
+                let r2 = std::sync::Arc::clone(&reg);
+                let t2 = shuttle::thread::spawn(move || r2.reap_expired_seats(200));
+
+                let consumed = t1.join().unwrap();
+                let reaped = t2.join().unwrap();
+                // Either consumed OR reaped, never both
+                assert_eq!(consumed as usize + reaped, 1);
+                let meta = reg.get("arena").unwrap();
+                assert_eq!(meta.reserved_seats, 0);
+            },
+            100,
+        );
+    }
+
+    #[test]
+    fn shuttle_hibernate_and_wake_concurrent_no_panic_or_loss() {
+        shuttle::check_random(
+            || {
+                let reg = std::sync::Arc::new(RoomRegistry::new(4));
+                reg.create_room("arena", "arena", 4, false, 0).unwrap();
+
+                let r1 = std::sync::Arc::clone(&reg);
+                let t1 = shuttle::thread::spawn(move || {
+                    let _ = r1.hibernate("arena", vec![1, 2, 3, 4]);
+                });
+
+                let r2 = std::sync::Arc::clone(&reg);
+                let t2 = shuttle::thread::spawn(move || {
+                    let _ = r2.wake("arena", 500);
+                });
+
+                t1.join().unwrap();
+                t2.join().unwrap();
+                assert!(reg.contains("arena"));
+            },
+            100,
+        );
+    }
+
+    #[test]
+    fn shuttle_reap_idle_races_with_join_peer() {
+        shuttle::check_random(
+            || {
+                let reg = std::sync::Arc::new(RoomRegistry::new(4));
+                reg.create_room("arena", "arena", 4, false, 0).unwrap();
+                let cfg = engine_config::LifecycleConfig {
+                    reap_idle_secs: 1,
+                    ..Default::default()
+                };
+
+                let r1 = std::sync::Arc::clone(&reg);
+                let t1 = shuttle::thread::spawn(move || r1.reap_idle(10_000, &cfg));
+
+                let r2 = std::sync::Arc::clone(&reg);
+                let t2 = shuttle::thread::spawn(move || r2.join_peer("arena", 10_000).is_ok());
+
+                let reaped = t1.join().unwrap();
+                let joined = t2.join().unwrap();
+                if reaped.is_empty() {
+                    assert!(joined);
+                    assert_eq!(reg.get("arena").unwrap().connected, 1);
+                } else {
+                    assert!(!joined);
+                    assert!(!reg.contains("arena"));
+                }
+            },
+            100,
+        );
+    }
 }

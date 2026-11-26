@@ -294,5 +294,89 @@ mod prop_tests {
             let mut asm = FragmentAssembler::new();
             let _ = asm.push(&data, 100);
         }
+
+        #[test]
+        fn proptest_encode_decode_frame_roundtrip(
+            op_idx in 0usize..4,
+            flags in any::<u8>(),
+            seq in any::<u16>(),
+            tick in any::<u32>(),
+            payload in prop::collection::vec(any::<u8>(), 0..1024),
+        ) {
+            let ops = [Opcode::Input, Opcode::Delta, Opcode::Event, Opcode::Ack];
+            let op = ops[op_idx];
+            let mut scratch = BytesMut::new();
+            let encoded = encode_frame(op, flags, seq, tick, &payload, &mut scratch);
+            let (hdr, body) = decode_frame(&encoded).unwrap();
+            prop_assert_eq!(hdr.opcode().unwrap(), op);
+            prop_assert_eq!(hdr.flags, flags);
+            prop_assert_eq!(hdr.seq, seq);
+            prop_assert_eq!(hdr.tick, tick);
+            prop_assert_eq!(body, payload.as_slice());
+        }
+
+        #[test]
+        fn proptest_ack_and_checksum_frame_roundtrip(
+            kind in any::<u8>(),
+            ack_seq in any::<u16>(),
+            ack_bitfield in any::<u32>(),
+            tick in any::<u32>(),
+            hash in any::<u64>(),
+        ) {
+            let ack = AckFrame::new(kind, ack_seq, ack_bitfield);
+            let dec_ack = AckFrame::from_bytes(ack.as_bytes()).unwrap();
+            prop_assert_eq!(dec_ack, ack);
+
+            let chk = ChecksumFrame::new(tick, hash);
+            let dec_chk = ChecksumFrame::from_bytes(chk.as_bytes()).unwrap();
+            prop_assert_eq!(dec_chk, chk);
+        }
+
+        #[test]
+        fn proptest_fragment_and_reassemble_out_of_order_roundtrip(
+            msg_id in any::<u16>(),
+            payload in prop::collection::vec(any::<u8>(), 1..6000),
+            reverse in any::<bool>(),
+        ) {
+            let mut frags = fragment_payload(msg_id, &payload).unwrap();
+            if reverse {
+                frags.reverse();
+            }
+            let mut asm = FragmentAssembler::new();
+            let mut out = None;
+            for f in frags {
+                if let Some(done) = asm.push(&f, 100).unwrap() {
+                    out = Some(done);
+                }
+            }
+            let out = out.unwrap();
+            prop_assert_eq!(out.as_ref(), payload.as_slice());
+            prop_assert_eq!(asm.pending_count(), 0);
+        }
+
+        #[test]
+        fn proptest_is_newer_seq_wraparound_antisymmetric(a in any::<u16>(), b in any::<u16>()) {
+            prop_assert!(!is_newer_seq(a, a));
+            if a.wrapping_sub(b) != 32768 && a != b {
+                prop_assert_ne!(is_newer_seq(a, b), is_newer_seq(b, a));
+            }
+        }
+
+        #[test]
+        fn proptest_quantize_len_and_angle_bounded_and_safe(
+            len in -320.0f32..320.0f32,
+            angle in -std::f32::consts::PI..std::f32::consts::PI,
+            wild in any::<f32>(),
+        ) {
+            let ql = dequantize_len(quantize_len(len));
+            prop_assert!((ql - len).abs() <= 0.0625 + 1e-4, "len={} deq={}", len, ql);
+
+            let qa = dequantize_angle(quantize_angle(angle));
+            prop_assert!((qa - angle).abs() < 0.001, "angle={} deq={}", angle, qa);
+
+            // Non-finite floats must never panic
+            let _ = quantize_len(wild);
+            let _ = quantize_angle(wild);
+        }
     }
 }

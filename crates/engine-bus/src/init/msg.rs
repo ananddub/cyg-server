@@ -97,11 +97,33 @@ pub struct SettingsReload {
     pub tick_rate: u32,
 }
 
+/// How a peer is entitled to the seat it is binding to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SeatClaim {
+    /// No matchmaking ticket: take any free seat.
+    #[default]
+    Open,
+    /// A claimed seat ticket; its reservation is converted into the seat.
+    Reserved(SmolStr),
+    /// The seat token of a held (disconnected) player who is coming back.
+    Resume(SmolStr),
+}
+
+impl SeatClaim {
+    pub fn token(&self) -> Option<&SmolStr> {
+        match self {
+            Self::Open => None,
+            Self::Reserved(token) | Self::Resume(token) => Some(token),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum SimCommand {
     BindPeer {
         peer_id: PeerId,
         room: SmolStr,
+        seat: SeatClaim,
         reply: Sender<i64>,
     },
     DropPeer {

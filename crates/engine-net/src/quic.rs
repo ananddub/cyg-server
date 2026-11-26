@@ -9,7 +9,7 @@ use bytes::{Bytes, BytesMut};
 use quinn_proto::crypto::rustls::QuicServerConfig;
 use quinn_proto::{
     Connection, ConnectionError, ConnectionHandle, DatagramEvent, Dir, Endpoint, EndpointConfig,
-    Event, ServerConfig, StreamEvent, StreamId, Transmit,
+    Event, ReadError, ServerConfig, StreamEvent, StreamId, Transmit, VarInt,
 };
 use rustc_hash::FxHashMap;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -53,9 +53,14 @@ pub fn generate_self_signed_server_config(san: &str) -> Result<ServerConfig, Net
     Ok(ServerConfig::with_crypto(Arc::new(quic_crypto)))
 }
 
+/// Largest message accepted on a single QUIC stream.
+pub const QUIC_MAX_STREAM_MESSAGE: usize = 64 * 1024;
+
 pub struct QuicEngine {
     endpoint: Endpoint,
     connections: FxHashMap<ConnectionHandle, Connection>,
+    /// Streams whose message has not finished arriving.
+    partial: FxHashMap<(ConnectionHandle, StreamId), BytesMut>,
     outbox: VecDeque<(SocketAddr, Bytes)>,
     tx_buf: Vec<u8>,
 }
@@ -71,6 +76,7 @@ impl QuicEngine {
         Self {
             endpoint: Endpoint::new(Arc::new(endpoint_config), Some(server_config), false, None),
             connections: FxHashMap::default(),
+            partial: FxHashMap::default(),
             outbox: VecDeque::new(),
             tx_buf: Vec::with_capacity(2048),
         }
@@ -88,12 +94,18 @@ impl QuicEngine {
         match self.endpoint.handle(now, remote, None, None, data, &mut self.tx_buf) {
             Some(DatagramEvent::NewConnection(incoming)) => {
                 let mut buf = Vec::new();
-                if let Ok((handle, conn)) = self.endpoint.accept(incoming, now, &mut buf, None) {
-                    self.connections.insert(handle, conn);
-                    events.push(QuicEvent::Connected(handle));
-                }
-                if !buf.is_empty() {
-                    self.outbox.push_back((remote, Bytes::from(buf)));
+                match self.endpoint.accept(incoming, now, &mut buf, None) {
+                    Ok((handle, conn)) => {
+                        self.connections.insert(handle, conn);
+                        // `Connected` is reported once the handshake completes.
+                        self.drain_conn_events(handle, now, &mut events);
+                    }
+                    Err(err) => {
+                        if let Some(transmit) = err.response {
+                            let payload = Bytes::copy_from_slice(&buf[..transmit.size]);
+                            self.outbox.push_back((transmit.destination, payload));
+                        }
+                    }
                 }
             }
             Some(DatagramEvent::ConnectionEvent(handle, ev)) => {
@@ -111,6 +123,32 @@ impl QuicEngine {
             None => {}
         }
         events
+    }
+
+    /// Drive timers (retransmission, idle timeout, close) and flush queued output.
+    /// Call this regularly, including after any `send_*` call.
+    pub fn tick(&mut self, now: Instant) -> Vec<QuicEvent> {
+        let mut events = Vec::new();
+        let handles: Vec<ConnectionHandle> = self.connections.keys().copied().collect();
+        for handle in handles {
+            if let Some(conn) = self.connections.get_mut(&handle)
+                && conn.poll_timeout().is_some_and(|deadline| deadline <= now)
+            {
+                conn.handle_timeout(now);
+            }
+            self.drain_conn_events(handle, now, &mut events);
+        }
+        events
+    }
+
+    /// Close a connection; its state is released once the peer had time to hear it.
+    pub fn close(&mut self, handle: ConnectionHandle, now: Instant) {
+        if let Some(conn) = self.connections.get_mut(&handle) {
+            conn.close(now, VarInt::from_u32(0), Bytes::new());
+        }
+        self.partial.retain(|(h, _), _| *h != handle);
+        let mut ignored = Vec::new();
+        self.drain_conn_events(handle, now, &mut ignored);
     }
 
     fn drain_conn_events(
@@ -132,30 +170,19 @@ impl QuicEngine {
                             events.push(QuicEvent::Datagram { handle, bytes });
                         }
                     }
+                    Event::Stream(StreamEvent::Opened { dir }) => {
+                        while let Some(id) = conn.streams().accept(dir) {
+                            read_stream(conn, &mut self.partial, handle, id, events);
+                        }
+                    }
                     Event::Stream(StreamEvent::Readable { id }) => {
-                        let mut acc = BytesMut::new();
-                        if let Ok(mut stream) = conn.recv_stream(id).read(true) {
-                            while let Ok(Some(chunk)) = stream.next(usize::MAX) {
-                                acc.extend_from_slice(&chunk.bytes);
-                            }
-                            let _ = stream.finalize();
-                        }
-                        if !acc.is_empty() {
-                            events.push(QuicEvent::StreamData {
-                                handle,
-                                id,
-                                bytes: acc.freeze(),
-                            });
-                        }
+                        read_stream(conn, &mut self.partial, handle, id, events);
                     }
                     _ => {}
                 }
             }
             while let Some(ep_ev) = conn.poll_endpoint_events() {
                 endpoint_events.push(ep_ev);
-            }
-            while let Some(t) = self.poll_conn_transmit(handle, now) {
-                self.outbox.push_back(t);
             }
         }
         for ep_ev in endpoint_events {
@@ -167,7 +194,11 @@ impl QuicEngine {
             }
             if drained {
                 self.connections.remove(&handle);
+                self.partial.retain(|(h, _), _| *h != handle);
             }
+        }
+        while let Some(t) = self.poll_conn_transmit(handle, now) {
+            self.outbox.push_back(t);
         }
     }
 
@@ -210,9 +241,13 @@ impl QuicEngine {
             .open(Dir::Uni)
             .ok_or_else(|| NetError::Quic("no uni stream slots available".into()))?;
         let mut stream = conn.send_stream(id);
-        let _ = stream
+        let written = stream
             .write(data)
             .map_err(|e| NetError::Quic(format!("stream write failed: {e:?}")))?;
+        if written != data.len() {
+            let _ = stream.reset(VarInt::from_u32(1));
+            return Err(NetError::Quic("stream flow control exhausted".into()));
+        }
         let _ = stream.finish();
         Ok(id)
     }
@@ -223,5 +258,47 @@ impl QuicEngine {
 
     pub fn connection_count(&self) -> usize {
         self.connections.len()
+    }
+}
+
+/// Append whatever a stream has delivered; emit the message once it is finished.
+fn read_stream(
+    conn: &mut Connection,
+    partial: &mut FxHashMap<(ConnectionHandle, StreamId), BytesMut>,
+    handle: ConnectionHandle,
+    id: StreamId,
+    events: &mut Vec<QuicEvent>,
+) {
+    let mut recv = conn.recv_stream(id);
+    let Ok(mut chunks) = recv.read(true) else {
+        return;
+    };
+    let acc = partial.entry((handle, id)).or_default();
+    let finished = loop {
+        match chunks.next(usize::MAX) {
+            Ok(Some(chunk)) => {
+                if acc.len() + chunk.bytes.len() > QUIC_MAX_STREAM_MESSAGE {
+                    break Some(false);
+                }
+                acc.extend_from_slice(&chunk.bytes);
+            }
+            Ok(None) => break Some(true),
+            Err(ReadError::Blocked) => break None,
+            Err(ReadError::Reset(_)) => break Some(false),
+        }
+    };
+    let _ = chunks.finalize();
+    let Some(complete) = finished else {
+        return;
+    };
+    let message = partial.remove(&(handle, id)).unwrap_or_default();
+    if !complete {
+        let _ = conn.recv_stream(id).stop(VarInt::from_u32(1));
+    } else if !message.is_empty() {
+        events.push(QuicEvent::StreamData {
+            handle,
+            id,
+            bytes: message.freeze(),
+        });
     }
 }

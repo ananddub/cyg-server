@@ -19,7 +19,7 @@ fn mk_input(player_id: i64, seq: u16, via: Via) -> InputMsg {
     InputMsg {
         player_id,
         seq,
-        payload: [seq as u8; 20],
+        payload: bytes::Bytes::from(vec![seq as u8; 20]),
         arrival_ns: mono_ns(),
         via,
     }
@@ -295,6 +295,7 @@ fn commands_reloads_and_serde_roundtrips() {
         .send(SimCommand::BindPeer {
             peer_id: "peer_a".into(),
             room: "lobby".into(),
+            seat: Default::default(),
             reply: reply_tx,
         })
         .unwrap();
@@ -314,7 +315,7 @@ fn commands_reloads_and_serde_roundtrips() {
         .unwrap();
 
     match bus.commands.rx.recv().unwrap() {
-        SimCommand::BindPeer { peer_id, room, reply } => {
+        SimCommand::BindPeer { peer_id, room, reply, .. } => {
             assert_eq!(peer_id, "peer_a");
             assert_eq!(room, "lobby");
             reply.send(123).unwrap();

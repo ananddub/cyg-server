@@ -23,7 +23,12 @@ pub use plugins::{LobbyListing, LobbyRoom, PluginSet, QueueRoom, QueuedPlayer, R
 pub use postcard;
 pub use room::GameRoom;
 pub use serde::{Deserialize, Serialize};
-pub use state::{MapTracker, OP_REMOVE, OP_UPSERT, SplitPatch, StateSync, StateTracker};
+pub use state::{
+    MapTracker, OP_REMOVE, OP_UPSERT, SplitPatch, StateSync, StateTracker, SyncField,
+    schema_descriptor,
+};
 
+#[cfg(test)]
+mod review_tests;
 #[cfg(test)]
 mod tests;

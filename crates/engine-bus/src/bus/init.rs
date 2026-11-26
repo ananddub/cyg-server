@@ -3,7 +3,7 @@ use crossbeam_utils::CachePadded;
 
 use crate::bus::channel::{Channel, RingChannel};
 use crate::init::{
-    frames::{InputMsg, OutFrame, SimEvent},
+    frames::{InputMsg, OutFrame, PeerId, SimEvent},
     msg::{
         MapReload, MatchFinished, RoomOwnership, RoomSnapshot, SeatUpdate, SettingsReload,
         SimCommand, SnapshotFetch, StatWrite, VoiceCommand, WasmReload,
@@ -14,6 +14,8 @@ pub struct Bus {
     pub inputs: RingChannel<InputMsg>,
     pub commands: Channel<SimCommand>,
     pub deltas: Channel<OutFrame>,
+    /// Peers the simulation removed; the network thread must disconnect them.
+    pub kicks: Channel<PeerId>,
     pub voice_cmds: Channel<VoiceCommand>,
     pub reloads: Channel<WasmReload>,
     pub map_reloads: Channel<MapReload>,

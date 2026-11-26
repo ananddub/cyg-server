@@ -161,7 +161,7 @@ cargo run --release -- \
 
 ### 2. Write Game Rooms in AssemblyScript (`sdk/server/assemblyscript/`)
 
-1. Define one or more rooms and plugins in TypeScript/AssemblyScript using [cyg.ts](file:///mnt/SSD/Devloper/pannel/cyg-server/sdk/server/assemblyscript/cyg.ts):
+1. Define one or more rooms and plugins in TypeScript/AssemblyScript using [cyg.ts](sdk/server/assemblyscript/cyg.ts):
 
 ```ts
 import {
@@ -223,15 +223,19 @@ defineRoom("lobby", (): Room => new LobbyRoom());
 
 ```bash
 cd sdk/server/assemblyscript
+npm install
+
 # With @schema transform (for example.ts):
-asc example.ts --outFile build/example.wasm --runtime stub --optimize --transform ./transform.mjs
+npx asc example.ts --outFile build/example.wasm --runtime incremental --optimize --transform ./transform.mjs
 
 # Or without transform (re-export entrypoints from cyg.ts):
 # export { alloc, on_create, on_dispose, on_drop, on_input, on_join, on_leave, on_reconnect, on_tick } from "./cyg";
-asc game.ts --outFile build/game.wasm --runtime stub --optimize
+npx asc game.ts --outFile build/game.wasm --runtime incremental --optimize
 ```
 
-3. For state-synced fields with `@schema` (`Schema`, `MapSchema`, `ArraySchema`, `t.string`, `t.array`, `.unreliable()`), see [example.ts](file:///mnt/SSD/Devloper/pannel/cyg-server/sdk/server/assemblyscript/example.ts).
+Use the `incremental` runtime. `stub` never frees memory, so a room using it runs out of memory under input traffic.
+
+3. For state-synced fields with `@schema` (`Schema`, `MapSchema`, `ArraySchema`, `t.string`, `t.array`, `.unreliable()`), see [example.ts](sdk/server/assemblyscript/example.ts).
 
 ---
 
@@ -274,7 +278,7 @@ export_game_room!(Matchmaker);
 
 ### 4. Built-in Native Rooms (No WASM Required)
 
-Even without loading any `.wasm` file, `engine-server` provides three zero-WASM built-in rooms by name ([rooms.rs](file:///mnt/SSD/Devloper/pannel/cyg-server/crates/engine-server/src/rooms.rs)):
+Even without loading any `.wasm` file, `engine-server` provides three zero-WASM built-in rooms by name ([rooms.rs](crates/engine-server/src/rooms.rs)):
 - **`relay`**: Forwards inputs/messages between connected peers.
 - **`queue`**: Groups waiting players by batch size (`max_players`) or wait timeout (`max_wait_ticks`).
 - **`lobby`**: Sends live room counts from `RoomRegistry`.
@@ -288,16 +292,30 @@ Even without loading any `.wasm` file, `engine-server` provides three zero-WASM 
 | `POST /matchmake/joinOrCreate/{room}` | Join existing room or create it, reserving a 15s seat ticket | `{ room, wsPort, reserved, seatToken, expiresMs }` |
 | `POST /matchmake/create/{room}` | Create a new room (409 if exists) + reserve seat ticket | `{ room, wsPort, reserved, seatToken, expiresMs }` |
 | `POST /matchmake/join/{room}` | Reserve seat ticket in existing room (404 if missing) | `{ room, wsPort, reserved, seatToken, expiresMs }` |
-| `POST /matchmake/consume/{token}` | Claim & validate a seat ticket before TTL expiry | `{ room, wsPort, ok }` |
+| `POST /matchmake/consume/{token}` | Claim & validate a seat ticket before TTL expiry. The token is spent: do not also connect with it | `{ room, wsPort, ok }` |
 | `GET /matchmake/rooms` | Snapshot list of active rooms (`id`, `variant`, `clients`, `maxClients`, `locked`) | JSON array |
-| `GET /matchmake/lobby/events` | Long-poll (25s) for live `created` / `updated` / `removed` room events | `{ kind, roomId, room }` or `204` |
+| `GET /matchmake/lobby/events?since={seq}` | Long-poll (25s) for `created` / `updated` / `removed` room events. Pass the last `seq` seen so none are missed | `{ seq, kind, roomId, room }` or `204` |
+| `GET /metrics` | Room, client and tick latency metrics (Prometheus text) | text |
+
+Room names are 1-64 characters of `A-Z a-z 0-9 _ . : -`. Room creation is rate limited by `control.rate_limit_rps` and `control.rate_limit_burst` (`429` when exceeded).
+
+### Seat tickets
+
+A seat token places a client in the matched room:
+
+- **WebSocket**: connect to `ws://host:{wsPort}{wsPath}?seatToken={token}`.
+- **UDP, QUIC, WebRTC**: send a `Join` frame (opcode 8, reliable, body = token) first. `cyg-client` does this with `cyg_client_join`.
+
+By default a ticket is **optional**, so anyone can join. Set `require_seat_ticket = true` (or `CYG_REQUIRE_SEAT_TICKET=true`) to refuse peers without one. Use it on any public server: without it, spoofed UDP addresses can fill rooms.
+
+A room that calls `allowReconnection` holds the seat; the player resumes it by connecting again with the same token.
 
 ---
 
 ### 6. Client SDKs
 
-- **Web / Browser**: Use [sdk/client/web/cyg.js](file:///mnt/SSD/Devloper/pannel/cyg-server/sdk/client/web/cyg.js) + `cyg_client.wasm` (TypeScript types in [cyg.d.ts](file:///mnt/SSD/Devloper/pannel/cyg-server/sdk/client/web/cyg.d.ts)).
-- **C# (Unity / Godot)**: Use [sdk/client/csharp/NativeMethods.g.cs](file:///mnt/SSD/Devloper/pannel/cyg-server/sdk/client/csharp/NativeMethods.g.cs) paired with the compiled `cyg-client` native shared library (`.so` / `.dll`).
+- **Web / Browser**: Use [sdk/client/web/cyg.js](sdk/client/web/cyg.js) + `cyg_client.wasm` (TypeScript types in [cyg.d.ts](sdk/client/web/cyg.d.ts)).
+- **C# (Unity / Godot)**: Use [sdk/client/csharp/NativeMethods.g.cs](sdk/client/csharp/NativeMethods.g.cs) paired with the compiled `cyg-client` native shared library (`.so` / `.dll`).
 
 ---
 
@@ -307,8 +325,14 @@ Even without loading any `.wasm` file, `engine-server` provides three zero-WASM 
 # Run workspace tests
 cargo test -p cyg-client -p engine-manager -p engine-sdk -p engine-wasm -p engine-server
 
-# Typecheck AssemblyScript SDK
-asc sdk/server/assemblyscript/cyg.ts --noEmit
+# Install the AssemblyScript compiler (needed by the AssemblyScript tests)
+(cd sdk/server/assemblyscript && npm install)
+
+# Web SDK tests (set CYG_URL=http://127.0.0.1:3000 to include a live server test)
+node --test sdk/client/web/cyg.test.mjs
+
+# The Rust guest test also needs the wasm target
+rustup target add wasm32-unknown-unknown
 
 # Build shared client core (.so for Godot/Unity/Unreal + .wasm for Web)
 cargo build -p cyg-client --release

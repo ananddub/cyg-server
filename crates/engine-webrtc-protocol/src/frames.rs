@@ -20,6 +20,8 @@ pub enum Opcode {
     Voice = 5,
     Ack = 6,
     Checksum = 7,
+    /// First frame from a datagram client: the matchmaking seat token as UTF-8.
+    Join = 8,
 }
 
 impl TryFrom<u8> for Opcode {
@@ -35,6 +37,7 @@ impl TryFrom<u8> for Opcode {
             5 => Ok(Self::Voice),
             6 => Ok(Self::Ack),
             7 => Ok(Self::Checksum),
+            8 => Ok(Self::Join),
             other => Err(ProtocolError::InvalidOpcode(other)),
         }
     }

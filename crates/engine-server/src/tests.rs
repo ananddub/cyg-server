@@ -69,6 +69,7 @@ fn host_boot_bind_peer_tick_and_graceful_shutdown() {
         .send(SimCommand::BindPeer {
             peer_id: "peer_1".into(),
             room: "arena_1".into(),
+            seat: Default::default(),
             reply: reply_tx,
         })
         .unwrap();
@@ -79,7 +80,7 @@ fn host_boot_bind_peer_tick_and_graceful_shutdown() {
     host.bus.inputs.push(InputMsg {
         player_id,
         seq: 1,
-        payload: [0u8; 20],
+        payload: bytes::Bytes::from_static(&[0; 20]),
         arrival_ns: mono_ns(),
         via: Via::NativeUdp,
     });
@@ -384,6 +385,7 @@ fn builtin_relay_queue_and_lobby_rooms_work_without_wasm() {
         .try_send(SimCommand::BindPeer {
             peer_id: "q1".into(),
             room: "queue".into(),
+            seat: Default::default(),
             reply: r1,
         })
         .unwrap();
@@ -393,6 +395,7 @@ fn builtin_relay_queue_and_lobby_rooms_work_without_wasm() {
         .try_send(SimCommand::BindPeer {
             peer_id: "q2".into(),
             room: "queue".into(),
+            seat: Default::default(),
             reply: r2,
         })
         .unwrap();
@@ -423,6 +426,7 @@ fn builtin_relay_queue_and_lobby_rooms_work_without_wasm() {
         .try_send(SimCommand::BindPeer {
             peer_id: "l1".into(),
             room: "lobby".into(),
+            seat: Default::default(),
             reply: r3,
         })
         .unwrap();
@@ -445,14 +449,17 @@ fn live_mio_udp_roundtrip_with_colyseus_assemblyscript_room() {
     let sdk_dir =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/server/assemblyscript");
     let out_wasm = std::env::temp_dir().join("cyg_as_server_live_test.wasm");
-    let status = match std::process::Command::new("asc")
+    let status = match std::process::Command::new(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../sdk/server/assemblyscript/node_modules/.bin/asc"),
+    )
         .current_dir(&sdk_dir)
         .args([
             "example.ts",
             "--outFile",
             out_wasm.to_str().unwrap(),
             "--runtime",
-            "stub",
+            "incremental",
             "--optimize",
             "--transform",
             "./transform.mjs",
@@ -645,7 +652,10 @@ fn live_mio_udp_3d_spatial_voice_routing() {
     let sender_str = std::str::from_utf8(&body[5..5 + sender_len]).unwrap();
     let audio = &body[5 + sender_len..];
     assert!((gain - 1.0).abs() < 1e-4);
-    assert_eq!(sender_str, peer_a.as_str());
+    assert!(
+        sender_str.parse::<i64>().is_ok() && !sender_str.contains("127.0.0.1"),
+        "voice sender must be an opaque player id, got {sender_str:?}"
+    );
     assert_eq!(audio, opus);
 
     // C (100m away) should NOT receive anything
@@ -869,7 +879,7 @@ mod shuttle_tests {
                         b_net.inputs.push(engine_bus::InputMsg {
                             player_id: 1,
                             seq: seq as u16,
-                            payload: [0; 20],
+                            payload: bytes::Bytes::from_static(&[0; 20]),
                             arrival_ns: 0,
                             via: engine_bus::Via::NativeUdp,
                         });

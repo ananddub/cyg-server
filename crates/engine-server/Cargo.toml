@@ -38,6 +38,7 @@ tracing-tracy = { version = "0.11", optional = true }
 tracy = ["dep:tracing-tracy"]
 
 [dev-dependencies]
+cyg-client = { path = "../cyg-client" }
 loom = "0.7"
 proptest = "1"
 shuttle = "0.8"

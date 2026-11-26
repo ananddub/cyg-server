@@ -5,7 +5,7 @@
       "outFile": "build/example.wasm",
       "optimizeLevel": 3,
       "shrinkLevel": 0,
-      "runtime": "stub",
+      "runtime": "incremental",
       "transform": ["./transform.mjs"]
     }
   }

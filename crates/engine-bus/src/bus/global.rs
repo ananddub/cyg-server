@@ -1,4 +1,9 @@
-pub const COMMAND_CAP: usize = 256;
+pub const COMMAND_CAP: usize = 4096;
+
+/// Queued outbound frames beyond which unreliable ones are shed.
+pub const DELTA_SOFT_LIMIT: usize = 65_536;
+/// Queued outbound frames beyond which everything is shed to protect memory.
+pub const DELTA_HARD_LIMIT: usize = 262_144;
 pub const STATUS_CAP: usize = 8;
 
 pub const RELOAD_CAP: usize = 4;

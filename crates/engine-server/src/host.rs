@@ -1,6 +1,6 @@
 //! `GameHost` server orchestrator wiring pinned `mio` UDP, pinned `sim` loop, and `axum` signaling.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use engine_bus::Bus;
@@ -15,9 +15,40 @@ use tracing::info;
 use crate::error::ServerError;
 use crate::matchmake::{MatchmakeState, matchmake_router};
 use crate::net::{
-    WebRtcControl, run_mio_udp_pump_with_bridges, spawn_signaling_bridge,
+    PumpOptions, WebRtcControl, run_mio_udp_pump_with_options, spawn_signaling_bridge,
 };
 use crate::sim::{SimLoopCtx, run_sim_loop, spawn_watchdog};
+
+/// Turn the configured bind address into a socket address, refusing to guess.
+pub(crate) fn resolve_bind(addr: &str, port: u16) -> Result<SocketAddr, ServerError> {
+    let trimmed = addr.trim();
+    let ip = if trimmed.eq_ignore_ascii_case("localhost") {
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    } else {
+        trimmed
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse()
+            .map_err(|_| ServerError::InvalidBindAddress(addr.to_string()))?
+    };
+    Ok(SocketAddr::new(ip, port))
+}
+
+/// Resolves on Ctrl+C, or on `SIGTERM` (containers and service managers).
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
 
 pub struct GameHost {
     pub config: SharedConfig,
@@ -83,12 +114,8 @@ impl GameHost {
     /// Bind pinned `mio` UDP hot-plane (`SO_REUSEPORT`) + `axum` signaling and run until Ctrl+C.
     pub async fn serve_until_shutdown(self) -> Result<(), ServerError> {
         let cfg = self.config.load();
-        let udp_addr: SocketAddr = format!("{}:{}", cfg.control.bind_addr, cfg.port)
-            .parse()
-            .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], cfg.port)));
-        let http_addr: SocketAddr = format!("{}:{}", cfg.control.bind_addr, cfg.web_port)
-            .parse()
-            .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], cfg.web_port)));
+        let udp_addr = resolve_bind(&cfg.control.bind_addr, cfg.port)?;
+        let http_addr = resolve_bind(&cfg.control.bind_addr, cfg.web_port)?;
 
         let udp = MioUdpTransport::bind(udp_addr, 1024 * 1024, 1024 * 1024, true)?;
         let bound_udp = udp.local_addr();
@@ -103,16 +130,18 @@ impl GameHost {
         } else {
             cfg.port.saturating_add(1)
         };
-        let ws_addr: SocketAddr = format!("{}:{}", cfg.control.bind_addr, ws_game_port)
-            .parse()
-            .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], ws_game_port)));
+        let ws_addr = resolve_bind(&cfg.control.bind_addr, ws_game_port)?;
         let ws_listener = MioWsListener::bind(ws_addr)?;
         let bound_ws = ws_listener.local_addr();
 
         let net_bus = self.bus.clone();
         let net_rooms = self.rooms.clone();
+        let options = PumpOptions {
+            require_seat_ticket: cfg.require_seat_ticket,
+            ..PumpOptions::default()
+        };
         self.supervisor.spawn_pinned("cyg-net-mio", 1, move |shutdown| {
-            run_mio_udp_pump_with_bridges(
+            run_mio_udp_pump_with_options(
                 udp,
                 net_bus,
                 "default".to_string(),
@@ -120,13 +149,19 @@ impl GameHost {
                 Some(webrtc_rx),
                 Some(ws_listener),
                 Some(net_rooms),
+                options,
             );
         });
         self.supervisor.mark_thread("cyg-net-mio", ThreadState::Running);
 
         let listener = tokio::net::TcpListener::bind(http_addr).await?;
         let bound_http = listener.local_addr()?;
-        let mm_state = MatchmakeState::new(self.rooms.clone(), cfg.max_clients, bound_ws.port());
+        let mm_state = MatchmakeState::new(self.rooms.clone(), cfg.max_clients, bound_ws.port())
+            .with_create_limit(
+                cfg.control.rate_limit_rps,
+                cfg.control.rate_limit_burst,
+            )
+            .with_telemetry(self.telemetry.clone());
         let app = signaling_router(self.signaling.clone()).merge(matchmake_router(mm_state));
 
         info!(
@@ -140,7 +175,7 @@ impl GameHost {
         let shutdown_flag = self.supervisor.shutdown_flag();
         let server_cancel = cancel.clone();
         let server_fut = axum::serve(listener, app).with_graceful_shutdown(async move {
-            let _ = tokio::signal::ctrl_c().await;
+            shutdown_signal().await;
             server_cancel.cancel();
             shutdown_flag.store(true, std::sync::atomic::Ordering::Relaxed);
         });

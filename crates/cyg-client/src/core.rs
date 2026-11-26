@@ -1,7 +1,9 @@
 //! Pure Rust client protocol, schema descriptor, zero-alloc u8-keyed state cache, and timed-sync core.
 
-use arrayvec::ArrayVec;
+use std::collections::VecDeque;
+
 use bytemuck::{Pod, Zeroable, bytes_of};
+use engine_webrtc_protocol::{FragmentAssembler, FrameFlags, ReliableUdpState, decode_frame};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use smol_str::SmolStr;
@@ -11,6 +13,10 @@ use crate::prediction::{InterpBuffer, PredictionState};
 pub const OPCODE_INPUT: u8 = 1;
 pub const OPCODE_DELTA: u8 = 3;
 pub const OPCODE_VOICE: u8 = 5;
+pub const OPCODE_JOIN: u8 = 8;
+
+/// Undrained events kept before the oldest is discarded.
+pub const MAX_EVENTS: usize = 4096;
 
 pub const TAG_STATE: u8 = 0x01;
 pub const TAG_MESSAGE: u8 = 0x02;
@@ -67,9 +73,12 @@ pub enum ClientEvent {
 pub struct ClientState {
     seq: u16,
     fields: FxHashMap<u8, FieldMeta>,
-    fields_by_name: FxHashMap<SmolStr, u8>,
     entities: FxHashMap<i32, FxHashMap<u8, EntityValue>>,
-    events: ArrayVec<ClientEvent, 64>,
+    events: VecDeque<ClientEvent>,
+    dropped_events: u64,
+    fragments: FragmentAssembler,
+    /// Reliable sequence space, acknowledgements and retransmission.
+    pub link: ReliableUdpState,
     pub prediction: PredictionState,
     pub interp: InterpBuffer,
     #[cfg(not(target_arch = "wasm32"))]
@@ -87,9 +96,11 @@ impl ClientState {
         Self {
             seq: 1,
             fields: FxHashMap::default(),
-            fields_by_name: FxHashMap::default(),
             entities: FxHashMap::default(),
-            events: ArrayVec::new(),
+            events: VecDeque::new(),
+            dropped_events: 0,
+            fragments: FragmentAssembler::new(),
+            link: ReliableUdpState::new(),
             prediction: PredictionState::new(),
             interp: InterpBuffer::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -98,13 +109,19 @@ impl ClientState {
     }
 
     fn push_event(&mut self, ev: ClientEvent) {
-        if self.events.is_full() {
-            self.events.remove(0);
+        if self.events.len() >= MAX_EVENTS {
+            self.events.pop_front();
+            self.dropped_events += 1;
         }
-        self.events.push(ev);
+        self.events.push_back(ev);
     }
 
-    fn next_seq(&mut self) -> u16 {
+    /// Events discarded because the caller did not drain them in time.
+    pub fn dropped_events(&self) -> u64 {
+        self.dropped_events
+    }
+
+    pub(crate) fn next_seq(&mut self) -> u16 {
         let s = self.seq;
         self.seq = self.seq.wrapping_add(1).max(1);
         s
@@ -135,8 +152,25 @@ impl ClientState {
         tick: u32,
         payload: &[u8],
     ) -> SmallVec<[u8; 256]> {
-        let seq = self.next_seq();
+        // Reliable frames use their own sequence space so acknowledgements stay dense.
+        let seq = if reliable {
+            self.link.next_tx_seq()
+        } else {
+            self.next_seq()
+        };
         Self::encode_frame(OPCODE_INPUT, u8::from(reliable), seq, tick, payload)
+    }
+
+    /// Encode the join handshake carrying a matchmaking seat token.
+    pub fn encode_join(&mut self, seat_token: &str) -> SmallVec<[u8; 256]> {
+        let seq = self.link.next_tx_seq();
+        Self::encode_frame(
+            OPCODE_JOIN,
+            FrameFlags::RELIABLE.bits(),
+            seq,
+            0,
+            seat_token.as_bytes(),
+        )
     }
 
     pub fn encode_voice(&mut self, opus_payload: &[u8]) -> SmallVec<[u8; 256]> {
@@ -147,7 +181,7 @@ impl ClientState {
     pub fn encode_message(&mut self, kind: &str, payload: &[u8]) -> SmallVec<[u8; 256]> {
         let k = kind.as_bytes();
         let k_len = k.len().min(u16::MAX as usize) as u16;
-        let seq = self.next_seq();
+        let seq = self.link.next_tx_seq();
         let hdr = FrameHeader {
             opcode: OPCODE_INPUT,
             flags: 1,
@@ -161,6 +195,23 @@ impl ClientState {
         out.extend_from_slice(&k[..k_len as usize]);
         out.extend_from_slice(payload);
         out
+    }
+
+    /// Feed one framed datagram (UDP / DataChannel), reassembling fragments.
+    pub fn feed_datagram(&mut self, packet: &[u8], now_ms: u64) {
+        let Ok((hdr, body)) = decode_frame(packet) else {
+            return;
+        };
+        match hdr.opcode {
+            OPCODE_VOICE => self.feed_packet(packet),
+            OPCODE_DELTA if hdr.frame_flags().contains(FrameFlags::FRAGMENTED) => {
+                if let Ok(Some(full)) = self.fragments.push(body, now_ms) {
+                    self.feed_payload(&full);
+                }
+            }
+            OPCODE_DELTA => self.feed_payload(body),
+            _ => {}
+        }
     }
 
     /// Feed either a raw server payload (`[tag][body]`) or an 8-byte `OPCODE_DELTA` frame.
@@ -184,12 +235,22 @@ impl ClientState {
             return;
         }
 
-        let body = if raw.len() >= 9 && raw[0] == OPCODE_DELTA && matches!(raw[8], 0x01..=0x04) {
-            &raw[8..]
-        } else {
-            raw
-        };
+        // The server writes flags 0 or RELIABLE and tick 0, which tells a framed
+        // delta apart from a raw timed payload (whose tag is also 3).
+        let framed = raw.len() >= 9
+            && raw[0] == OPCODE_DELTA
+            && raw[1] <= 1
+            && raw[4..8] == [0; 4]
+            && matches!(raw[8], 0x01..=0x04);
+        let body = if framed { &raw[8..] } else { raw };
+        self.feed_payload(body);
+    }
 
+    /// Decode a `[tag][body]` server payload.
+    fn feed_payload(&mut self, body: &[u8]) {
+        if body.is_empty() {
+            return;
+        }
         match body[0] {
             TAG_SCHEMA => {
                 if let Ok(desc) = std::str::from_utf8(&body[1..]) {
@@ -236,16 +297,14 @@ impl ClientState {
 
     fn apply_schema_descriptor(&mut self, desc: &str) {
         self.fields.clear();
-        self.fields_by_name.clear();
         for part in desc.split(',') {
             let mut it = part.split(':');
             let (Some(id_s), Some(kind_s), Some(name)) = (it.next(), it.next(), it.next()) else {
                 continue;
             };
             if let (Ok(id), Ok(kind)) = (id_s.parse::<u8>(), kind_s.parse::<u8>()) {
-                let sname = SmolStr::new(name);
-                self.fields_by_name.insert(sname.clone(), id);
-                self.fields.insert(id, FieldMeta { kind, name: sname });
+                let name = SmolStr::new(name);
+                self.fields.insert(id, FieldMeta { kind, name });
             }
         }
         self.push_event(ClientEvent::SchemaReady);
@@ -324,11 +383,12 @@ impl ClientState {
     }
 
     pub fn pop_event(&mut self) -> Option<ClientEvent> {
-        if self.events.is_empty() {
-            None
-        } else {
-            Some(self.events.remove(0))
-        }
+        self.events.pop_front()
+    }
+
+    /// The next event without removing it.
+    pub fn peek_event(&self) -> Option<&ClientEvent> {
+        self.events.front()
     }
 
     pub fn pending_events(&self) -> usize {
@@ -336,8 +396,12 @@ impl ClientState {
     }
 
     pub fn get_field(&self, entity_id: i32, name: &str) -> Option<&EntityValue> {
-        let fid = self.fields_by_name.get(name)?;
-        self.entities.get(&entity_id)?.get(fid)
+        // Resolve per entity: different schema classes may reuse a field name.
+        self.entities
+            .get(&entity_id)?
+            .iter()
+            .find(|(id, _)| self.fields.get(id).is_some_and(|m| m.name == name))
+            .map(|(_, value)| value)
     }
 
     pub fn get_f32(&self, entity_id: i32, name: &str) -> Option<f32> {
@@ -386,6 +450,8 @@ impl ClientState {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn connect_udp(&mut self, addr: &str) -> Result<(), std::io::Error> {
         self.udp = Some(crate::net::UdpTransport::connect(addr)?);
+        self.link = ReliableUdpState::new();
+        self.fragments = FragmentAssembler::new();
         Ok(())
     }
 
@@ -395,23 +461,32 @@ impl ClientState {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn send_net(&mut self, pkt: &[u8]) -> bool {
+        let Some(mut udp) = self.udp.take() else {
+            return false;
+        };
+        let sent = udp.send_packet(self, pkt).is_ok();
+        self.udp = Some(udp);
+        sent
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn send_input_net(&mut self, reliable: bool, tick: u32, payload: &[u8]) -> bool {
         let pkt = self.encode_input(reliable, tick, payload);
-        if let Some(ref mut udp) = self.udp {
-            udp.send_packet(&pkt).is_ok()
-        } else {
-            false
-        }
+        self.send_net(&pkt)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn send_msg_net(&mut self, kind: &str, payload: &[u8]) -> bool {
         let pkt = self.encode_message(kind, payload);
-        if let Some(ref mut udp) = self.udp {
-            udp.send_packet(&pkt).is_ok()
-        } else {
-            false
-        }
+        self.send_net(&pkt)
+    }
+
+    /// Present a matchmaking seat token before sending inputs.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn join_net(&mut self, seat_token: &str) -> bool {
+        let pkt = self.encode_join(seat_token);
+        self.send_net(&pkt)
     }
 
     #[cfg(not(target_arch = "wasm32"))]

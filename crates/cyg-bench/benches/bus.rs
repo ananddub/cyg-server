@@ -14,7 +14,7 @@ fn bench_bus(c: &mut Criterion) {
             bus.inputs.push(InputMsg {
                 player_id: 1,
                 seq: 1,
-                payload: [0u8; 20],
+                payload: bytes::Bytes::from_static(&[0; 20]),
                 arrival_ns: mono_ns(),
                 via: Via::NativeUdp,
             });

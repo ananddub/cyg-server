@@ -503,3 +503,49 @@ cargo test --workspace -- proptest           # Property-based invariant tests
 cargo test --workspace -- shuttle            # Randomized concurrency tests
 cargo test --workspace -- loom               # Exhaustive atomic/lock model checks
 ```
+
+---
+
+## Code review fixes (2026-11-27)
+
+Found by reading the source, then fixed with regression tests. Test names are in
+the `review_tests` module of the crate unless noted.
+
+| ID | Crate | Symptom and fix | Test |
+|---|---|---|---|
+| R1 | cyg-client, protocol | ACK layouts differed, so neither side understood the other. One shared ARQ and ACK codec | `reliable_acks_work_in_both_directions` |
+| R2 | cyg-client, protocol, server | Fragmented messages never reassembled; fragments shared one sequence. Per-fragment sequences, 32-packet send window, client reassembly | `large_reliable_messages_survive_fragmentation_and_loss`, `more_fragments_than_the_ack_window_are_all_delivered` |
+| R3 | engine-bus, server | Inputs cut or padded to 20 bytes. Variable length, capped at 16 KiB | `long_named_messages_arrive_unaltered` |
+| R4 | web SDK | `joinOrCreate` dropped room path and seat token | `cyg.test.mjs` |
+| R5 | AS SDK | Transform imported from one developer's home directory | `assemblyscript_room_survives_sustained_input` (compiles through it) |
+| R6 | AS SDK | Rooms ran out of memory (after 1,654 inputs in a 2 MiB guest). Reused input buffer, `incremental` runtime | `assemblyscript_room_survives_sustained_input` |
+| R7 | wasm, SDKs | No join snapshot; lost unreliable fields never resent; Rust SDK format undecodable; colliding field ids | `late_joiner_receives_current_state`, `unchanged_unreliable_fields_are_repeated_periodically`, `rust_state_patches_decode_in_cyg_client`, `transform_gives_every_synced_field_a_unique_registered_id` |
+| R8 | engine-net | QUIC had no timers, flush, stream accept or close | `quic_handshake_streams_and_close_work`, `quic_message_split_across_packets_is_delivered_once` |
+| R9 | server | Seat tickets optional everywhere. `require_seat_ticket` flag (default off) and `Join` frame | `required_tickets_gate_raw_udp`, `required_tickets_gate_websockets` |
+| R10 | signaling, server | Spoofed `from` and chosen peer ids could take over sessions | `sender_identity_is_tied_to_the_socket`, `webrtc_offer_cannot_take_over_another_transport_peer` |
+| R11 | engine-manager | Seat tokens still predictable (BUG-7 was incomplete). 128-bit OS random | `seat_tokens_are_128_bit_random` |
+| R12 | server | Network thread blocked 25 ms per new peer | `network_thread_never_waits_for_the_simulation` |
+| R13 | server | Slow binds created ghost players and disconnected ticket holders | `slow_bind_requests_one_seat_and_keeps_early_inputs`, `ticketed_websocket_survives_a_low_tick_rate`, `repeated_bind_returns_the_same_seat` |
+| R14 | several | Unbounded peers, messages, queues, rooms, voice (BUG-20 made the delta queue unbounded) | `connection_limit_is_enforced`, `oversized_websocket_message_closes_the_connection`, `delta_queue_sheds_load_instead_of_growing_forever`, `voice_frames_are_rate_limited_per_peer` |
+| R15 | engine-wasm | Guest could force huge host allocations | `guest_cannot_make_the_host_allocate_beyond_its_memory`, `outbound_queue_is_bounded_per_tick` |
+| R16 | server | Voice packets carried player IP addresses | `live_mio_udp_3d_spatial_voice_routing` |
+| R17 | server | Reconnect leaked seats and could not work over WebSocket | `seat_token_resumes_a_held_seat_from_a_new_connection`, `held_seat_is_not_leaked_by_a_bind_to_another_room` |
+| R18 | server | Rooms could kick or message other rooms' players; kicked peers stayed connected | `rooms_cannot_kick_or_message_players_of_other_rooms`, `kicked_players_are_disconnected_by_the_network` |
+| R19 | engine-manager | Walk-ins consumed reservations and bypassed locks | `walk_ins_cannot_take_or_bypass_a_reservation` |
+| R20 | server | WASM spawned beyond the room limit; trapping rooms kept running | `no_logic_is_spawned_beyond_the_room_limit`, `repeatedly_trapping_room_is_destroyed` |
+| R21 | engine-wasm | Physics ignored `dt`; positions unreadable | `physics_step_honours_dt_and_positions_are_readable` |
+| R22 | cyg-client | Events lost on bursts or small buffers; timed payload misread as a frame | `events_are_not_lost_in_a_burst`, `ffi_keeps_the_event_when_a_buffer_is_too_small` |
+| R23 | engine-sdk | Did not compile for `wasm32`; no `on_drop` / `on_reconnect` | `rust_guest_builds_and_can_hold_a_seat`, `export_macro_provides_drop_and_reconnect_hooks` |
+| R24 | server | Lobby long-poll missed events; no tick metrics; bad bind address became localhost; no SIGTERM | `matchmaking_limits_creation_replays_lobby_events_and_exports_ticks`, `invalid_bind_addresses_are_rejected` (SIGTERM checked by hand) |
+| R25 | engine-spatial | More than 32 entities at one position were silently unindexed | `many_entities_at_one_position_stay_queryable` |
+| R26 | engine-net | Wildcard bind produced no WebRTC candidate | `webrtc_answer_on_wildcard_bind_reports_candidates` |
+
+### Known limits
+
+- With `require_seat_ticket` off, spoofed UDP addresses can still fill rooms.
+- Reliable packets are delivered exactly once but not necessarily in send order.
+- A raw UDP client must acknowledge reliable frames, or it is disconnected after about 6 seconds.
+- There are no per-address limits and signaling has no authentication: one host can still use up the connection limit.
+- All rooms share one simulation thread, and one guest call may run up to the watchdog budget.
+- Many configuration settings are still unused (transports, peer idle, seat TTL, quotas, drain grace, persistent rooms, patch rate, room variants).
+- Breaking changes: seat token format, `cyg-client` wire behaviour, voice sender id, signaling rejects foreign `from`, Rust `StateSync` trait, `join_peer` no longer consumes reservations.

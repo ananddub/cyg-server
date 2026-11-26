@@ -1001,16 +1001,14 @@ fn mio_udp_batch_send_and_recv_roundtrip() {
     let mut bufs = vec![[0u8; 64]; 16];
     let mut metas = [RecvMeta::default(); 16];
     let mut total_rx = 0usize;
-    for _ in 0..4 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while total_rx < 8 && std::time::Instant::now() < deadline {
         let mut slices: [std::io::IoSliceMut<'_>; 16] = {
             let mut it = bufs.iter_mut();
             std::array::from_fn(|_| std::io::IoSliceMut::new(it.next().unwrap()))
         };
         let n = server.try_recv_batch(&mut slices, &mut metas).unwrap();
         total_rx += n;
-        if total_rx == 8 {
-            break;
-        }
     }
     assert_eq!(total_rx, 8);
 }

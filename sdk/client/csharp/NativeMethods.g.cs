@@ -93,6 +93,18 @@ namespace Cyg.Native
         [DllImport(__DllName, EntryPoint = "cyg_client_poll", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int cyg_client_poll(ClientState* ptr);
 
+        /// <summary>
+        ///  Send the join handshake with a matchmaking seat token over the connected UDP socket.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_join", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_join(ClientState* ptr, byte* token_ptr, int token_len);
+
+        /// <summary>
+        ///  `1` while every reliable packet is deliverable, `0` once the link is broken.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_link_ok", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_link_ok(ClientState* ptr);
+
 
     }
 

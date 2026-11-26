@@ -42,7 +42,7 @@ impl BuiltinRoom {
                 let mut payload = Vec::with_capacity(5);
                 payload.push(0x01); // TAG_STATE
                 payload.extend_from_slice(&count.to_le_bytes());
-                let _ = bus.deltas.tx.try_send(OutFrame {
+                bus.send_delta(OutFrame {
                     peer_id: peer_id.clone(),
                     kind: FrameKind::Reliable,
                     bytes: Bytes::from(payload),
@@ -62,7 +62,7 @@ impl BuiltinRoom {
             let shared = Bytes::copy_from_slice(payload);
             for peer in room_peers {
                 if peer != sender {
-                    let _ = bus.deltas.tx.try_send(OutFrame {
+                    bus.send_delta(OutFrame {
                         peer_id: peer.clone(),
                         kind: FrameKind::Unreliable,
                         bytes: shared.clone(),
@@ -107,7 +107,7 @@ fn emit_match_ready(bus: &Bus, peers: impl Iterator<Item = PeerId>) {
     msg.extend_from_slice(&(peers.len() as u32).to_le_bytes());
     let shared = Bytes::from(msg);
     for peer in peers {
-        let _ = bus.deltas.tx.try_send(OutFrame {
+        bus.send_delta(OutFrame {
             peer_id: peer,
             kind: FrameKind::Reliable,
             bytes: shared.clone(),

@@ -2,8 +2,11 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
-use engine_bus::{Bus, Via};
+use engine_bus::{Bus, PeerId, Via};
+use engine_manager::RoomRegistry;
+use bytes::Bytes;
 use engine_net::{MioUdpTransport, WebRtcPeer};
+use engine_webrtc_protocol::{FrameFlags, decode_frame};
 use engine_signaling::{SignalHub, SignalMsg};
 use smallvec::SmallVec;
 use str0m::{Event as Str0mEvent, Output as Str0mOutput};
@@ -11,8 +14,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
 use super::demux::PeerRoute;
-use super::pump::{WebRtcControl, push_decoded_input};
+use super::pump::WebRtcControl;
 use super::state::{NetState, PeerKey};
+use super::udp::deliver_datagram;
 
 /// Bridge `SignalHub` SDP/ICE messages to the pinned `mio` network thread.
 pub(crate) fn spawn_signaling_bridge(
@@ -74,6 +78,7 @@ pub(crate) fn drain_webrtc_controls(
     ctrl_rx: &Option<std::sync::mpsc::Receiver<WebRtcControl>>,
     local_addr: SocketAddr,
     now_ms: u64,
+    bus: &Bus,
 ) {
     let Some(rx) = ctrl_rx else { return };
     while let Ok(ctrl) = rx.try_recv() {
@@ -82,23 +87,39 @@ pub(crate) fn drain_webrtc_controls(
                 peer_id,
                 sdp,
                 reply,
-            } => match WebRtcPeer::from_offer(&sdp, &[local_addr]) {
-                Ok((rtc, answer_sdp)) => {
-                    let key = state.insert_peer(peer_id, PeerRoute::WebRtc, now_ms);
-                    if let Some(entry) = state.peers.get_mut(key) {
-                        if entry.webrtc.is_none() {
+            } => {
+                // One live session per signaling identity.
+                if let Some(old) = state.rtc_signals.get(&peer_id).copied() {
+                    state.evict_peer(old, bus, None);
+                }
+                if state.is_full() {
+                    let _ = reply.send(Err("connection limit reached".into()));
+                    continue;
+                }
+                match WebRtcPeer::from_offer(&sdp, &[local_addr]) {
+                    Ok((rtc, answer_sdp)) => {
+                        // Namespaced and numbered, so a signaling client can never
+                        // name (and take over) another peer's session.
+                        let id = PeerId::from(format!(
+                            "rtc_{}_{}",
+                            state.next_connection_id(),
+                            peer_id
+                        ));
+                        let key = state.insert_peer(id, PeerRoute::WebRtc, now_ms);
+                        state.rtc_signals.insert(peer_id, key);
+                        if let Some(entry) = state.peers.get_mut(key) {
                             state.webrtc_count += 1;
+                            entry.webrtc = Some(rtc);
                         }
-                        entry.webrtc = Some(rtc);
+                        let _ = reply.send(Ok(answer_sdp));
                     }
-                    let _ = reply.send(Ok(answer_sdp));
+                    Err(e) => {
+                        let _ = reply.send(Err(e.to_string()));
+                    }
                 }
-                Err(e) => {
-                    let _ = reply.send(Err(e.to_string()));
-                }
-            },
+            }
             WebRtcControl::Ice { peer_id, candidate } => {
-                if let Some(&key) = state.peer_keys.get(&peer_id)
+                if let Some(&key) = state.rtc_signals.get(&peer_id)
                     && let Some(entry) = state.peers.get_mut(key)
                     && let Some(ref mut rtc) = entry.webrtc
                 {
@@ -152,6 +173,7 @@ pub(crate) fn poll_webrtc_peers(
     default_room: &str,
     udp: &MioUdpTransport,
     bus: &Bus,
+    rooms: Option<&RoomRegistry>,
 ) {
     if state.webrtc_count == 0 {
         return;
@@ -177,8 +199,28 @@ pub(crate) fn poll_webrtc_peers(
         }
     }
     for (key, data) in inbound {
-        if let Some(pid) = state.ensure_bound(key, bus, default_room) {
-            push_decoded_input(bus, state, key, pid, Via::Browser, &data);
+        let Some(entry) = state.peers.get_mut(key) else {
+            continue;
+        };
+        let mut message = Bytes::from(data);
+        if let Ok((hdr, body)) = decode_frame(&message)
+            && hdr.frame_flags().contains(FrameFlags::FRAGMENTED)
+        {
+            let asm = entry.frag_assembler.get_or_insert_with(Default::default);
+            match asm.push(body, now_ms) {
+                Ok(Some(full)) => message = full,
+                _ => continue,
+            }
         }
+        deliver_datagram(
+            state,
+            key,
+            &message,
+            now_ms,
+            default_room,
+            bus,
+            rooms,
+            Via::Browser,
+        );
     }
 }

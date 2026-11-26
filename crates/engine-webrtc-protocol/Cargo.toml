@@ -9,10 +9,15 @@ description = "WebRTC DataChannel zero-copy framing, MTU fragmentation, and quan
 bitflags = "2"
 bytemuck = { version = "1", features = ["derive"] }
 bytes = "1.10"
-engine-schema = { path = "../engine-schema" }
+engine-schema = { path = "../engine-schema", optional = true }
 rustc-hash = "2"
 strum.workspace = true
 thiserror = "2"
+
+[features]
+default = ["schema"]
+# Re-export the bitcode schema codec. The client core builds without it.
+schema = ["dep:engine-schema"]
 
 [dev-dependencies]
 proptest = "1"

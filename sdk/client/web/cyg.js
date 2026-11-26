@@ -7,6 +7,8 @@ const EVENT_STATE_UPDATED = 2;
 const EVENT_ENTITY_REMOVED = 3;
 const EVENT_MESSAGE = 4;
 const EVENT_TIMED = 5;
+const EVENT_BUFFER_TOO_SMALL = -2;
+const FRAME_OVERHEAD = 16;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -42,12 +44,12 @@ class WasmBridge {
   constructor(exports) {
     this.w = exports;
     this.ptr = exports.cyg_client_new();
-    this.scratchCap = 4096;
-    this.inPtr = exports.cyg_client_alloc(this.scratchCap);
-    this.outPtr = exports.cyg_client_alloc(this.scratchCap);
-    this.namePtr = exports.cyg_client_alloc(256);
+    this.caps = { in: 0, out: 0, name: 0, ids: 0 };
+    this._ensure("in", 4096);
+    this._ensure("out", 4096);
+    this._ensure("name", 256);
+    this._ensure("ids", 1024 * 4);
     this.metaPtr = exports.cyg_client_alloc(32);
-    this.idsPtr = exports.cyg_client_alloc(1024 * 4);
   }
 
   _memU8() {
@@ -58,15 +60,33 @@ class WasmBridge {
     return new DataView(this.w.memory.buffer);
   }
 
+  /** Grow one of the scratch buffers (`in`, `out`, `name`, `ids`) to at least `len` bytes. */
+  _ensure(slot, len) {
+    const cap = this.caps[slot];
+    if (len <= cap) return;
+    let next = cap || len;
+    while (next < len) next *= 2;
+    const key = `${slot}Ptr`;
+    if (this[key]) this.w.cyg_client_dealloc(this[key], cap);
+    this[key] = this.w.cyg_client_alloc(next);
+    this.caps[slot] = next;
+  }
+
   _writeIn(bytes) {
-    if (bytes.byteLength > this.scratchCap) {
-      throw new Error("packet exceeds scratch capacity");
-    }
+    this._ensure("in", bytes.byteLength);
     this._memU8().set(bytes, this.inPtr);
     return bytes.byteLength;
   }
 
+  _writeName(name) {
+    const k = textEncoder.encode(name);
+    this._ensure("name", k.byteLength);
+    this._memU8().set(k, this.namePtr);
+    return k.byteLength;
+  }
+
   encodeInput(bytes, reliable, tick) {
+    this._ensure("out", bytes.byteLength + FRAME_OVERHEAD);
     const len = this._writeIn(bytes);
     const n = this.w.cyg_client_encode_input(
       this.ptr,
@@ -75,23 +95,23 @@ class WasmBridge {
       this.inPtr,
       len,
       this.outPtr,
-      this.scratchCap
+      this.caps.out
     );
     return this._memU8().slice(this.outPtr, this.outPtr + n);
   }
 
   encodeMsg(type, bytes) {
-    const k = textEncoder.encode(type);
-    this._memU8().set(k, this.namePtr);
+    const kLen = this._writeName(type);
+    this._ensure("out", kLen + bytes.byteLength + FRAME_OVERHEAD);
     const len = this._writeIn(bytes);
     const n = this.w.cyg_client_encode_msg(
       this.ptr,
       this.namePtr,
-      k.byteLength,
+      kLen,
       this.inPtr,
       len,
       this.outPtr,
-      this.scratchCap
+      this.caps.out
     );
     return this._memU8().slice(this.outPtr, this.outPtr + n);
   }
@@ -106,35 +126,48 @@ class WasmBridge {
     const bPtr = this.metaPtr + 4;
     const nLenPtr = this.metaPtr + 8;
     const dLenPtr = this.metaPtr + 12;
-    const kind = this.w.cyg_client_pop_event(
-      this.ptr,
-      aPtr,
-      bPtr,
-      this.namePtr,
-      256,
-      nLenPtr,
-      this.outPtr,
-      this.scratchCap,
-      dLenPtr
-    );
-    if (kind === EVENT_NONE) return null;
-    const dv = this._memDV();
-    const u8 = this._memU8();
-    const a = dv.getUint32(aPtr, true);
-    const b = dv.getUint32(bPtr, true);
-    const nLen = dv.getInt32(nLenPtr, true);
-    const dLen = dv.getInt32(dLenPtr, true);
-    return {
-      kind,
-      a,
-      b,
-      name: nLen > 0 ? textDecoder.decode(u8.subarray(this.namePtr, this.namePtr + nLen)) : "",
-      data: dLen > 0 ? u8.slice(this.outPtr, this.outPtr + dLen) : new Uint8Array(0),
-    };
+    for (;;) {
+      this._memU8().fill(0, this.metaPtr, this.metaPtr + 16);
+      const kind = this.w.cyg_client_pop_event(
+        this.ptr,
+        aPtr,
+        bPtr,
+        this.namePtr,
+        this.caps.name,
+        nLenPtr,
+        this.outPtr,
+        this.caps.out,
+        dLenPtr
+      );
+      if (kind === EVENT_NONE) return null;
+      const dv = this._memDV();
+      const nLen = dv.getInt32(nLenPtr, true);
+      const dLen = dv.getInt32(dLenPtr, true);
+      if (kind === EVENT_BUFFER_TOO_SMALL) {
+        // The event is still queued; negative lengths report the required sizes.
+        this._ensure("name", Math.abs(nLen));
+        this._ensure("out", Math.abs(dLen));
+        continue;
+      }
+      const a = dv.getUint32(aPtr, true);
+      const b = dv.getUint32(bPtr, true);
+      const u8 = this._memU8();
+      return {
+        kind,
+        a,
+        b,
+        name: nLen > 0 ? textDecoder.decode(u8.subarray(this.namePtr, this.namePtr + nLen)) : "",
+        data: dLen > 0 ? u8.slice(this.outPtr, this.outPtr + dLen) : new Uint8Array(0),
+      };
+    }
   }
 
   schemaFields() {
-    const n = this.w.cyg_client_schema_desc(this.ptr, this.outPtr, this.scratchCap);
+    let n = this.w.cyg_client_schema_desc(this.ptr, this.outPtr, this.caps.out);
+    if (n < -1) {
+      this._ensure("out", -n);
+      n = this.w.cyg_client_schema_desc(this.ptr, this.outPtr, this.caps.out);
+    }
     if (n <= 0) return [];
     const desc = textDecoder.decode(this._memU8().subarray(this.outPtr, this.outPtr + n));
     return desc
@@ -147,7 +180,9 @@ class WasmBridge {
   }
 
   entityIds() {
-    const count = this.w.cyg_client_entity_ids(this.ptr, this.idsPtr, 1024);
+    const total = this.w.cyg_client_entity_ids(this.ptr, 0, 0);
+    this._ensure("ids", total * 4);
+    const count = this.w.cyg_client_entity_ids(this.ptr, this.idsPtr, total);
     const dv = this._memDV();
     const ids = [];
     for (let i = 0; i < count; i++) {
@@ -157,43 +192,38 @@ class WasmBridge {
   }
 
   getF32(entityId, name) {
-    const k = textEncoder.encode(name);
-    this._memU8().set(k, this.namePtr);
-    if (this.w.cyg_client_get_f32(this.ptr, entityId, this.namePtr, k.byteLength, this.metaPtr)) {
+    const kLen = this._writeName(name);
+    if (this.w.cyg_client_get_f32(this.ptr, entityId, this.namePtr, kLen, this.metaPtr)) {
       return this._memDV().getFloat32(this.metaPtr, true);
     }
     return undefined;
   }
 
   getI32(entityId, name) {
-    const k = textEncoder.encode(name);
-    this._memU8().set(k, this.namePtr);
-    if (this.w.cyg_client_get_i32(this.ptr, entityId, this.namePtr, k.byteLength, this.metaPtr)) {
+    const kLen = this._writeName(name);
+    if (this.w.cyg_client_get_i32(this.ptr, entityId, this.namePtr, kLen, this.metaPtr)) {
       return this._memDV().getInt32(this.metaPtr, true);
     }
     return undefined;
   }
 
   getBool(entityId, name) {
-    const k = textEncoder.encode(name);
-    this._memU8().set(k, this.namePtr);
-    if (this.w.cyg_client_get_bool(this.ptr, entityId, this.namePtr, k.byteLength, this.metaPtr)) {
+    const kLen = this._writeName(name);
+    if (this.w.cyg_client_get_bool(this.ptr, entityId, this.namePtr, kLen, this.metaPtr)) {
       return this._memDV().getInt32(this.metaPtr, true) !== 0;
     }
     return undefined;
   }
 
   getStr(entityId, name) {
-    const k = textEncoder.encode(name);
-    this._memU8().set(k, this.namePtr);
-    const n = this.w.cyg_client_get_str(
-      this.ptr,
-      entityId,
-      this.namePtr,
-      k.byteLength,
-      this.outPtr,
-      this.scratchCap
-    );
+    const kLen = this._writeName(name);
+    const read = () =>
+      this.w.cyg_client_get_str(this.ptr, entityId, this.namePtr, kLen, this.outPtr, this.caps.out);
+    let n = read();
+    if (n < -1) {
+      this._ensure("out", -n);
+      n = read();
+    }
     return n >= 0 ? textDecoder.decode(this._memU8().subarray(this.outPtr, this.outPtr + n)) : undefined;
   }
 
@@ -473,6 +503,16 @@ export class Room {
   }
 }
 
+/** WebSocket URL for a matchmaking seat reservation: its port, room path and token. */
+export function seatWsUrl(baseWsUrl, seat) {
+  if (!seat || !seat.wsPort) return baseWsUrl;
+  const u = new URL(baseWsUrl);
+  u.port = String(seat.wsPort);
+  if (seat.wsPath) u.pathname = seat.wsPath;
+  if (seat.seatToken) u.searchParams.set("seatToken", seat.seatToken);
+  return u.toString();
+}
+
 export class Client {
   constructor(url, wasmUrlOrBytes) {
     this.httpUrl = url.replace(/\/$/, "");
@@ -491,11 +531,7 @@ export class Client {
         throw new Error(`matchmake failed (${res.status}): ${await res.text()}`);
       }
       const seat = await res.json();
-      if (seat && seat.wsPort) {
-        const u = new URL(this.wsUrl);
-        u.port = String(seat.wsPort);
-        targetWs = u.toString();
-      }
+      targetWs = seatWsUrl(this.wsUrl, seat);
     }
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(targetWs);

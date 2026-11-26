@@ -19,6 +19,9 @@ pub enum ServerError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
+    #[error("invalid bind address: {0:?}")]
+    InvalidBindAddress(String),
+
     #[error("security audit failed with {0} weak/placeholder secret(s) on public bind")]
     SecurityAudit(usize),
 }

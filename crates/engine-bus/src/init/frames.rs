@@ -4,6 +4,9 @@ use smol_str::SmolStr;
 
 pub type PeerId = SmolStr;
 
+/// Largest client input accepted into the simulation.
+pub const MAX_INPUT_BYTES: usize = 16 * 1024;
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Via {
     NativeUdp,
@@ -20,7 +23,7 @@ pub enum FrameKind {
 pub struct InputMsg {
     pub player_id: i64,
     pub seq: u16,
-    pub payload: [u8; 20],
+    pub payload: Bytes,
     pub arrival_ns: u64,
     pub via: Via,
 }

@@ -37,6 +37,11 @@ export class Room {
   leave(): void;
 }
 
+export function seatWsUrl(
+  baseWsUrl: string,
+  seat?: { wsPort?: number; wsPath?: string; seatToken?: string } | null
+): string;
+
 export class Client {
   constructor(url: string, wasmUrlOrBytes?: string | URL | Uint8Array | ArrayBuffer);
   joinOrCreate(roomName: string): Promise<Room>;

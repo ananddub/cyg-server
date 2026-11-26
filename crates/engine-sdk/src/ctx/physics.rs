@@ -18,6 +18,11 @@ impl Physics2dCtx {
     }
 
     #[inline]
+    pub fn position(&self, id: i32) -> Option<[f32; 2]> {
+        crate::abi::physics_position(id)
+    }
+
+    #[inline]
     pub fn ray(&self, ox: f32, oy: f32, dx: f32, dy: f32, max: f32) -> RayHit {
         physics_raycast(ox, oy, dx, dy, max)
     }
@@ -35,6 +40,11 @@ impl Physics3dCtx {
     #[inline]
     pub fn step(&self, dt: f32) {
         physics3d_step(dt);
+    }
+
+    #[inline]
+    pub fn position(&self, id: i32) -> Option<[f32; 3]> {
+        crate::abi::physics3d_position(id)
     }
 
     #[inline]

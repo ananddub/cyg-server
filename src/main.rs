@@ -28,11 +28,11 @@ struct Cli {
     #[arg(short, long)]
     tick_rate: Option<u32>,
 
-    /// Path to default WIT Component `.wasm` file (auto-cached as blake3 `.cwasm`)
+    /// Path to the default core `.wasm` room module (auto-cached as blake3 `.cwasm`)
     #[arg(long)]
     wasm: Option<PathBuf>,
 
-    
+    /// Log filter used when `RUST_LOG` is unset
     #[arg(long, default_value = "info")]
     log_level: String,
 }
@@ -68,7 +68,7 @@ async fn main() -> Result<()> {
                 .compile_or_load_cached("default", &bytes, &cache_base)?;
         }
         host.start_simulation(Some("default".into()));
-        info!(path = %wasm_path.display(), "Loaded WIT component (blake3 .cwasm cached)");
+        info!(path = %wasm_path.display(), "Loaded WASM module (blake3 .cwasm cached)");
     } else {
         host.start_simulation(None);
     }

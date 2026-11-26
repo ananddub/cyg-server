@@ -1,0 +1,18 @@
+[package]
+name = "rust_guest"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+engine-sdk = { path = "../../../../engine-sdk" }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+strip = true
+
+[workspace]

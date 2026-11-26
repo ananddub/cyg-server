@@ -123,6 +123,10 @@ pub struct GameConfig {
     /// Seat ticket HMAC signing secret.
     #[default(DEV_SEAT_SECRET.to_string())]
     pub seat_secret: String,
+    /// Refuse peers that do not present a matchmaking seat token
+    /// (`CYG_REQUIRE_SEAT_TICKET=true`).
+    #[default = false]
+    pub require_seat_ticket: bool,
 
     pub transports: TransportsConfig,
     pub watchdog: WatchdogConfig,

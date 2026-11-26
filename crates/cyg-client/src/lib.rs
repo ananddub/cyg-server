@@ -10,4 +10,6 @@ pub use core::{ClientEvent, ClientState, EntityValue, FieldMeta};
 pub use prediction::{EntitySnapshot, InterpBuffer, PredictedInput, PredictionState};
 
 #[cfg(test)]
+mod review_tests;
+#[cfg(test)]
 mod tests;

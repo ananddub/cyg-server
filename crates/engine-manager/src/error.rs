@@ -16,4 +16,10 @@ pub enum ManagerError {
 
     #[error("room is full: {0}")]
     RoomFull(SmolStr),
+
+    #[error("invalid or expired seat token")]
+    InvalidSeatToken,
+
+    #[error("secure random source unavailable")]
+    EntropyUnavailable,
 }

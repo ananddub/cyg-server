@@ -6,9 +6,14 @@ pub mod telemetry;
 pub mod threads;
 
 pub use error::ManagerError;
-pub use rooms::{RoomEvent, RoomEventListener, RoomId, RoomMeta, RoomRegistry, RoomSummary, SeatTicket};
+pub use rooms::{
+    MAX_ROOM_NAME_LEN, RoomEvent, RoomEventListener, RoomId, RoomMeta, RoomRegistry, RoomSummary,
+    SeatTicket, is_valid_room_name,
+};
 pub use telemetry::{TelemetrySummary, TickTelemetry};
 pub use threads::{ThreadState, ThreadSupervisor};
 
+#[cfg(test)]
+mod review_tests;
 #[cfg(test)]
 mod tests;

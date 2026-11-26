@@ -72,7 +72,7 @@ mod shuttle_tests {
                         b1.inputs.push(InputMsg {
                             player_id: 1,
                             seq: seq as u16,
-                            payload: [seq as u8; 20],
+                            payload: bytes::Bytes::from(vec![seq as u8; 20]),
                             arrival_ns: 0,
                             via: Via::NativeUdp,
                         });
@@ -172,7 +172,7 @@ mod shuttle_tests {
                         b1.inputs.push(InputMsg {
                             player_id: i,
                             seq: i as u16,
-                            payload: [0; 20],
+                            payload: bytes::Bytes::from_static(&[0; 20]),
                             arrival_ns: 0,
                             via: Via::NativeUdp,
                         });

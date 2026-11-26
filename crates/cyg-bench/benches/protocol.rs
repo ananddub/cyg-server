@@ -64,7 +64,7 @@ fn bench_protocol(c: &mut Criterion) {
 
     g.bench_function("quantize_dequantize_angle", |b| {
         b.iter(|| {
-            let q = quantize_angle(black_box(1.5707));
+            let q = quantize_angle(black_box(std::f32::consts::FRAC_PI_2));
             black_box(dequantize_angle(q));
         });
     });

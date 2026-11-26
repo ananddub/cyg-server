@@ -8,7 +8,10 @@ use crate::{
         global::*,
         init::Bus,
     },
-    init::msg::*,
+    init::{
+        frames::{FrameKind, OutFrame},
+        msg::*,
+    },
 };
 
 impl Bus {
@@ -17,6 +20,7 @@ impl Bus {
             inputs: RingChannel::new(input_cap),
             commands: Channel::new(COMMAND_CAP),
             deltas: Channel::unbounded(),
+            kicks: Channel::unbounded(),
             voice_cmds: Channel::new(VOICE_CMD_CAP),
             reloads: Channel::new(RELOAD_CAP),
             map_reloads: Channel::new(MAP_RELOAD_CAP),
@@ -30,6 +34,18 @@ impl Bus {
             stats: RingChannel::new(STAT_CAP),
             draining: Default::default(),
         })
+    }
+
+    /// Queue an outbound frame, shedding load once the network thread falls far
+    /// behind. Returns `false` when the frame was discarded.
+    pub fn send_delta(&self, frame: OutFrame) -> bool {
+        let queued = self.deltas.tx.len();
+        if queued >= DELTA_HARD_LIMIT
+            || (queued >= DELTA_SOFT_LIMIT && frame.kind == FrameKind::Unreliable)
+        {
+            return false;
+        }
+        self.deltas.tx.try_send(frame).is_ok()
     }
 
     pub fn request_drain(&self) {

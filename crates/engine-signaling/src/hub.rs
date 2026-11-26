@@ -4,13 +4,15 @@ use std::sync::OnceLock;
 
 use tokio::sync::mpsc;
 
-use crate::types::{PeerId, RoomId, SignalError, SignalMsg};
+use crate::types::{
+    MAX_ID_LEN, MAX_SIGNAL_PEERS, PeerId, RoomId, SERVER_SINK_CAPACITY, SignalError, SignalMsg,
+};
 
 #[derive(Default)]
 pub struct SignalHub {
     peers: scc::HashMap<PeerId, mpsc::Sender<SignalMsg>>,
     rooms: scc::HashMap<RoomId, Vec<PeerId>>,
-    server_sink: OnceLock<mpsc::UnboundedSender<SignalMsg>>,
+    server_sink: OnceLock<mpsc::Sender<SignalMsg>>,
 }
 
 impl SignalHub {
@@ -19,8 +21,8 @@ impl SignalHub {
     }
 
     /// Attach a server-side receiver for signaling messages addressed to `"server"`.
-    pub fn attach_server_sink(&self) -> mpsc::UnboundedReceiver<SignalMsg> {
-        let (tx, rx) = mpsc::unbounded_channel();
+    pub fn attach_server_sink(&self) -> mpsc::Receiver<SignalMsg> {
+        let (tx, rx) = mpsc::channel(SERVER_SINK_CAPACITY);
         let _ = self.server_sink.set(tx);
         rx
     }
@@ -32,6 +34,13 @@ impl SignalHub {
         room: RoomId,
         buffer: usize,
     ) -> Result<mpsc::Receiver<SignalMsg>, SignalError> {
+        let valid = |id: &str| !id.is_empty() && id.len() <= MAX_ID_LEN;
+        if !valid(&peer_id) || !valid(&room) || peer_id == "server" {
+            return Err(SignalError::InvalidId);
+        }
+        if self.peers.len() >= MAX_SIGNAL_PEERS {
+            return Err(SignalError::TooManyPeers);
+        }
         let (tx, rx) = mpsc::channel(buffer.max(8));
         if self.peers.insert_async(peer_id.clone(), tx).await.is_err() {
             return Err(SignalError::PeerAlreadyExists(peer_id));
@@ -73,8 +82,14 @@ impl SignalHub {
             {
                 return Err(SignalError::PeerNotFound(PeerId::from(sender)));
             }
-            let _ = sink.send(msg);
-            return Ok(());
+            return sink.try_send(msg).map_err(|err| match err {
+                mpsc::error::TrySendError::Full(_) => {
+                    SignalError::ChannelFull(PeerId::from(target))
+                }
+                mpsc::error::TrySendError::Closed(_) => {
+                    SignalError::ChannelClosed(PeerId::from(target))
+                }
+            });
         }
         let Some(tx) = self.peers.get_async(target).await.map(|e| e.clone()) else {
             return Err(SignalError::PeerNotFound(PeerId::from(target)));
@@ -98,6 +113,16 @@ impl SignalHub {
         for target in targets {
             let _ = self.send_to(target.as_str(), msg.clone()).await;
         }
+    }
+
+    /// Whether a client in `room` may signal `target`: the server, or a roommate.
+    pub async fn may_signal(&self, room: &str, target: &str) -> bool {
+        target == "server"
+            || self
+                .rooms
+                .get_async(room)
+                .await
+                .is_some_and(|list| list.iter().any(|id| id.as_str() == target))
     }
 
     pub fn peer_count(&self) -> usize {

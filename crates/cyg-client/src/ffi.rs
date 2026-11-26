@@ -11,6 +11,9 @@ pub const EVENT_ENTITY_REMOVED: i32 = 3;
 pub const EVENT_MESSAGE: i32 = 4;
 pub const EVENT_TIMED: i32 = 5;
 pub const EVENT_VOICE: i32 = 6;
+/// An output buffer is too small. The event stays queued and the length
+/// out-parameters hold the negated sizes required.
+pub const EVENT_BUFFER_TOO_SMALL: i32 = -2;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn cyg_client_alloc(len: i32) -> *mut u8 {
@@ -131,6 +134,30 @@ pub unsafe extern "C" fn cyg_client_pop_event(
     let Some(st) = (unsafe { ptr.as_mut() }) else {
         return EVENT_NONE;
     };
+    let (name_need, data_need) = match st.peek_event() {
+        None => return EVENT_NONE,
+        Some(ClientEvent::Message { kind, payload }) => (kind.len(), payload.len()),
+        Some(ClientEvent::Timed { payload, .. }) => (0, payload.len()),
+        Some(ClientEvent::Voice {
+            speaker, payload, ..
+        }) => (speaker.len(), payload.len()),
+        Some(_) => (0, 0),
+    };
+    // A null pointer means the caller does not want that part.
+    let too_small = |ptr: *mut u8, cap: i32, need: usize| {
+        !ptr.is_null() && (cap.max(0) as usize) < need
+    };
+    if too_small(out_name_ptr, out_name_cap, name_need)
+        || too_small(out_data_ptr, out_data_cap, data_need)
+    {
+        if !out_name_len.is_null() {
+            unsafe { *out_name_len = -(name_need as i32) };
+        }
+        if !out_data_len.is_null() {
+            unsafe { *out_data_len = -(data_need as i32) };
+        }
+        return EVENT_BUFFER_TOO_SMALL;
+    }
     let Some(ev) = st.pop_event() else {
         return EVENT_NONE;
     };
@@ -465,4 +492,30 @@ pub unsafe extern "C" fn cyg_client_poll(ptr: *mut ClientState) -> i32 {
         return 0;
     };
     st.poll_net() as i32
+}
+
+/// Send the join handshake with a matchmaking seat token over the connected UDP socket.
+#[cfg(not(target_arch = "wasm32"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_join(
+    ptr: *mut ClientState,
+    token_ptr: *const u8,
+    token_len: i32,
+) -> i32 {
+    let Some(st) = (unsafe { ptr.as_mut() }) else {
+        return 0;
+    };
+    let Ok(token) = std::str::from_utf8(unsafe { read_slice(token_ptr, token_len) }) else {
+        return 0;
+    };
+    i32::from(st.join_net(token))
+}
+
+/// `1` while every reliable packet is deliverable, `0` once the link is broken.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_link_ok(ptr: *const ClientState) -> i32 {
+    let Some(st) = (unsafe { ptr.as_ref() }) else {
+        return 0;
+    };
+    i32::from(!st.link.is_broken())
 }

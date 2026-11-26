@@ -11,6 +11,21 @@ use glam::{Vec2, Vec3};
 use rustc_hash::FxHashMap;
 use wasmtime::{StoreLimits, StoreLimitsBuilder};
 
+/// Largest buffer a guest may pass to a host function.
+pub const MAX_GUEST_READ: usize = 1024 * 1024;
+/// Outbound messages a room may queue between two ticks.
+pub const MAX_OUTBOUND_MESSAGES: usize = 8_192;
+/// Outbound bytes a room may queue between two ticks.
+pub const MAX_OUTBOUND_BYTES: usize = 8 * 1024 * 1024;
+/// Synced entity fields a room may hold.
+pub const MAX_ENTITY_FIELDS: usize = 65_536;
+/// Bytes of synced strings per field.
+pub const MAX_FIELD_STRING: usize = 16 * 1024;
+/// Entries in each per-tick request list (kicks, voice changes).
+pub const MAX_PENDING_REQUESTS: usize = 4_096;
+/// Longest seat hold a room may request, in seconds.
+pub const MAX_RECONNECT_SECONDS: u32 = 3_600;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum EntityVal {
     I32(i32),
@@ -24,6 +39,8 @@ pub struct TrackedField {
     pub reliable: bool,
     pub current: EntityVal,
     pub prev: Option<EntityVal>,
+    /// Flushes since this field was last sent.
+    pub age: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +66,7 @@ pub struct HostState {
     pub nav_2d_enabled: bool,
     pub nav_grid2d: Option<NavGrid2D>,
     pub outbound_deltas: Vec<OutboundDelta>,
+    pub outbound_bytes: usize,
     pub entity_fields: BTreeMap<(i32, u8), TrackedField>,
     pub kicked_players: Vec<i32>,
     pub match_winner: Option<i32>,
@@ -64,6 +82,16 @@ pub struct HostState {
 }
 
 impl HostState {
+    /// Queue an outbound message unless the room exceeded its per-tick budget.
+    pub fn push_delta(&mut self, delta: OutboundDelta) {
+        let bytes = self.outbound_bytes.saturating_add(delta.data.len());
+        if self.outbound_deltas.len() >= MAX_OUTBOUND_MESSAGES || bytes > MAX_OUTBOUND_BYTES {
+            return;
+        }
+        self.outbound_bytes = bytes;
+        self.outbound_deltas.push(delta);
+    }
+
     pub fn new(room_id: impl Into<String>, seed: u64) -> Self {
         Self::with_memory_limit(room_id, seed, 64 * 1024 * 1024)
     }
@@ -114,6 +142,7 @@ impl HostState {
             nav_2d_enabled: features.nav_2d,
             nav_grid2d: None,
             outbound_deltas: Vec::new(),
+            outbound_bytes: 0,
             entity_fields: BTreeMap::new(),
             kicked_players: Vec::new(),
             match_winner: None,

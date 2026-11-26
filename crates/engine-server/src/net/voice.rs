@@ -13,6 +13,9 @@ use str0m::Output as Str0mOutput;
 use super::demux::PeerRoute;
 use super::state::{NetState, PeerKey};
 
+/// Positions kept for peers that have not joined voice yet.
+const MAX_PENDING_POSITIONS: usize = 4096;
+
 pub(crate) struct NetVoiceRouter {
     config: VoiceConfig,
     rooms: FxHashMap<SmolStr, VoiceRoom>,
@@ -57,6 +60,7 @@ impl NetVoiceRouter {
                 }
                 VoiceCommand::LeaveRoom { peer_id, room } => {
                     self.peer_room.remove(&peer_id);
+                    self.pending_positions.remove(&peer_id);
                     if let Some(vr) = self.rooms.get_mut(&room) {
                         vr.leave(&peer_id);
                     }
@@ -66,8 +70,7 @@ impl NetVoiceRouter {
                         && let Some(vr) = self.rooms.get_mut(room)
                     {
                         vr.update_position(&peer_id, Vec3::from_array(pos));
-                    } else {
-                        
+                    } else if self.pending_positions.len() < MAX_PENDING_POSITIONS {
                         self.pending_positions
                             .insert(peer_id, Vec3::from_array(pos));
                     }
@@ -116,11 +119,18 @@ impl NetVoiceRouter {
         }
         let inbox = std::mem::take(&mut state.voice_inbox);
         for (sender_key, seq, opus_payload) in inbox {
-            let Some(sender) = state.peers.get(sender_key).map(|e| e.peer_id.clone()) else {
+            // Listeners learn the player id only, never the transport identity
+            // (which for raw UDP contains the address).
+            let Some((sender, Some(player_id))) = state
+                .peers
+                .get(sender_key)
+                .map(|e| (e.peer_id.clone(), e.bound_player))
+            else {
                 continue;
             };
             self.route_single(
                 &sender,
+                player_id,
                 seq,
                 opus_payload,
                 state,
@@ -134,6 +144,7 @@ impl NetVoiceRouter {
     fn route_single(
         &mut self,
         sender: &PeerId,
+        player_id: i64,
         seq: u16,
         opus_payload: Bytes,
         state: &mut NetState,
@@ -154,6 +165,7 @@ impl NetVoiceRouter {
             opus_payload,
         };
         vr.route_packet_into(&pkt, &mut self.routed_buf);
+        let public_id = player_id.to_string();
 
         for routed in &self.routed_buf {
             let Some(&key) = state.peer_keys.get(&routed.target) else {
@@ -163,7 +175,7 @@ impl NetVoiceRouter {
                 continue;
             };
 
-            let sender_bytes = routed.sender.as_bytes();
+            let sender_bytes = public_id.as_bytes();
             let sender_len = sender_bytes.len().min(255);
             self.payload_scratch.clear();
             self.payload_scratch

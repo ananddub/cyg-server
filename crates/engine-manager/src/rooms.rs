@@ -1,7 +1,7 @@
 //! Concurrent room registry, seat reservations, hibernation, and idle reaping (`scc::HashMap` + `FxBuildHasher`).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use engine_bus::RoomPhase;
 use engine_config::LifecycleConfig;
@@ -13,6 +13,27 @@ use smol_str::SmolStr;
 use crate::error::ManagerError;
 
 pub type RoomId = SmolStr;
+
+/// Longest room name accepted from the network.
+pub const MAX_ROOM_NAME_LEN: usize = 64;
+
+/// Room names that clients may use: short ASCII `[A-Za-z0-9_.:-]`.
+pub fn is_valid_room_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_ROOM_NAME_LEN
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+}
+
+fn random_seat_token() -> Result<SmolStr, ManagerError> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|_| ManagerError::EntropyUnavailable)?;
+    Ok(SmolStr::from(format!(
+        "seat-{:032x}",
+        u128::from_le_bytes(bytes)
+    )))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoomEvent {
@@ -73,7 +94,8 @@ impl RoomMeta {
 pub struct RoomRegistry {
     rooms: scc::HashMap<RoomId, RoomMeta, FxBuildHasher>,
     seats: scc::HashMap<SmolStr, SeatTicket, FxBuildHasher>,
-    seat_seq: AtomicU64,
+    /// Seat tokens of disconnected players inside their reconnection window.
+    held: scc::HashMap<SmolStr, SeatTicket, FxBuildHasher>,
     listeners: Mutex<Vec<RoomEventListener>>,
     max_rooms: u32,
     count: AtomicUsize,
@@ -84,7 +106,7 @@ impl RoomRegistry {
         Self {
             rooms: scc::HashMap::with_hasher(FxBuildHasher),
             seats: scc::HashMap::with_hasher(FxBuildHasher),
-            seat_seq: AtomicU64::new(1),
+            held: scc::HashMap::with_hasher(FxBuildHasher),
             listeners: Mutex::new(Vec::new()),
             max_rooms: max_rooms.max(1),
             count: AtomicUsize::new(0),
@@ -162,13 +184,8 @@ impl RoomRegistry {
         now_ms: u64,
         ttl_ms: u64,
     ) -> Result<SeatTicket, ManagerError> {
+        let token = random_seat_token()?;
         self.reserve_seat(room_id, now_ms)?;
-        let seq = self.seat_seq.fetch_add(1, Ordering::Relaxed);
-        let mut z = seq ^ now_ms.wrapping_mul(0x9e3779b97f4a7c15);
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
-        z ^= z >> 31;
-        let token = SmolStr::from(format!("seat-{z:016x}"));
         let ticket = SeatTicket {
             token: token.clone(),
             room_id: RoomId::from(room_id),
@@ -195,6 +212,78 @@ impl RoomRegistry {
         Ok(ticket.room_id)
     }
 
+    /// Take a seat ticket for a connecting peer. The reservation stays in place
+    /// until [`Self::join_reserved`] turns it into a seat (or
+    /// [`Self::release_reservation`] gives it back).
+    pub fn claim_seat_ticket(&self, token: &str, now_ms: u64) -> Result<RoomId, ManagerError> {
+        let Some((_, ticket)) = self.seats.remove_sync(token) else {
+            return Err(ManagerError::InvalidSeatToken);
+        };
+        if now_ms > ticket.expires_ms {
+            self.release_reservation(&ticket.room_id);
+            return Err(ManagerError::InvalidSeatToken);
+        }
+        Ok(ticket.room_id)
+    }
+
+    pub fn release_reservation(&self, room_id: &str) {
+        if let Some(mut entry) = self.rooms.get_sync(room_id) {
+            entry.reserved_seats = entry.reserved_seats.saturating_sub(1);
+        }
+    }
+
+    /// Seat the holder of a claimed ticket. A reserved seat is honoured even if the
+    /// room was locked after the reservation was made.
+    pub fn join_reserved(&self, room_id: &str, now_ms: u64) -> Result<(), ManagerError> {
+        let summary = {
+            let mut entry = self
+                .rooms
+                .get_sync(room_id)
+                .ok_or_else(|| ManagerError::RoomNotFound(RoomId::from(room_id)))?;
+            if entry.reserved_seats > 0 {
+                entry.reserved_seats -= 1;
+            } else if !entry.has_capacity() {
+                return Err(ManagerError::RoomFull(RoomId::from(room_id)));
+            }
+            entry.connected += 1;
+            entry.phase = RoomPhase::Active;
+            entry.last_active_ms = now_ms;
+            entry.summary()
+        };
+        self.emit(RoomEvent::Updated(summary));
+        Ok(())
+    }
+
+    /// Remember the seat token of a disconnected player until `expires_ms`.
+    pub fn hold_session(&self, token: SmolStr, room_id: &str, expires_ms: u64) {
+        let ticket = SeatTicket {
+            token: token.clone(),
+            room_id: RoomId::from(room_id),
+            expires_ms,
+        };
+        let _ = self.held.upsert_sync(token, ticket);
+    }
+
+    /// Let a disconnected player resume with their original seat token (single use).
+    pub fn claim_held_session(&self, token: &str, now_ms: u64) -> Option<RoomId> {
+        let (_, ticket) = self.held.remove_sync(token)?;
+        (now_ms <= ticket.expires_ms).then_some(ticket.room_id)
+    }
+
+    pub fn drop_held_session(&self, token: &str) {
+        self.held.remove_sync(token);
+    }
+
+    /// Remove a room immediately, regardless of occupancy.
+    pub fn remove_room(&self, room_id: &str) -> bool {
+        if self.rooms.remove_sync(room_id).is_none() {
+            return false;
+        }
+        self.count.fetch_sub(1, Ordering::AcqRel);
+        self.emit(RoomEvent::Removed(RoomId::from(room_id)));
+        true
+    }
+
     pub fn reap_expired_seats(&self, now_ms: u64) -> usize {
         let mut expired: SmallVec<[SmolStr; 16]> = SmallVec::new();
         self.seats.iter_sync(|k, t| {
@@ -215,15 +304,15 @@ impl RoomRegistry {
         count
     }
 
+    /// Seat a peer that holds no reservation. Seats reserved for ticket holders
+    /// and room locks are respected.
     pub fn join_peer(&self, room_id: &str, now_ms: u64) -> Result<(), ManagerError> {
         let summary = {
             let mut entry = self
                 .rooms
                 .get_sync(room_id)
                 .ok_or_else(|| ManagerError::RoomNotFound(RoomId::from(room_id)))?;
-            if entry.reserved_seats > 0 {
-                entry.reserved_seats -= 1;
-            } else if !entry.has_capacity() {
+            if !entry.has_capacity() {
                 return Err(ManagerError::RoomFull(RoomId::from(room_id)));
             }
             entry.connected += 1;

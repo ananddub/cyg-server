@@ -9,4 +9,6 @@ pub use router::signaling_router;
 pub use types::{PeerId, RoomId, SignalError, SignalMsg};
 
 #[cfg(test)]
+mod review_tests;
+#[cfg(test)]
 mod tests;

@@ -1,41 +1,26 @@
-//! Non-blocking native UDP transport + Reliable ARQ (`std::net::UdpSocket`) for Godot/Unity/Unreal/C++.
+//! Non-blocking native UDP transport (`std::net::UdpSocket`) for Godot/Unity/Unreal/C++.
+//!
+//! Reliability, acknowledgements and fragmentation use the same
+//! `engine-webrtc-protocol` code as the server.
 
-use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::Instant;
 
-use bytemuck::{Pod, Zeroable, bytes_of, try_from_bytes};
-use smallvec::SmallVec;
+use bytes::BytesMut;
+use engine_webrtc_protocol::{
+    FrameFlags, MAX_FRAME, decode_ack, decode_frame, encode_ack, fragment_frames,
+};
 
-use crate::core::{ClientState, FrameHeader, OPCODE_INPUT};
-
-const OPCODE_ACK: u8 = 6;
-const MAX_FRAME: usize = 1200;
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct AckPacket {
-    hdr: FrameHeader,
-    ack_seq: u16,
-    pad: u16,
-    ack_bitfield: u32,
-}
-
-struct InFlight {
-    seq: u16,
-    packet: SmallVec<[u8; 256]>,
-    last_sent_ms: u64,
-    retries: u8,
-}
+use crate::core::ClientState;
 
 pub struct UdpTransport {
     socket: UdpSocket,
     remote: SocketAddr,
     start: Instant,
-    in_flight: VecDeque<InFlight>,
-    rto_ms: u64,
-    recv_buf: [u8; MAX_FRAME],
+    msg_id: u16,
+    scratch: BytesMut,
+    recv_buf: [u8; 2048],
 }
 
 impl UdpTransport {
@@ -52,9 +37,9 @@ impl UdpTransport {
             socket,
             remote,
             start: Instant::now(),
-            in_flight: VecDeque::with_capacity(32),
-            rto_ms: 80,
-            recv_buf: [0u8; MAX_FRAME],
+            msg_id: 0,
+            scratch: BytesMut::with_capacity(MAX_FRAME),
+            recv_buf: [0u8; 2048],
         })
     }
 
@@ -63,23 +48,51 @@ impl UdpTransport {
         self.start.elapsed().as_millis() as u64
     }
 
-    pub fn send_packet(&mut self, pkt: &[u8]) -> Result<(), std::io::Error> {
-        if let Some(hdr_bytes) = pkt.get(..8)
-            && let Ok(hdr) = try_from_bytes::<FrameHeader>(hdr_bytes)
-            && (hdr.flags & 1) != 0
-            && hdr.opcode == OPCODE_INPUT
-        {
-            if self.in_flight.len() >= 64 {
-                self.in_flight.pop_front();
+    /// Send an encoded frame, fragmenting it when it exceeds the MTU. Reliable
+    /// frames are retransmitted by [`Self::poll`] until acknowledged.
+    pub fn send_packet(
+        &mut self,
+        state: &mut ClientState,
+        pkt: &[u8],
+    ) -> Result<(), std::io::Error> {
+        let (hdr, _) = decode_frame(pkt)
+            .map_err(|e| std::io::Error::new(ErrorKind::InvalidInput, e.to_string()))?;
+        let reliable = hdr.frame_flags().contains(FrameFlags::RELIABLE);
+        let now = self.now_ms();
+
+        if pkt.len() <= MAX_FRAME {
+            if reliable
+                && !state
+                    .link
+                    .submit(hdr.seq, bytes::Bytes::copy_from_slice(pkt), now)
+            {
+                // Queued behind the send window; `poll` releases it.
+                return Ok(());
             }
-            self.in_flight.push_back(InFlight {
-                seq: u16::from_le(hdr.seq),
-                packet: SmallVec::from_slice(pkt),
-                last_sent_ms: self.now_ms(),
-                retries: 0,
-            });
+            self.socket.send(pkt)?;
+            return Ok(());
         }
-        self.socket.send(pkt)?;
+
+        self.msg_id = self.msg_id.wrapping_add(1);
+        let frames = fragment_frames(
+            self.msg_id,
+            reliable,
+            pkt,
+            || {
+                if reliable {
+                    state.link.next_tx_seq()
+                } else {
+                    state.next_seq()
+                }
+            },
+            &mut self.scratch,
+        )
+        .map_err(|e| std::io::Error::new(ErrorKind::InvalidInput, e.to_string()))?;
+        for (seq, frame) in frames {
+            if !reliable || state.link.submit(seq, frame.clone(), now) {
+                self.socket.send(&frame)?;
+            }
+        }
         Ok(())
     }
 
@@ -91,43 +104,25 @@ impl UdpTransport {
             match self.socket.recv(&mut self.recv_buf) {
                 Ok(n) if n > 0 => {
                     let pkt = &self.recv_buf[..n];
-                    if pkt.len() >= 16
-                        && pkt[0] == OPCODE_ACK
-                        && let Ok(ack) = try_from_bytes::<AckPacket>(&pkt[..16])
-                    {
-                        let ack_seq = u16::from_le(ack.ack_seq);
-                        let ack_bits = u32::from_le(ack.ack_bitfield);
-                        self.in_flight.retain(|f| {
-                            let diff = ack_seq.wrapping_sub(f.seq);
-                            if diff == 0 {
-                                false
-                            } else if diff < 32 {
-                                (ack_bits & (1u32 << diff)) == 0
-                            } else {
-                                true
-                            }
-                        });
-                    } else {
-                        if let Some(hdr_bytes) = pkt.get(..8)
-                            && let Ok(hdr) = try_from_bytes::<FrameHeader>(hdr_bytes)
-                            && (hdr.flags & 1) != 0
-                        {
-                            let ack = AckPacket {
-                                hdr: FrameHeader {
-                                    opcode: OPCODE_ACK,
-                                    flags: 0,
-                                    seq: hdr.seq,
-                                    tick: 0,
-                                },
-                                ack_seq: hdr.seq,
-                                pad: 0,
-                                ack_bitfield: 0,
-                            };
-                            let _ = self.socket.send(bytes_of(&ack));
-                        }
-                        state.feed_packet(pkt);
-                        count += 1;
+                    if let Some(ack) = decode_ack(pkt) {
+                        state
+                            .link
+                            .on_ack_at(ack.ack_seq, ack.ack_bitfield, now);
+                        continue;
                     }
+                    let Ok((hdr, _)) = decode_frame(pkt) else {
+                        continue;
+                    };
+                    if hdr.frame_flags().contains(FrameFlags::RELIABLE) {
+                        let (is_new, ack) = state.link.on_receive(hdr.seq);
+                        let ack_pkt = encode_ack(&ack, &mut self.scratch);
+                        let _ = self.socket.send(&ack_pkt);
+                        if !is_new {
+                            continue;
+                        }
+                    }
+                    state.feed_datagram(pkt, now);
+                    count += 1;
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(_) => break,
@@ -135,12 +130,11 @@ impl UdpTransport {
             }
         }
 
-        for f in &mut self.in_flight {
-            if now.saturating_sub(f.last_sent_ms) >= self.rto_ms && f.retries < 5 {
-                let _ = self.socket.send(&f.packet);
-                f.last_sent_ms = now;
-                f.retries += 1;
-            }
+        for packet in state.link.release(now) {
+            let _ = self.socket.send(&packet);
+        }
+        for packet in state.link.retransmit_due(now) {
+            let _ = self.socket.send(&packet);
         }
 
         count

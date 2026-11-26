@@ -7,6 +7,15 @@ use thiserror::Error;
 pub type PeerId = SmolStr;
 pub type RoomId = SmolStr;
 
+/// Longest peer or room identifier accepted from a client.
+pub const MAX_ID_LEN: usize = 64;
+/// Largest signaling message (SDP offers are a few KiB).
+pub const MAX_SIGNAL_BYTES: usize = 64 * 1024;
+/// Signaling connections held at once.
+pub const MAX_SIGNAL_PEERS: usize = 10_000;
+/// Messages queued for the game server before senders are refused.
+pub const SERVER_SINK_CAPACITY: usize = 1024;
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SignalError {
     #[error("target peer not found: {0}")]
@@ -20,6 +29,12 @@ pub enum SignalError {
 
     #[error("peer outbound channel closed: {0}")]
     ChannelClosed(PeerId),
+
+    #[error("invalid or reserved identifier")]
+    InvalidId,
+
+    #[error("too many signaling peers")]
+    TooManyPeers,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

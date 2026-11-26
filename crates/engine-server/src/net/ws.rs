@@ -1,13 +1,11 @@
-use engine_bus::clock::mono_ns;
-use engine_bus::{Bus, PeerId, Via};
-use engine_manager::RoomRegistry;
+use engine_bus::{Bus, PeerId, SeatClaim, Via};
+use engine_manager::{RoomRegistry, is_valid_room_name};
 use engine_net::{MioPoller, MioWsConn, MioWsListener};
 use smol_str::SmolStr;
 use tracing::{debug, info};
 
 use super::demux::PeerRoute;
-use super::pump::push_decoded_input;
-use super::state::{NetState, PeerKey};
+use super::state::{NetState, PeerKey, claim_token};
 
 /// Accept all pending non-blocking WebSocket TCP connections inside `cyg-net-mio`.
 pub(crate) fn accept_ws_connections(
@@ -20,18 +18,17 @@ pub(crate) fn accept_ws_connections(
     now_ms: u64,
 ) {
     while let Ok(Some((stream, remote))) = listener.try_accept() {
+        if state.is_full() {
+            debug!(%remote, "connection limit reached");
+            continue;
+        }
         let mut conn = MioWsConn::accept(stream);
         if conn.is_closed() {
             continue;
         }
-        let peer_id = PeerId::from(format!("ws_{}", remote.port()));
+        let peer_id = PeerId::from(format!("ws_{}", state.next_connection_id()));
         let key = state.insert_peer(peer_id, PeerRoute::Ws, now_ms);
         let tok = NetState::ws_token(key);
-        if let Some(entry) = state.peers.get_mut(key) {
-            let old_id = std::mem::replace(&mut entry.peer_id, PeerId::from(format!("ws_{tok}")));
-            state.peer_keys.remove(&old_id);
-            state.peer_keys.insert(entry.peer_id.clone(), key);
-        }
         if let Some(stream_mut) = conn.stream_mut()
             && poller.register_readable(stream_mut, tok).is_err()
         {
@@ -42,58 +39,70 @@ pub(crate) fn accept_ws_connections(
             entry.ws = Some(conn);
             info!(peer_id = %entry.peer_id, %remote, tok, "mio WebSocket TCP accepted");
         }
-        if try_finalize_ws_handshake(state, key, rooms, default_room, bus, poller).is_err() {
+        if try_finalize_ws_handshake(state, key, rooms, default_room, bus, now_ms).is_err() {
             state.evict_peer(key, bus, Some(poller));
         }
     }
 }
 
+/// Run admission once, as soon as the handshake has completed.
 fn try_finalize_ws_handshake(
     state: &mut NetState,
     key: PeerKey,
     rooms: Option<&RoomRegistry>,
     default_room: &str,
     bus: &Bus,
-    _poller: &MioPoller,
+    now_ms: u64,
 ) -> Result<(), ()> {
-    let (ready, room, seat_token, already_bound) = {
-        let Some(entry) = state.peers.get_mut(key) else {
-            return Err(());
-        };
-        let Some(ref mut ws) = entry.ws else {
-            return Err(());
-        };
-        let ready = ws.poll_handshake();
-        if ws.is_closed() {
-            return Err(());
-        }
-        let (room, seat_token) = ws.room_and_token();
-        (ready, room, seat_token, entry.bound_player.is_some())
-    };
-    if !ready || already_bound {
+    let require_ticket = state.options.require_seat_ticket;
+    let entry = state.peers.get_mut(key).ok_or(())?;
+    if entry.ws_admitted {
         return Ok(());
     }
-    let target_room = if room.is_empty() {
-        default_room.to_string()
-    } else {
-        room
-    };
-    if let Some(tok) = seat_token
-        && let Some(reg) = rooms
-    {
-        let wall_ms = mono_ns() / 1_000_000;
-        match reg.consume_seat_ticket(&tok, wall_ms) {
-            Ok(ticket_room) if ticket_room.as_str() == target_room => {}
-            _ => {
-                debug!(%target_room, "mio WebSocket invalid/expired seatToken");
+    let ws = entry.ws.as_mut().ok_or(())?;
+    let ready = ws.poll_handshake();
+    if ws.is_closed() {
+        return Err(());
+    }
+    if !ready {
+        return Ok(());
+    }
+    let (path_room, seat_token) = ws.room_and_token();
+    if !path_room.is_empty() && !is_valid_room_name(&path_room) {
+        debug!("mio WebSocket invalid room name");
+        return Err(());
+    }
+
+    let (room, seat) = match seat_token {
+        Some(token) => {
+            let registry = rooms.ok_or(())?;
+            let Some((ticket_room, seat)) = claim_token(registry, &token) else {
+                debug!(%path_room, "mio WebSocket invalid/expired seatToken");
+                return Err(());
+            };
+            if !path_room.is_empty() && ticket_room.as_str() != path_room {
+                debug!(%path_room, "mio WebSocket seatToken is for another room");
+                match &seat {
+                    SeatClaim::Reserved(_) => registry.release_reservation(&ticket_room),
+                    SeatClaim::Resume(token) => {
+                        let expires = engine_bus::clock::mono_ns() / 1_000_000 + 1_000;
+                        registry.hold_session(token.clone(), &ticket_room, expires);
+                    }
+                    SeatClaim::Open => {}
+                }
                 return Err(());
             }
+            (ticket_room, seat)
         }
-    }
-    if let Some(entry) = state.peers.get_mut(key) {
-        entry.room_override = Some(SmolStr::from(target_room));
-    }
-    let _ = state.ensure_bound(key, bus, default_room);
+        None if require_ticket => return Err(()),
+        None if path_room.is_empty() => (SmolStr::from(default_room), SeatClaim::Open),
+        None => (SmolStr::from(path_room), SeatClaim::Open),
+    };
+
+    entry.ws_admitted = true;
+    entry.room_override = Some(room);
+    entry.seat = seat;
+    state.ensure_bound(key, bus, default_room, now_ms);
     Ok(())
 }
 
@@ -111,7 +120,7 @@ pub(crate) fn handle_ws_token(
     if !state.peers.contains_key(key) {
         return;
     }
-    if try_finalize_ws_handshake(state, key, rooms, default_room, bus, poller).is_err() {
+    if try_finalize_ws_handshake(state, key, rooms, default_room, bus, now_ms).is_err() {
         state.evict_peer(key, bus, Some(poller));
         return;
     }
@@ -120,6 +129,9 @@ pub(crate) fn handle_ws_token(
         let Some(entry) = state.peers.get_mut(key) else {
             return;
         };
+        if !entry.ws_admitted {
+            return;
+        }
         let Some(ref mut ws) = entry.ws else {
             return;
         };
@@ -129,12 +141,8 @@ pub(crate) fn handle_ws_token(
         }
         ws.is_closed()
     };
-    if !msgs.is_empty()
-        && let Some(pid) = state.ensure_bound(key, bus, default_room)
-    {
-        for raw in msgs {
-            push_decoded_input(bus, state, key, pid, Via::Browser, &raw);
-        }
+    for raw in msgs {
+        state.deliver(key, bus, default_room, Via::Browser, &raw, now_ms);
     }
     if closed {
         state.evict_peer(key, bus, Some(poller));

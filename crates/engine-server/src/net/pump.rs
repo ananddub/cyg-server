@@ -7,21 +7,23 @@ use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
 use engine_bus::clock::mono_ns;
-use engine_bus::{Bus, FrameKind, InputMsg, PeerId, Via};
+use engine_bus::{Bus, FrameKind, InputMsg, MAX_INPUT_BYTES, PeerId, Via};
 use engine_manager::RoomRegistry;
 use engine_net::{
     MioPoller, MioUdpTransport, MioWsListener, QuicEngine, RecvMeta, UDP_TOKEN, WS_LISTENER_TOKEN,
+    candidate_addr,
 };
 use engine_webrtc_protocol::{
-    FrameFlags, FrameHeader, MAX_FRAME, Opcode, decode_frame, encode_frame, fragment_payload,
+    FrameFlags, FrameHeader, MAX_FRAME, Opcode, decode_frame, encode_frame, fragment_frames,
 };
 use smallvec::{SmallVec, smallvec};
 use str0m::Output as Str0mOutput;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::demux::{PacketKind, PeerRoute, classify_packet};
-use super::quic::handle_quic_packet;
-use super::state::{NetState, PeerKey};
+use super::options::PumpOptions;
+use super::quic::{drive_quic, handle_quic_packet};
+use super::state::{NetState, PeerEntry, PeerKey};
 use super::udp::{handle_udp, retransmit_reliable};
 use super::voice::NetVoiceRouter;
 use super::webrtc::{drain_webrtc_controls, handle_webrtc_packet, poll_webrtc_peers};
@@ -53,41 +55,50 @@ pub(crate) fn push_decoded_input(
     if raw.is_empty() {
         return;
     }
-    if let Ok((hdr, body)) = decode_frame(raw) {
+    let (seq, payload) = if let Ok((hdr, body)) = decode_frame(raw) {
         match hdr.opcode() {
-            Ok(Opcode::Input) => {
-                let mut payload = [0u8; 20];
-                let copy_len = body.len().min(20);
-                payload[..copy_len].copy_from_slice(&body[..copy_len]);
-                bus.inputs.push(InputMsg {
-                    player_id,
-                    seq: hdr.seq,
-                    payload,
-                    arrival_ns: mono_ns(),
-                    via,
-                });
-                return;
-            }
+            Ok(Opcode::Input) => (hdr.seq, body),
             Ok(Opcode::Voice) => {
-                state
-                    .voice_inbox
-                    .push((key, hdr.seq, Bytes::copy_from_slice(body)));
+                if allow_voice(state, key) {
+                    state
+                        .voice_inbox
+                        .push((key, hdr.seq, Bytes::copy_from_slice(body)));
+                }
                 return;
             }
             _ => return,
         }
+    } else {
+        // Direct binary / Colyseus-style 0x02 message input without FrameHeader
+        // (e.g. standard WebSocket)
+        (0, raw)
+    };
+    if payload.len() > MAX_INPUT_BYTES {
+        debug!(len = payload.len(), "oversized input dropped");
+        return;
     }
-    // Direct binary / Colyseus-style 0x02 message input without FrameHeader (e.g. standard WebSocket)
-    let mut payload = [0u8; 20];
-    let copy_len = raw.len().min(20);
-    payload[..copy_len].copy_from_slice(&raw[..copy_len]);
     bus.inputs.push(InputMsg {
         player_id,
-        seq: 0,
-        payload,
+        seq,
+        payload: Bytes::copy_from_slice(payload),
         arrival_ns: mono_ns(),
         via,
     });
+}
+
+/// Per-peer voice rate limit over one-second windows.
+fn allow_voice(state: &mut NetState, key: PeerKey) -> bool {
+    let limit = state.options.voice_packets_per_sec;
+    let now_ms = mono_ns() / 1_000_000;
+    let Some(entry) = state.peers.get_mut(key) else {
+        return false;
+    };
+    if now_ms.saturating_sub(entry.voice_window_start) >= 1_000 {
+        entry.voice_window_start = now_ms;
+        entry.voice_in_window = 0;
+    }
+    entry.voice_in_window = entry.voice_in_window.saturating_add(1);
+    entry.voice_in_window <= limit
 }
 
 pub fn run_mio_udp_pump(
@@ -100,6 +111,29 @@ pub fn run_mio_udp_pump(
 }
 
 pub fn run_mio_udp_pump_with_bridges(
+    udp: MioUdpTransport,
+    bus: Arc<Bus>,
+    default_room: String,
+    shutdown: Arc<AtomicBool>,
+    webrtc_ctrl_rx: Option<std::sync::mpsc::Receiver<WebRtcControl>>,
+    ws_listener: Option<MioWsListener>,
+    rooms: Option<Arc<RoomRegistry>>,
+) {
+    run_mio_udp_pump_with_options(
+        udp,
+        bus,
+        default_room,
+        shutdown,
+        webrtc_ctrl_rx,
+        ws_listener,
+        rooms,
+        PumpOptions::default(),
+    );
+}
+
+/// Full pump: bridges plus admission rules and limits. Seat tickets can only be
+/// checked when `rooms` is provided.
+pub fn run_mio_udp_pump_with_options(
     mut udp: MioUdpTransport,
     bus: Arc<Bus>,
     default_room: String,
@@ -107,6 +141,7 @@ pub fn run_mio_udp_pump_with_bridges(
     webrtc_ctrl_rx: Option<std::sync::mpsc::Receiver<WebRtcControl>>,
     mut ws_listener: Option<MioWsListener>,
     rooms: Option<Arc<RoomRegistry>>,
+    options: PumpOptions,
 ) {
     let Ok(mut poller) = MioPoller::new(128) else {
         return;
@@ -118,10 +153,11 @@ pub fn run_mio_udp_pump_with_bridges(
         let _ = poller.register_readable(ws_l.listener_mut(), WS_LISTENER_TOKEN.0);
     }
 
-    let local_addr = udp.local_addr();
+    // Must equal the advertised ICE candidate, also on a wildcard bind.
+    let local_addr = candidate_addr(udp.local_addr());
     let start_time = Instant::now();
     let mut quic = QuicEngine::server_self_signed("localhost").ok();
-    let mut state = NetState::new();
+    let mut state = NetState::with_options(options);
     let mut voice_router = NetVoiceRouter::new(Default::default());
     let mut last_gc_ms: u64 = 0;
     let mut last_rtx_ms: u64 = 0;
@@ -135,6 +171,7 @@ pub fn run_mio_udp_pump_with_bridges(
     let mut tx_seq: u16 = 0;
     let mut msg_id: u16 = 0;
     let mut ready_ws_tokens: SmallVec<[usize; 16]> = SmallVec::new();
+    let mut ws_flushing: Vec<PeerKey> = Vec::new();
 
     while !shutdown.load(Ordering::Relaxed) && !bus.is_draining() {
         let mut udp_ready = false;
@@ -157,7 +194,8 @@ pub fn run_mio_udp_pump_with_bridges(
         let now = Instant::now();
         let now_ms = start_time.elapsed().as_millis() as u64;
 
-        drain_webrtc_controls(&mut state, &webrtc_ctrl_rx, local_addr, now_ms);
+        state.flush_drops(&bus);
+        drain_webrtc_controls(&mut state, &webrtc_ctrl_rx, local_addr, now_ms, &bus);
 
         // 1a. Accept pending mio WebSocket TCP connections
         if ws_accept_ready && let Some(ref ws_l) = ws_listener {
@@ -216,6 +254,7 @@ pub fn run_mio_udp_pump_with_bridges(
                                 &default_room,
                                 &udp,
                                 &bus,
+                                rooms.as_deref(),
                                 &mut tx_scratch,
                             ),
                             PacketKind::WebRtc => handle_webrtc_packet(
@@ -235,6 +274,7 @@ pub fn run_mio_udp_pump_with_bridges(
                                 &default_room,
                                 &udp,
                                 &bus,
+                                rooms.as_deref(),
                                 &mut quic,
                                 &mut quic_scratch,
                             ),
@@ -244,8 +284,29 @@ pub fn run_mio_udp_pump_with_bridges(
             }
         }
 
-        // 2. Poll active WebRTC peers
-        poll_webrtc_peers(&mut state, now, now_ms, &default_room, &udp, &bus);
+        // 2. Poll active WebRTC peers and QUIC timers; collect bind answers
+        poll_webrtc_peers(
+            &mut state,
+            now,
+            now_ms,
+            &default_room,
+            &udp,
+            &bus,
+            rooms.as_deref(),
+        );
+        drive_quic(
+            &mut state,
+            &mut quic,
+            now,
+            now_ms,
+            &default_room,
+            &udp,
+            &bus,
+            rooms.as_deref(),
+        );
+        for key in state.poll_bindings(&bus, now_ms) {
+            state.evict_peer(key, &bus, Some(&mut poller));
+        }
 
         // 3. Drain outbound deltas + direct 3D spatial voice routing -> Raw UDP (batched sendmmsg) | WebRTC | QUIC | mio WebSocket
         udp_tx_batch.clear();
@@ -262,7 +323,11 @@ pub fn run_mio_udp_pump_with_bridges(
                 let closed = if let Some(entry) = state.peers.get_mut(key)
                     && let Some(ref mut ws) = entry.ws
                 {
+                    let was_pending = ws.has_pending_write();
                     let _ = ws.send_binary(frame.bytes);
+                    if ws.has_pending_write() && !was_pending {
+                        ws_flushing.push(key);
+                    }
                     ws.is_closed()
                 } else {
                     false
@@ -274,56 +339,37 @@ pub fn run_mio_udp_pump_with_bridges(
             }
 
             let reliable = frame.kind == FrameKind::Reliable;
+            // Raw UDP provides reliability here; WebRTC and QUIC have their own.
             let is_raw_reliable = reliable && matches!(route, PeerRoute::Udp(_));
-            let flags = if is_raw_reliable {
-                FrameFlags::RELIABLE.bits()
-            } else {
-                0
-            };
-            let seq = if is_raw_reliable {
-                state
-                    .ensure_reliable_udp(key)
-                    .map(|r| r.next_tx_seq())
-                    .unwrap_or(0)
-            } else {
-                tx_seq = tx_seq.wrapping_add(1);
-                tx_seq
-            };
-
-            let send_pkts: SmallVec<[Bytes; 4]> =
-                if frame.bytes.len() + FrameHeader::SIZE <= MAX_FRAME {
-                    smallvec![encode_frame(
-                        Opcode::Delta,
-                        flags,
-                        seq,
-                        0,
-                        &frame.bytes,
-                        &mut tx_scratch,
-                    )]
-                } else {
-                    msg_id = msg_id.wrapping_add(1);
-                    fragment_payload(msg_id, &frame.bytes)
-                        .map(SmallVec::from_vec)
-                        .unwrap_or_default()
-                };
-
+            if is_raw_reliable {
+                let _ = state.ensure_reliable_udp(key);
+            }
             let Some(entry) = state.peers.get_mut(key) else {
                 continue;
             };
+            let send_pkts = frame_outbound(
+                entry,
+                &frame.bytes,
+                is_raw_reliable,
+                &mut tx_seq,
+                &mut msg_id,
+                &mut tx_scratch,
+            );
             match route {
                 PeerRoute::Udp(addr) => {
-                    for pkt in send_pkts {
+                    for (seq, pkt) in send_pkts {
                         if is_raw_reliable
                             && let Some(ref mut r_state) = entry.reliable_udp
+                            && !r_state.submit(seq, pkt.clone(), now_ms)
                         {
-                            r_state.track_sent(seq, pkt.clone(), now_ms);
+                            continue;
                         }
                         udp_tx_batch.push((addr, pkt));
                     }
                 }
                 PeerRoute::WebRtc => {
                     if let Some(ref mut rtc) = entry.webrtc {
-                        for pkt in send_pkts {
+                        for (_, pkt) in send_pkts {
                             let _ = rtc.send_data(reliable, &pkt);
                         }
                         while let Ok(Str0mOutput::Transmit(t)) = rtc.poll_once() {
@@ -333,21 +379,40 @@ pub fn run_mio_udp_pump_with_bridges(
                 }
                 PeerRoute::Quic(handle) => {
                     if let Some(ref mut q) = quic {
-                        for pkt in send_pkts {
+                        for (_, pkt) in send_pkts {
                             if reliable {
                                 let _ = q.send_reliable_stream(handle, &pkt);
                             } else {
                                 let _ = q.send_datagram(handle, pkt);
                             }
                         }
-                        while let Some((dest, out_bytes)) = q.poll_outbox() {
-                            let _ = udp.try_send_to(dest, &out_bytes);
-                        }
                     }
                 }
                 PeerRoute::Ws => {}
             }
         }
+        // Kicks come after the deltas so a farewell message still goes out.
+        while let Ok(peer_id) = bus.kicks.rx.try_recv() {
+            state.kick(&peer_id, &bus, Some(&mut poller), now_ms);
+        }
+        // Put queued QUIC output on the wire.
+        drive_quic(
+            &mut state,
+            &mut quic,
+            now,
+            now_ms,
+            &default_room,
+            &udp,
+            &bus,
+            rooms.as_deref(),
+        );
+        ws_flushing.retain(|&key| {
+            let Some(ws) = state.peers.get_mut(key).and_then(|e| e.ws.as_mut()) else {
+                return false;
+            };
+            ws.flush();
+            ws.has_pending_write()
+        });
         if !udp_tx_batch.is_empty() {
             let refs: SmallVec<[(std::net::SocketAddr, &[u8]); 32]> =
                 udp_tx_batch.iter().map(|(a, b)| (*a, b.as_ref())).collect();
@@ -360,13 +425,58 @@ pub fn run_mio_udp_pump_with_bridges(
         // 4. Retransmit unacked reliable Raw UDP packets (~10ms cadence)
         if state.reliable_count > 0 && now_ms.saturating_sub(last_rtx_ms) >= 10 {
             last_rtx_ms = now_ms;
-            retransmit_reliable(&mut state, now_ms, &udp);
+            retransmit_reliable(&mut state, now_ms, &udp, &bus);
+        }
+
+        if let Some(ref registry) = rooms {
+            for room in state.orphaned_reservations.drain(..) {
+                registry.release_reservation(&room);
+            }
         }
 
         // 5. Periodic dead-peer GC (evict crashed/idle UDP/WebRTC/QUIC/WS peers every 5s)
         if now_ms.saturating_sub(last_gc_ms) >= GC_INTERVAL_MS {
             last_gc_ms = now_ms;
             state.gc_expired(now_ms, PEER_IDLE_TIMEOUT_MS, &bus, Some(&mut poller));
+        }
+    }
+}
+
+/// Wrap an outbound payload into `(sequence, frame)` pairs for a datagram route.
+fn frame_outbound(
+    entry: &mut PeerEntry,
+    payload: &[u8],
+    reliable: bool,
+    tx_seq: &mut u16,
+    msg_id: &mut u16,
+    scratch: &mut BytesMut,
+) -> SmallVec<[(u16, Bytes); 4]> {
+    let reliable_state = &mut entry.reliable_udp;
+    let mut next_seq = || match reliable_state {
+        Some(state) if reliable => state.next_tx_seq(),
+        _ => {
+            *tx_seq = tx_seq.wrapping_add(1);
+            *tx_seq
+        }
+    };
+    if payload.len() + FrameHeader::SIZE <= MAX_FRAME {
+        let seq = next_seq();
+        let flags = if reliable {
+            FrameFlags::RELIABLE.bits()
+        } else {
+            0
+        };
+        return smallvec![(
+            seq,
+            encode_frame(Opcode::Delta, flags, seq, 0, payload, scratch)
+        )];
+    }
+    *msg_id = msg_id.wrapping_add(1);
+    match fragment_frames(*msg_id, reliable, payload, next_seq, scratch) {
+        Ok(frames) => SmallVec::from_vec(frames),
+        Err(err) => {
+            warn!(len = payload.len(), %err, "outbound message too large");
+            SmallVec::new()
         }
     }
 }

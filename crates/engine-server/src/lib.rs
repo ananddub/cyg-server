@@ -20,4 +20,6 @@ where
 pub use net::{PacketKind, classify_packet, run_mio_udp_pump};
 
 #[cfg(test)]
+mod review_tests;
+#[cfg(test)]
 mod tests;

@@ -29,7 +29,8 @@ unsafe extern "C" {
         ptr: *const u8,
         len: i32,
     );
-    fn host_random_u32() -> u32;
+    #[link_name = "host_random_u32"]
+    fn raw_random_u32() -> u32;
     fn host_room_id(out_ptr: *mut u8, max_len: i32) -> i32;
     fn host_kick_player(player_id: i32);
     fn host_finish_match(winner_id: i32);
@@ -86,6 +87,10 @@ unsafe extern "C" {
         out_ptr: *mut f32,
     ) -> i32;
     fn host_rewind_remove(entity_id: i32);
+    fn host_register_schema(ptr: *const u8, len: i32);
+    fn host_allow_reconnection(player_id: i32, seconds: i32);
+    fn host_physics_position(entity_id: i32, out_ptr: *mut f32) -> i32;
+    fn host_physics3d_position(entity_id: i32, out_ptr: *mut f32) -> i32;
     fn host_voice_set_position(player_id: i32, x: f32, y: f32, z: f32);
     fn host_voice_set_mute(player_id: i32, muted: i32);
     fn host_voice_set_deafened(player_id: i32, deafened: i32);
@@ -100,7 +105,7 @@ mod stubs {
     pub(super) unsafe fn host_emit_msg(_: *const u8, _: i32, _: *const u8, _: i32) {}
     pub(super) unsafe fn host_sync_state(_: i32, _: *const u8, _: i32) {}
     pub(super) unsafe fn host_sync_timed(_: i32, _: u32, _: u32, _: i32, _: *const u8, _: i32) {}
-    pub(super) unsafe fn host_random_u32() -> u32 {
+    pub(super) unsafe fn raw_random_u32() -> u32 {
         0
     }
     pub(super) unsafe fn host_room_id(_: *mut u8, _: i32) -> i32 {
@@ -167,6 +172,14 @@ mod stubs {
         0
     }
     pub(super) unsafe fn host_rewind_remove(_: i32) {}
+    pub(super) unsafe fn host_register_schema(_: *const u8, _: i32) {}
+    pub(super) unsafe fn host_allow_reconnection(_: i32, _: i32) {}
+    pub(super) unsafe fn host_physics_position(_: i32, _: *mut f32) -> i32 {
+        0
+    }
+    pub(super) unsafe fn host_physics3d_position(_: i32, _: *mut f32) -> i32 {
+        0
+    }
     pub(super) unsafe fn host_voice_set_position(_: i32, _: f32, _: f32, _: f32) {}
     pub(super) unsafe fn host_voice_set_mute(_: i32, _: i32) {}
     pub(super) unsafe fn host_voice_set_deafened(_: i32, _: i32) {}
@@ -232,14 +245,7 @@ pub fn sync_timed(player_id: i32, s_now_ms: u32, input_seq: u32, reliable: bool,
 
 #[inline]
 pub fn host_random_u32() -> u32 {
-    #[cfg(target_arch = "wasm32")]
-    {
-        unsafe { host_random_u32() }
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        unsafe { stubs::host_random_u32() }
-    }
+    unsafe { raw_random_u32() }
 }
 
 pub fn room_id() -> String {
@@ -425,4 +431,29 @@ pub fn voice_set_deafened(player_id: i32, deafened: bool) {
 #[inline]
 pub fn voice_set_peer_mute(listener_id: i32, speaker_id: i32, muted: bool) {
     unsafe { host_voice_set_peer_mute(listener_id, speaker_id, muted as i32) };
+}
+
+/// Publish the schema descriptor (`id:kind:name,...`) sent to joining clients.
+pub fn register_schema(descriptor: &str) {
+    unsafe { host_register_schema(descriptor.as_ptr(), descriptor.len() as i32) };
+}
+
+/// Hold a dropped player's seat for `seconds` (call from `on_drop`).
+#[inline]
+pub fn allow_reconnection(player_id: i32, seconds: i32) {
+    unsafe { host_allow_reconnection(player_id, seconds) };
+}
+
+/// Authoritative position of a 2D physics body.
+#[inline]
+pub fn physics_position(entity_id: i32) -> Option<[f32; 2]> {
+    let mut out = [0.0f32; 2];
+    (unsafe { host_physics_position(entity_id, out.as_mut_ptr()) } != 0).then_some(out)
+}
+
+/// Authoritative position of a 3D physics body.
+#[inline]
+pub fn physics3d_position(entity_id: i32) -> Option<[f32; 3]> {
+    let mut out = [0.0f32; 3];
+    (unsafe { host_physics3d_position(entity_id, out.as_mut_ptr()) } != 0).then_some(out)
 }

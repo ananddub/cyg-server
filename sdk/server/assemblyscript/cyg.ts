@@ -1,4 +1,4 @@
-// @ts-nocheck — AssemblyScript Room SDK (compile with: asc --runtime stub --transform ./transform.mjs)
+// @ts-nocheck — AssemblyScript Room SDK (compile with: asc --runtime incremental --transform ./transform.mjs)
 // Colyseus-style Schema, MapSchema, Room, Client, Reader, and `this.ctx`.
 
 // --- Internal Host C-ABI Imports (hidden from room authors) ---
@@ -68,6 +68,9 @@ declare function _physicsSpawn(entityId: i32, kind: i32, x: f32, y: f32, radius:
 
 @external("env", "host_physics_step")
 declare function _physicsStep(dt: f32): void;
+
+@external("env", "host_physics_position")
+declare function _physicsPosition(entityId: i32, outPtr: usize): i32;
 
 @external("env", "host_voice_set_position")
 declare function _voiceSetPosition(playerId: i32, x: f32, y: f32, z: f32): void;
@@ -408,7 +411,25 @@ export class PhysicsCtx {
   step(dt: f32): void {
     _physicsStep(dt);
   }
+  /** Authoritative position of a spawned body (`found` is false if unknown). */
+  position(entityId: i32): BodyPos {
+    const pos = new BodyPos();
+    if (_physicsPosition(entityId, _bodyScratch.dataStart) != 0) {
+      pos.x = _bodyScratch[0];
+      pos.y = _bodyScratch[1];
+      pos.found = true;
+    }
+    return pos;
+  }
 }
+
+export class BodyPos {
+  x: f32 = 0;
+  y: f32 = 0;
+  found: bool = false;
+}
+
+const _bodyScratch = new Float32Array(2);
 
 export class RewindPos {
   x: f32 = 0;
@@ -834,8 +855,20 @@ export function mountRoom(room: Room): void {
   _activeRoom = room;
 }
 
+// The host asks for an input buffer before every `on_input`. One buffer is reused
+// (grown geometrically) so input traffic never accumulates allocations.
+let _inputBuf: usize = 0;
+let _inputCap: i32 = 0;
+
 export function alloc(len: i32): usize {
-  return heap.alloc(<usize>len);
+  if (len > _inputCap) {
+    let cap: i32 = _inputCap > 0 ? _inputCap : 256;
+    while (cap < len) cap <<= 1;
+    if (_inputBuf != 0) heap.free(_inputBuf);
+    _inputBuf = heap.alloc(<usize>cap);
+    _inputCap = cap;
+  }
+  return _inputBuf;
 }
 
 export function on_create(): void {

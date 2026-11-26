@@ -11,7 +11,7 @@ use serde_json::json;
 use tracing::{debug, warn};
 
 use crate::hub::SignalHub;
-use crate::types::{PeerId, RoomId, SignalMsg};
+use crate::types::{MAX_SIGNAL_BYTES, PeerId, RoomId, SignalMsg};
 
 pub fn signaling_router(hub: Arc<SignalHub>) -> Router {
     Router::new()
@@ -32,7 +32,9 @@ async fn ws_handler(
     Path((room, peer_id)): Path<(RoomId, PeerId)>,
     State(hub): State<Arc<SignalHub>>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_socket(socket, room, peer_id, hub))
+    ws.max_message_size(MAX_SIGNAL_BYTES)
+        .max_frame_size(MAX_SIGNAL_BYTES)
+        .on_upgrade(move |socket| handle_socket(socket, room, peer_id, hub))
 }
 
 async fn handle_socket(
@@ -80,13 +82,16 @@ async fn handle_socket(
                     Some(Ok(Message::Text(text))) => {
                         match serde_json::from_str::<SignalMsg>(&text) {
                             Ok(msg @ (SignalMsg::Offer { .. } | SignalMsg::Answer { .. } | SignalMsg::Ice { .. })) => {
-                                let target = match &msg {
-                                    SignalMsg::Offer { to, .. }
-                                    | SignalMsg::Answer { to, .. }
-                                    | SignalMsg::Ice { to, .. } => to.clone(),
+                                let (from, target) = match &msg {
+                                    SignalMsg::Offer { from, to, .. }
+                                    | SignalMsg::Answer { from, to, .. }
+                                    | SignalMsg::Ice { from, to, .. } => (from, to.clone()),
                                     _ => unreachable!(),
                                 };
-                                if let Err(err) = hub.send_to(target.as_str(), msg).await {
+                                // A socket speaks only for itself, within its room.
+                                if *from != peer_id || !hub.may_signal(&room, &target).await {
+                                    warn!("rejected signal with foreign sender or target from {peer_id}");
+                                } else if let Err(err) = hub.send_to(target.as_str(), msg).await {
                                     debug!(?err, "signal forward failed");
                                 }
                             }

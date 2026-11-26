@@ -2,7 +2,7 @@
 
 use kiddo::MutableKdTree;
 use kiddo::dist::SquaredEuclidean;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -22,6 +22,9 @@ impl SpatialHit {
 pub struct SpatialIndex<const K: usize> {
     tree: MutableKdTree<f64, K>,
     positions: FxHashMap<u32, [f64; K]>,
+    /// Entities the tree refused: a leaf cannot split more than a bucketful of
+    /// points sharing a coordinate. They are searched linearly.
+    overflow: FxHashSet<u32>,
 }
 
 pub type SpatialIndex2D = SpatialIndex<2>;
@@ -38,6 +41,7 @@ impl<const K: usize> SpatialIndex<K> {
         Self {
             tree: MutableKdTree::default(),
             positions: FxHashMap::default(),
+            overflow: FxHashSet::default(),
         }
     }
 
@@ -50,15 +54,31 @@ impl<const K: usize> SpatialIndex<K> {
             if old == pos {
                 return;
             }
-            self.tree.remove(&old, entity_id);
+            self.detach(&old, entity_id);
         }
-        let _ = self.tree.add(&pos, entity_id);
+        if self.tree.add(&pos, entity_id).is_err() {
+            self.overflow.insert(entity_id);
+        }
+    }
+
+    fn detach(&mut self, pos: &[f64; K], entity_id: u32) {
+        if !self.overflow.remove(&entity_id) {
+            self.tree.remove(pos, entity_id);
+        }
+    }
+
+    fn overflow_hits(&self, center: [f64; K]) -> impl Iterator<Item = (u32, f64)> + '_ {
+        self.overflow.iter().filter_map(move |id| {
+            let pos = self.positions.get(id)?;
+            let distance_sq = pos.iter().zip(center).map(|(a, b)| (a - b) * (a - b)).sum();
+            Some((*id, distance_sq))
+        })
     }
 
     /// Remove `entity_id` from the index using its last tracked position.
     pub fn remove(&mut self, entity_id: u32) -> bool {
         if let Some(old) = self.positions.remove(&entity_id) {
-            self.tree.remove(&old, entity_id);
+            self.detach(&old, entity_id);
             true
         } else {
             false
@@ -68,14 +88,21 @@ impl<const K: usize> SpatialIndex<K> {
     /// Zero-allocation visitor for all entities within `radius` of `center`.
     #[inline]
     pub fn for_each_within(&self, center: [f64; K], radius: f64, mut f: impl FnMut(u32, f64)) {
-        if self.tree.size() == 0 || radius < 0.0 {
+        if radius < 0.0 {
             return;
         }
-        self.tree
-            .query(&center)
-            .within::<SquaredEuclidean<f64>>(radius * radius)
-            .unsorted()
-            .visit(|hit| f(hit.item, hit.distance));
+        if self.tree.size() != 0 {
+            self.tree
+                .query(&center)
+                .within::<SquaredEuclidean<f64>>(radius * radius)
+                .unsorted()
+                .visit(|hit| f(hit.item, hit.distance));
+        }
+        for (id, distance_sq) in self.overflow_hits(center) {
+            if distance_sq <= radius * radius {
+                f(id, distance_sq);
+            }
+        }
     }
 
     /// Collect all entities within `radius` of `center` into a reusable buffer (zero-alloc).
@@ -98,19 +125,22 @@ impl<const K: usize> SpatialIndex<K> {
 
     /// Find the closest entity to `query_pos`.
     pub fn nearest(&self, query_pos: [f64; K]) -> Option<SpatialHit> {
-        if self.tree.size() == 0 {
-            return None;
-        }
-        let hit = self
-            .tree
-            .query(&query_pos)
-            .nearest_one::<SquaredEuclidean<f64>>()
-            .execute();
-
-        Some(SpatialHit {
-            entity_id: hit.item,
-            distance_sq: hit.distance,
-        })
+        let from_tree = (self.tree.size() != 0).then(|| {
+            let hit = self
+                .tree
+                .query(&query_pos)
+                .nearest_one::<SquaredEuclidean<f64>>()
+                .execute();
+            (hit.item, hit.distance)
+        });
+        from_tree
+            .into_iter()
+            .chain(self.overflow_hits(query_pos))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(entity_id, distance_sq)| SpatialHit {
+                entity_id,
+                distance_sq,
+            })
     }
 
     pub fn position(&self, entity_id: u32) -> Option<[f64; K]> {
@@ -128,5 +158,6 @@ impl<const K: usize> SpatialIndex<K> {
     pub fn clear(&mut self) {
         self.tree = MutableKdTree::default();
         self.positions.clear();
+        self.overflow.clear();
     }
 }

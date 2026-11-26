@@ -89,6 +89,20 @@ macro_rules! export_game_room {
         }
 
         #[unsafe(no_mangle)]
+        pub extern "C" fn on_drop(player_id: i32) {
+            __cyg_with_room(|r| {
+                <$ty as $crate::GameRoom>::on_drop(r, &$crate::RoomContext, player_id);
+            });
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn on_reconnect(player_id: i32) {
+            __cyg_with_room(|r| {
+                <$ty as $crate::GameRoom>::on_reconnect(r, &$crate::RoomContext, player_id);
+            });
+        }
+
+        #[unsafe(no_mangle)]
         pub extern "C" fn on_leave(player_id: i32) {
             __cyg_with_room(|r| {
                 if let Some(p) = <$ty as $crate::GameRoom>::plugins(r) {

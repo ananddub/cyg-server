@@ -9,12 +9,25 @@ use mio::Token;
 use mio::net::{TcpListener, TcpStream};
 use tungstenite::handshake::MidHandshake;
 use tungstenite::handshake::server::{Callback, ErrorResponse, Request, Response, ServerHandshake};
+use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Error as WsError, HandshakeError, Message, WebSocket};
 
 use crate::error::NetError;
 
 pub const WS_LISTENER_TOKEN: Token = Token(1);
 pub const WS_PEER_TOKEN_BASE: usize = 16;
+
+/// Largest inbound WebSocket message or frame.
+pub const WS_MAX_MESSAGE_BYTES: usize = 64 * 1024;
+/// Outbound bytes buffered for a slow reader before the connection is dropped.
+pub const WS_MAX_WRITE_BUFFER_BYTES: usize = 1024 * 1024;
+
+fn ws_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(Some(WS_MAX_MESSAGE_BYTES))
+        .max_frame_size(Some(WS_MAX_MESSAGE_BYTES))
+        .max_write_buffer_size(WS_MAX_WRITE_BUFFER_BYTES)
+}
 
 pub struct MioWsListener {
     listener: TcpListener,
@@ -92,6 +105,7 @@ enum WsPhase {
 pub struct MioWsConn {
     phase: WsPhase,
     meta: Arc<Mutex<(String, Option<String>)>>,
+    pending_write: bool,
 }
 
 impl MioWsConn {
@@ -99,18 +113,21 @@ impl MioWsConn {
     pub fn accept(stream: TcpStream) -> Self {
         let cb = WsMetaCallback::default();
         let meta = Arc::clone(&cb.meta);
-        match tungstenite::accept_hdr(stream, cb) {
+        match tungstenite::accept_hdr_with_config(stream, cb, Some(ws_config())) {
             Ok(ws) => Self {
                 phase: WsPhase::Ready(Box::new(ws)),
                 meta,
+                pending_write: false,
             },
             Err(HandshakeError::Interrupted(mid)) => Self {
                 phase: WsPhase::Handshaking(Some(mid)),
                 meta,
+                pending_write: false,
             },
             Err(HandshakeError::Failure(_)) => Self {
                 phase: WsPhase::Closed,
                 meta,
+                pending_write: false,
             },
         }
     }
@@ -204,12 +221,35 @@ impl MioWsConn {
             return false;
         };
         match ws.send(Message::Binary(data)) {
-            Ok(()) => true,
-            Err(WsError::Io(ref e)) if e.kind() == ErrorKind::WouldBlock => true,
+            Ok(()) => {
+                self.pending_write = false;
+                true
+            }
+            Err(WsError::Io(ref e)) if e.kind() == ErrorKind::WouldBlock => {
+                self.pending_write = true;
+                true
+            }
             Err(_) => {
                 self.phase = WsPhase::Closed;
                 false
             }
+        }
+    }
+
+    /// `true` while buffered output is waiting for the socket to drain.
+    pub fn has_pending_write(&self) -> bool {
+        self.pending_write && !self.is_closed()
+    }
+
+    /// Retry buffered output.
+    pub fn flush(&mut self) {
+        let WsPhase::Ready(ref mut ws) = self.phase else {
+            return;
+        };
+        match ws.flush() {
+            Ok(()) => self.pending_write = false,
+            Err(WsError::Io(ref e)) if e.kind() == ErrorKind::WouldBlock => {}
+            Err(_) => self.phase = WsPhase::Closed,
         }
     }
 }

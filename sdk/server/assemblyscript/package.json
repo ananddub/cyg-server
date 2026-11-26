@@ -1,0 +1,11 @@
+{
+  "name": "cyg-assemblyscript-sdk",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "asc --target release"
+  },
+  "devDependencies": {
+    "assemblyscript": "0.28.20"
+  }
+}

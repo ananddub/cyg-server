@@ -5,7 +5,7 @@ use bytes::{BufMut, Bytes, BytesMut};
 use rustc_hash::FxHashMap;
 
 use crate::error::ProtocolError;
-use crate::frames::{MAX_FRAME, Opcode};
+use crate::frames::{FrameFlags, FrameHeader, MAX_FRAME, Opcode, encode_frame};
 
 pub const MAX_FRAGMENTS: u16 = 64;
 pub const FRAGMENT_TTL_MS: u64 = 2_000;
@@ -26,7 +26,34 @@ impl DeltaFragHeader {
     pub const SIZE: usize = std::mem::size_of::<Self>();
 }
 
-pub const MAX_FRAG_BODY: usize = MAX_FRAME - DeltaFragHeader::SIZE;
+/// Payload bytes per fragment, leaving room for the frame and fragment headers.
+pub const MAX_FRAG_BODY: usize = MAX_FRAME - FrameHeader::SIZE - DeltaFragHeader::SIZE;
+/// Largest message that can be fragmented.
+pub const MAX_MESSAGE: usize = MAX_FRAGMENTS as usize * MAX_FRAG_BODY;
+/// Partially received messages kept per sender; the oldest is evicted beyond this.
+pub const MAX_PENDING_MESSAGES: usize = 64;
+
+/// Fragment `payload` into ready-to-send frames. Each fragment travels in its own
+/// [`FrameHeader`] flagged `FRAGMENTED`, with its own sequence number from
+/// `next_seq`, so reliable fragments are acknowledged individually.
+pub fn fragment_frames(
+    msg_id: u16,
+    reliable: bool,
+    payload: &[u8],
+    mut next_seq: impl FnMut() -> u16,
+    scratch: &mut BytesMut,
+) -> Result<Vec<(u16, Bytes)>, ProtocolError> {
+    let mut flags = FrameFlags::FRAGMENTED;
+    flags.set(FrameFlags::RELIABLE, reliable);
+    Ok(fragment_payload(msg_id, payload)?
+        .into_iter()
+        .map(|fragment| {
+            let seq = next_seq();
+            let frame = encode_frame(Opcode::Delta, flags.bits(), seq, 0, &fragment, scratch);
+            (seq, frame)
+        })
+        .collect())
+}
 
 /// Split `payload` into MTU-safe (`<= 1200` bytes) `Delta` fragment frames.
 pub fn fragment_payload(msg_id: u16, payload: &[u8]) -> Result<Vec<Bytes>, ProtocolError> {
@@ -123,13 +150,22 @@ impl FragmentAssembler {
             return Ok(Some(body));
         }
 
-        
-        const MAX_REASSEMBLED: usize = MAX_FRAGMENTS as usize * MAX_FRAG_BODY;
-        if hdr.total_len as usize > MAX_REASSEMBLED {
+        if hdr.total_len as usize > MAX_MESSAGE {
             return Err(ProtocolError::InvalidFragment {
                 idx: hdr.frag_idx,
                 count: hdr.frag_count,
             });
+        }
+
+        if self.pending.len() >= MAX_PENDING_MESSAGES
+            && !self.pending.contains_key(&hdr.msg_id)
+            && let Some(oldest) = self
+                .pending
+                .iter()
+                .min_by_key(|(_, msg)| msg.created_ms)
+                .map(|(&id, _)| id)
+        {
+            self.pending.remove(&oldest);
         }
 
         let entry = self.pending.entry(hdr.msg_id).or_insert_with(|| PendingMessage {

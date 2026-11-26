@@ -18,7 +18,7 @@ fn room_registry_lifecycle_seats_hibernation_and_reap() {
 
     // Seat reservation + join
     reg.reserve_seat("r1", 1_500).unwrap();
-    reg.join_peer("r1", 2_000).unwrap();
+    reg.join_reserved("r1", 2_000).unwrap();
     reg.join_peer("r1", 2_100).unwrap();
     assert_eq!(
         reg.join_peer("r1", 2_200).unwrap_err(),

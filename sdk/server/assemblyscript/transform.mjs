@@ -1,11 +1,11 @@
-import { Transform } from "/home/das/.nvm/versions/node/v22.23.2/lib/node_modules/assemblyscript/dist/transform.js";
+import { Transform } from "assemblyscript/transform";
 import {
   CommonFlags,
   Node,
   NodeKind,
   Parser,
   SourceKind,
-} from "/home/das/.nvm/versions/node/v22.23.2/lib/node_modules/assemblyscript/dist/assemblyscript.js";
+} from "assemblyscript";
 
 function rebindSource(node, targetSource) {
   if (!node || typeof node !== "object") return;
@@ -180,7 +180,33 @@ function mapKindCode(kind) {
   }
 }
 
-function tryTransformSchemaVar(stmt, source, schemaFieldsOut) {
+/**
+ * Wire field ids are one namespace per room module. Fields sharing a name and kind
+ * share an id; anything else gets its own, so two classes can never collide.
+ */
+export function createFieldRegistry() {
+  const ids = new Map();
+  return {
+    id(name, kindCode) {
+      const key = `${kindCode}:${name}`;
+      let id = ids.get(key);
+      if (id === undefined) {
+        id = ids.size;
+        if (id > 255) throw new Error("More than 256 distinct synced fields in one room module");
+        ids.set(key, id);
+      }
+      return id;
+    },
+    descriptor() {
+      return [...ids].map(([key, id]) => {
+        const sep = key.indexOf(":");
+        return `${id}:${key.slice(0, sep)}:${key.slice(sep + 1)}`;
+      }).join(",");
+    },
+  };
+}
+
+function tryTransformSchemaVar(stmt, source, registry) {
   if (stmt.kind !== NodeKind.Variable || !stmt.declarations || stmt.declarations.length !== 1) {
     return null;
   }
@@ -204,7 +230,6 @@ function tryTransformSchemaVar(stmt, source, schemaFieldsOut) {
   const className = decl.name.text;
   const membersCode = [];
   const syncAllLines = [];
-  let fieldId = 0;
 
   for (let i = 0; i < obj.names.length; i++) {
     const fieldName = obj.names[i].text;
@@ -216,8 +241,7 @@ function tryTransformSchemaVar(stmt, source, schemaFieldsOut) {
       membersCode.push(`${fieldName}: ArraySchema<${spec.elemType}> = new ArraySchema<${spec.elemType}>();`);
     } else {
       const { tsType, sync } = mapSyncMethod(spec.kind);
-      const id = fieldId++;
-      schemaFieldsOut.push(`${id}:${mapKindCode(spec.kind)}:${fieldName}`);
+      const id = registry.id(fieldName, mapKindCode(spec.kind));
       const backing = `_${fieldName}`;
       membersCode.push(`${backing}: ${tsType} = ${spec.defaultVal};`);
       membersCode.push(`get ${fieldName}(): ${tsType} { return this.${backing}; }`);
@@ -342,18 +366,20 @@ function rewriteOnMessageCalls(node, enclosingClassName, source, messageClassesN
 
 export default class CygSchemaTransform extends Transform {
   afterParse(parser) {
+    const registry = createFieldRegistry();
+    const entries = [];
+
     for (const source of parser.sources) {
       if (source.isLibrary) continue;
 
       const messageClassesNeeded = new Set();
       const classesByName = new Map();
-      const schemaFields = [];
       let roomClassName = null;
       let cygImportPath = null;
 
       // Pass 1: transform `schema({ ... })` variables into `class ... extends Schema`
       for (let i = 0; i < source.statements.length; i++) {
-        const clsStmt = tryTransformSchemaVar(source.statements[i], source, schemaFields);
+        const clsStmt = tryTransformSchemaVar(source.statements[i], source, registry);
         if (clsStmt) {
           source.statements[i] = clsStmt;
         }
@@ -473,7 +499,6 @@ export default class CygSchemaTransform extends Transform {
         }
 
         // @type(...) fields -> getters/setters + `_syncAll()`
-        let nextFieldId = 0;
         const generated = [];
         const syncAllLines = [];
 
@@ -484,8 +509,8 @@ export default class CygSchemaTransform extends Transform {
 
           const name = member.name.text;
           const backing = `_${name}`;
-          const fieldId = nextFieldId++;
           const { tsType, sync } = mapSyncMethod(info.kind);
+          const fieldId = registry.id(name, mapKindCode(info.kind));
 
           member.decorators = member.decorators.filter((d) => d !== info.dec);
           member.name.text = backing;
@@ -547,19 +572,24 @@ export default class CygSchemaTransform extends Transform {
         }
       }
 
-      // Auto-mount Room and export WASM hooks in entry file
       if (roomClassName && cygImportPath && source.sourceKind === SourceKind.UserEntry) {
-        const schemaCall =
-          schemaFields.length > 0 ? `__cygRegisterSchema("${schemaFields.join(",")}");` : "";
-        const injected = parseStatements(
-          source,
-          `import { Reader, mountRoom as __cygMount, _registerSchemaDesc as __cygRegisterSchema } from "${cygImportPath}";
-           ${schemaCall}
-           __cygMount(new ${roomClassName}());
-           export { alloc, on_create, on_join, on_drop, on_reconnect, on_tick, on_input, on_leave, on_dispose } from "${cygImportPath}";`
-        );
-        for (const s of injected) source.statements.push(s);
+        entries.push({ source, roomClassName, cygImportPath });
       }
+    }
+
+    // Auto-mount Room and export WASM hooks in the entry file. This runs after every
+    // source was visited so the registered descriptor covers all schema classes.
+    const descriptor = registry.descriptor();
+    for (const { source, roomClassName, cygImportPath } of entries) {
+      const schemaCall = descriptor.length > 0 ? `__cygRegisterSchema("${descriptor}");` : "";
+      const injected = parseStatements(
+        source,
+        `import { Reader, mountRoom as __cygMount, _registerSchemaDesc as __cygRegisterSchema } from "${cygImportPath}";
+         ${schemaCall}
+         __cygMount(new ${roomClassName}());
+         export { alloc, on_create, on_join, on_drop, on_reconnect, on_tick, on_input, on_leave, on_dispose } from "${cygImportPath}";`
+      );
+      for (const s of injected) source.statements.push(s);
     }
   }
 }

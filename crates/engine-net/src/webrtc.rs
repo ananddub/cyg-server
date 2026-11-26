@@ -1,6 +1,6 @@
 //! Sans-I/O WebRTC session wrapper around `str0m` for DataChannel transport.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::time::Instant;
 
 use str0m::change::SdpOffer;
@@ -9,6 +9,40 @@ use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, Input, Output, Rtc};
 
 use crate::error::NetError;
+
+/// The address to advertise as an ICE candidate for a socket bound to `bound`.
+///
+/// A wildcard bind is not a usable candidate, so it is replaced by the address of
+/// the default outbound interface (loopback if there is none).
+pub fn candidate_addr(bound: SocketAddr) -> SocketAddr {
+    if !bound.ip().is_unspecified() {
+        return bound;
+    }
+    let (any, probe, fallback): (IpAddr, IpAddr, IpAddr) = if bound.is_ipv4() {
+        (
+            Ipv4Addr::UNSPECIFIED.into(),
+            Ipv4Addr::new(192, 0, 2, 1).into(),
+            Ipv4Addr::LOCALHOST.into(),
+        )
+    } else {
+        (
+            Ipv6Addr::UNSPECIFIED.into(),
+            Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1).into(),
+            Ipv6Addr::LOCALHOST.into(),
+        )
+    };
+    // Connecting a UDP socket only selects a route; nothing is transmitted.
+    let ip = UdpSocket::bind((any, 0))
+        .and_then(|socket| {
+            socket.connect((probe, 9))?;
+            socket.local_addr()
+        })
+        .map(|addr| addr.ip())
+        .ok()
+        .filter(|ip| !ip.is_unspecified())
+        .unwrap_or(fallback);
+    SocketAddr::new(ip, bound.port())
+}
 
 /// Wraps a single peer's `str0m::Rtc` state machine (zero callbacks, deterministic polling).
 pub struct WebRtcPeer {
@@ -29,7 +63,7 @@ impl WebRtcPeer {
         let mut rtc = Rtc::builder().build(now);
 
         for &addr in local_candidates {
-            if let Ok(cand) = Candidate::host(addr, "udp") {
+            if let Ok(cand) = Candidate::host(candidate_addr(addr), "udp") {
                 let _ = rtc.add_local_candidate(cand);
             }
         }

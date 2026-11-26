@@ -53,6 +53,12 @@ impl RoomContext {
         kick_player(pid);
     }
 
+    /// Hold a dropped player's seat for `seconds` (call from `on_drop`).
+    #[inline]
+    pub fn allow_reconnection(&self, pid: i32, seconds: i32) {
+        crate::abi::allow_reconnection(pid, seconds);
+    }
+
     #[inline]
     pub fn win(&self, pid: i32) {
         finish_match(pid);

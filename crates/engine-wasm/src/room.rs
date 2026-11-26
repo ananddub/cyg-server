@@ -254,13 +254,14 @@ impl WasmRoom {
     }
 
     pub fn take_deltas(&mut self) -> Vec<Vec<u8>> {
-        std::mem::take(&mut self.store.data_mut().outbound_deltas)
+        self.take_outbound()
             .into_iter()
             .map(|d| d.data)
             .collect()
     }
 
     pub fn take_outbound(&mut self) -> Vec<OutboundDelta> {
+        self.store.data_mut().outbound_bytes = 0;
         std::mem::take(&mut self.store.data_mut().outbound_deltas)
     }
 
@@ -294,6 +295,19 @@ impl WasmRoom {
 
     pub fn host_mut(&mut self) -> &mut HostState {
         self.store.data_mut()
+    }
+
+    /// Frames reproducing all synced entity fields, for a (re)joining client.
+    pub fn state_snapshot(&self) -> Vec<Vec<u8>> {
+        crate::host::encode_state_snapshot(self.store.data())
+    }
+
+    /// Drop per-player bookkeeping once a player is gone for good.
+    pub fn forget_player(&mut self, player_id: i32) {
+        let host = self.store.data_mut();
+        host.peer_rtt_ms.remove(&player_id);
+        host.peer_jitter_ms.remove(&player_id);
+        host.reconnect_windows.remove(&player_id);
     }
 
     pub fn snapshot_memory(&self) -> Vec<u8> {

@@ -230,14 +230,17 @@ fn core_wasm_runs_colyseus_style_assemblyscript_room() {
     let sdk_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../sdk/server/assemblyscript");
     let out_wasm = std::env::temp_dir().join("cyg_as_example_test.wasm");
-    let status = match std::process::Command::new("asc")
+    let status = match std::process::Command::new(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../sdk/server/assemblyscript/node_modules/.bin/asc"),
+    )
         .current_dir(&sdk_dir)
         .args([
             "example.ts",
             "--outFile",
             out_wasm.to_str().unwrap(),
             "--runtime",
-            "stub",
+            "incremental",
             "--optimize",
             "--transform",
             "./transform.mjs",
@@ -457,7 +460,10 @@ defineRoom("relay", (): Room => new RelayRoom());
 "#;
     std::fs::write(&ts_path, ts_src).expect("write temp ts");
 
-    let status = match std::process::Command::new("asc")
+    let status = match std::process::Command::new(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../sdk/server/assemblyscript/node_modules/.bin/asc"),
+    )
         .args([
             ts_path.to_str().unwrap(),
             "--lib",
@@ -465,7 +471,7 @@ defineRoom("relay", (): Room => new RelayRoom());
             "--outFile",
             out_wasm.to_str().unwrap(),
             "--runtime",
-            "stub",
+            "incremental",
             "--optimize",
         ])
         .status()

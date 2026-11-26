@@ -9,4 +9,6 @@ pub use grid::GridIndex2D;
 pub use index::{SpatialHit, SpatialIndex, SpatialIndex2D, SpatialIndex3D};
 
 #[cfg(test)]
+mod review_tests;
+#[cfg(test)]
 mod tests;

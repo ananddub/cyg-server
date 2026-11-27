@@ -1,8 +1,10 @@
 //! Compact zero-dependency binary envelope for typed `onMessage` and state sync payloads.
 
-pub const TAG_STATE: u8 = 0x01;
-pub const TAG_MESSAGE: u8 = 0x02;
-pub const TAG_STATE_TIMED: u8 = 0x03;
+use engine_webrtc_protocol::state::tag;
+
+pub const TAG_STATE: u8 = tag::STATE;
+pub const TAG_MESSAGE: u8 = tag::MESSAGE;
+pub const TAG_STATE_TIMED: u8 = tag::STATE_TIMED;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Envelope<'a> {

@@ -12,15 +12,20 @@ engine-core = { path = "../engine-core" }
 engine-nav = { path = "../engine-nav" }
 engine-physics = { path = "../engine-physics" }
 engine-spatial = { path = "../engine-spatial" }
+engine-webrtc-protocol = { path = "../engine-webrtc-protocol", default-features = false }
+indexmap = "2"
 glam = "0.32"
 lz4_flex = "0.11"
 parking_lot = "0.12"
 rustc-hash = "2"
+serde_json = "1"
 smallvec = "1"
+smol_str = "0.3"
 thiserror = "2.0.21"
 tracing = "0.1"
 wasmtime = "50.0.0"
 
 [dev-dependencies]
+cyg-client = { path = "../cyg-client" }
 shuttle = "0.8"
 wat = "1"

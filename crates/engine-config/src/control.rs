@@ -94,6 +94,9 @@ pub struct ControlConfig {
     /// Explicit dev opt-in: allow placeholder secrets even on non-loopback bind.
     #[default = false]
     pub dev_mode: bool,
+    /// Browser origins allowed to call the HTTP API (`"*"` allows any).
+    #[default(vec!["*".to_string()])]
+    pub cors_origins: Vec<String>,
     #[default = 8081]
     pub api_port: u16,
     #[default = 4]

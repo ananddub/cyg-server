@@ -83,6 +83,7 @@ fn host_boot_bind_peer_tick_and_graceful_shutdown() {
         payload: bytes::Bytes::from_static(&[0; 20]),
         arrival_ns: mono_ns(),
         via: Via::NativeUdp,
+        command: false,
     });
 
     let delta = host
@@ -882,6 +883,7 @@ mod shuttle_tests {
                             payload: bytes::Bytes::from_static(&[0; 20]),
                             arrival_ns: 0,
                             via: engine_bus::Via::NativeUdp,
+                            command: false,
                         });
                         shuttle::thread::yield_now();
                     }

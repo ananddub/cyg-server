@@ -50,6 +50,9 @@ async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
+/// Time allowed for webhooks queued during shutdown.
+const WEBHOOK_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
 pub struct GameHost {
     pub config: SharedConfig,
     pub bus: Arc<Bus>,
@@ -63,6 +66,12 @@ pub struct GameHost {
 impl GameHost {
     pub fn boot(mut cfg: GameConfig) -> Result<Self, ServerError> {
         cfg.clamp();
+        if cfg.auth.required && cfg.auth.jwt_secret.is_empty() {
+            return Err(ServerError::AuthSecretMissing);
+        }
+        if !cfg.webhook.url.is_empty() && crate::webhook::parse_url(&cfg.webhook.url).is_none() {
+            return Err(ServerError::InvalidWebhookUrl);
+        }
         let issues = audit_secrets(&cfg);
         if !issues.is_empty() {
             return Err(ServerError::SecurityAudit(issues.len()));
@@ -137,7 +146,8 @@ impl GameHost {
         let net_bus = self.bus.clone();
         let net_rooms = self.rooms.clone();
         let options = PumpOptions {
-            require_seat_ticket: cfg.require_seat_ticket,
+            // Required authentication would be bypassed by ticketless joins.
+            require_seat_ticket: cfg.require_seat_ticket || cfg.auth.required,
             ..PumpOptions::default()
         };
         self.supervisor.spawn_pinned("cyg-net-mio", 1, move |shutdown| {
@@ -157,11 +167,15 @@ impl GameHost {
         let listener = tokio::net::TcpListener::bind(http_addr).await?;
         let bound_http = listener.local_addr()?;
         let mm_state = MatchmakeState::new(self.rooms.clone(), cfg.max_clients, bound_ws.port())
+            .with_udp_port(bound_udp.port())
             .with_create_limit(
                 cfg.control.rate_limit_rps,
                 cfg.control.rate_limit_burst,
             )
-            .with_telemetry(self.telemetry.clone());
+            .with_telemetry(self.telemetry.clone())
+            .with_room_types(cfg.rooms.clone())
+            .with_auth(cfg.auth.clone())
+            .with_cors_origins(cfg.control.cors_origins.clone());
         let app = signaling_router(self.signaling.clone()).merge(matchmake_router(mm_state));
 
         info!(
@@ -172,6 +186,7 @@ impl GameHost {
             "CYG Game Server listening (pinned mio UDP+WebRTC+QUIC+WS + pinned sim + HTTP)"
         );
 
+        let webhooks = crate::webhook::spawn(&cfg.webhook, self.bus.clone());
         let shutdown_flag = self.supervisor.shutdown_flag();
         let server_cancel = cancel.clone();
         let server_fut = axum::serve(listener, app).with_graceful_shutdown(async move {
@@ -183,6 +198,9 @@ impl GameHost {
         server_fut.await?;
         cancel.cancel();
         self.shutdown();
+        if let Some(webhooks) = webhooks {
+            webhooks.finish(WEBHOOK_SHUTDOWN_GRACE).await;
+        }
         Ok(())
     }
 

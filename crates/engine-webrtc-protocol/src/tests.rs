@@ -380,3 +380,71 @@ mod prop_tests {
         }
     }
 }
+
+/// Send a reliable packet every 100 ms over a link with this round trip, and
+/// return the sender after `seconds`.
+fn steady_traffic(round_trip_ms: u64, seconds: u64) -> (crate::ReliableUdpState, usize) {
+    let mut sender = crate::ReliableUdpState::new();
+    let mut acks: Vec<(u64, u16)> = Vec::new();
+    let mut timed = 0;
+    for now in (0..seconds * 1_000).step_by(10) {
+        if now % 100 == 0 {
+            let seq = sender.next_tx_seq();
+            assert!(sender.submit(seq, bytes::Bytes::from_static(b"x"), now));
+            acks.push((now + round_trip_ms, seq));
+        }
+        sender.retransmit_due(now);
+        // The acknowledgement answers the first transmission.
+        while let Some(&(due, seq)) = acks.first() {
+            if due > now {
+                break;
+            }
+            acks.remove(0);
+            timed += usize::from(sender.on_ack_at(seq, 0, now).is_some());
+        }
+    }
+    (sender, timed)
+}
+
+#[test]
+fn a_slow_link_is_still_timed_despite_the_short_first_timeout() {
+    for round_trip in [150, 400] {
+        let (sender, timed) = steady_traffic(round_trip, 10);
+        assert!(timed > 20, "{round_trip} ms: timed only {timed} of 100");
+        assert!(
+            sender.rto_ms() > round_trip,
+            "{round_trip} ms: timeout stayed at {} ms",
+            sender.rto_ms()
+        );
+        assert!(!sender.is_broken());
+    }
+}
+
+#[test]
+fn command_frames_round_trip_and_reject_nonsense() {
+    let commands: [&[u8]; 3] = [b"a", b"", b"ccc"];
+    let mut body = Vec::new();
+    crate::encode_commands(&mut body, 7, commands.into_iter());
+    let decoded = crate::decode_commands(&body).unwrap();
+    assert_eq!(decoded, [(7, &b"a"[..]), (8, b""), (9, b"ccc")]);
+
+    for cut in 0..body.len() {
+        assert_eq!(crate::decode_commands(&body[..cut]), None, "cut at {cut}");
+    }
+    body.push(0);
+    assert_eq!(crate::decode_commands(&body), None, "trailing bytes");
+    assert_eq!(crate::decode_commands(&[0, 0, 0, 0, 0]), None, "empty");
+    assert_eq!(crate::decode_commands(&[9, 0, 0, 0, 0]), None, "too many");
+    // Numbers must not wrap around.
+    let mut last = Vec::new();
+    crate::encode_commands(&mut last, u32::MAX, commands.into_iter());
+    assert_eq!(crate::decode_commands(&last), None);
+
+    let long = [0u8; 200];
+    let mut cut_short = Vec::new();
+    crate::encode_commands(&mut cut_short, 1, [&long[..]].into_iter());
+    assert_eq!(
+        crate::decode_commands(&cut_short).unwrap()[0].1.len(),
+        crate::MAX_COMMAND_BYTES
+    );
+}

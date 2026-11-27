@@ -3,13 +3,15 @@
 //! Reliability, acknowledgements and fragmentation use the same
 //! `engine-webrtc-protocol` code as the server.
 
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::Instant;
 
 use bytes::BytesMut;
 use engine_webrtc_protocol::{
-    FrameFlags, MAX_FRAME, decode_ack, decode_frame, encode_ack, fragment_frames,
+    FrameFlags, MAX_FRAME, SEND_WINDOW, decode_ack, decode_close, decode_frame, encode_ack,
+    fragment_frames,
 };
 
 use crate::core::ClientState;
@@ -21,6 +23,14 @@ pub struct UdpTransport {
     msg_id: u16,
     scratch: BytesMut,
     recv_buf: [u8; 2048],
+    /// Reliable packets that arrived ahead of a missing one.
+    held_back: BTreeMap<u16, Vec<u8>>,
+    /// Next reliable sequence to deliver.
+    expected: u16,
+    /// Something arrived since [`Self::take_received`].
+    received: bool,
+    /// The code of a close notice from the server.
+    close_notice: Option<u16>,
 }
 
 impl UdpTransport {
@@ -29,7 +39,11 @@ impl UdpTransport {
             .to_socket_addrs()?
             .next()
             .ok_or_else(|| std::io::Error::new(ErrorKind::InvalidInput, "invalid address"))?;
-        let bind_addr = if remote.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+        let bind_addr = if remote.is_ipv6() {
+            "[::]:0"
+        } else {
+            "0.0.0.0:0"
+        };
         let socket = UdpSocket::bind(bind_addr)?;
         socket.set_nonblocking(true)?;
         socket.connect(remote)?;
@@ -40,6 +54,10 @@ impl UdpTransport {
             msg_id: 0,
             scratch: BytesMut::with_capacity(MAX_FRAME),
             recv_buf: [0u8; 2048],
+            held_back: BTreeMap::new(),
+            expected: 1,
+            received: false,
+            close_notice: None,
         })
     }
 
@@ -104,10 +122,13 @@ impl UdpTransport {
             match self.socket.recv(&mut self.recv_buf) {
                 Ok(n) if n > 0 => {
                     let pkt = &self.recv_buf[..n];
+                    self.received = true;
+                    if let Some(code) = decode_close(pkt) {
+                        self.close_notice = Some(code);
+                        continue;
+                    }
                     if let Some(ack) = decode_ack(pkt) {
-                        state
-                            .link
-                            .on_ack_at(ack.ack_seq, ack.ack_bitfield, now);
+                        state.link.on_ack_at(ack.ack_seq, ack.ack_bitfield, now);
                         continue;
                     }
                     let Ok((hdr, _)) = decode_frame(pkt) else {
@@ -120,6 +141,20 @@ impl UdpTransport {
                         if !is_new {
                             continue;
                         }
+                        // State operations must apply in the order they were sent.
+                        let ahead = hdr.seq.wrapping_sub(self.expected);
+                        if ahead >= SEND_WINDOW * 2 && ahead < u16::MAX / 2 {
+                            // The server started a new sequence space.
+                            self.held_back.clear();
+                            self.expected = hdr.seq;
+                        }
+                        self.held_back.insert(hdr.seq, pkt.to_vec());
+                        while let Some(next) = self.held_back.remove(&self.expected) {
+                            self.expected = self.expected.wrapping_add(1);
+                            state.feed_datagram(&next, now);
+                            count += 1;
+                        }
+                        continue;
                     }
                     state.feed_datagram(pkt, now);
                     count += 1;
@@ -138,6 +173,16 @@ impl UdpTransport {
         }
 
         count
+    }
+
+    /// Whether anything arrived since the previous call.
+    pub fn take_received(&mut self) -> bool {
+        std::mem::take(&mut self.received)
+    }
+
+    /// The close code the server sent, if it dropped this connection.
+    pub fn take_close_notice(&mut self) -> Option<u16> {
+        self.close_notice.take()
     }
 
     pub fn remote_addr(&self) -> SocketAddr {

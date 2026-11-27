@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>CYG web SDK tests</title>
+    <style>
+      body { font: 14px/1.5 ui-monospace, monospace; margin: 24px; }
+      .pass { color: #0a7a2f; }
+      .fail { color: #b00020; }
+    </style>
+  </head>
+  <body>
+    <h1>CYG web SDK tests</h1>
+    <p id="status">starting…</p>
+    <ol id="results"></ol>
+    <pre id="bench"></pre>
+    <script type="module">
+      import { formatBenchmark, runBenchmark } from "./bench.mjs";
+      import { createScenarios } from "./scenarios.mjs";
+
+      const $ = (id) => document.getElementById(id);
+      // `?bench` measures instead of testing.
+      if (new URLSearchParams(location.search).has("bench")) {
+        $("status").textContent = "measuring…";
+        $("bench").textContent = formatBenchmark(await runBenchmark());
+        $("status").textContent = "benchmark done";
+      } else {
+        const config = await (await fetch("/env.json")).json();
+        const suite = createScenarios({
+          ...config,
+          canForgePreflight: false,
+          hooks: async () => (await fetch("/hooks")).json(),
+          clearHooks: () => fetch("/hooks", { method: "DELETE" }),
+        });
+        let failed = 0;
+        for (const { name, run } of suite.scenarios) {
+          $("status").textContent = `running: ${name}`;
+          const item = $("results").appendChild(document.createElement("li"));
+          try {
+            await run();
+            item.className = "pass";
+            item.textContent = `pass: ${name}`;
+          } catch (error) {
+            failed++;
+            item.className = "fail";
+            item.textContent = `FAIL: ${name}: ${error.message}`;
+            console.error(error);
+          }
+        }
+        suite.leaveAll();
+        const total = suite.scenarios.length;
+        $("status").textContent = `done: ${total - failed} of ${total} passed`;
+      }
+    </script>
+  </body>
+</html>

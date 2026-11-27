@@ -21,7 +21,7 @@ pub fn classify_packet(pkt: &[u8]) -> PacketKind {
     if is_stun || is_dtls {
         return PacketKind::WebRtc;
     }
-    if pkt.len() >= FrameHeader::SIZE && (1..=8).contains(&pkt[0]) {
+    if pkt.len() >= FrameHeader::SIZE && (1..=11).contains(&pkt[0]) {
         return PacketKind::Udp;
     }
     PacketKind::Quic

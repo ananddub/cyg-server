@@ -179,6 +179,7 @@ pub(crate) fn poll_webrtc_peers(
         return;
     }
     let mut inbound: SmallVec<[(PeerKey, Vec<u8>); 8]> = SmallVec::new();
+    let mut round_trips: SmallVec<[(PeerKey, f32); 4]> = SmallVec::new();
     for (key, entry) in &mut state.peers {
         let Some(ref mut rtc) = entry.webrtc else {
             continue;
@@ -193,10 +194,22 @@ pub(crate) fn poll_webrtc_peers(
                     entry.last_seen = now_ms;
                     inbound.push((key, data.data));
                 }
+                // Timed by the ICE checks the client's network stack answers.
+                Str0mOutput::Event(Str0mEvent::PeerStats(stats)) => {
+                    if let Some(rtt) = stats
+                        .selected_candidate_pair
+                        .and_then(|pair| pair.current_round_trip_time)
+                    {
+                        round_trips.push((key, rtt.as_secs_f32() * 1_000.0));
+                    }
+                }
                 Str0mOutput::Timeout(_) => break,
                 _ => {}
             }
         }
+    }
+    for (key, sample_ms) in round_trips {
+        state.record_rtt(key, sample_ms, bus, now_ms);
     }
     for (key, data) in inbound {
         let Some(entry) = state.peers.get_mut(key) else {

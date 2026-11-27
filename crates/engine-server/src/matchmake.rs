@@ -1,24 +1,35 @@
 //! Colyseus-style HTTP `/matchmake` router (`joinOrCreate`, `create`, `join`, `rooms`).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
-use axum::response::IntoResponse;
+use axum::body::Bytes;
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use engine_bus::clock::mono_ns;
-use engine_manager::{RoomEvent, RoomRegistry, TickTelemetry, is_valid_room_name};
+use engine_config::{AuthConfig, RoomVariantDef};
+use engine_manager::{
+    RoomEvent, RoomMeta, RoomRegistry, RoomSummary, TickTelemetry, is_valid_room_name,
+    random_room_id,
+};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use tokio::sync::broadcast;
+
+use crate::auth::verify_hs256;
 
 const DEFAULT_SEAT_TTL_MS: u64 = 15_000;
 /// Lobby events replayable through `?since=`.
 const LOBBY_HISTORY: usize = 1024;
 const DEFAULT_CREATE_RPS: u32 = 100;
 const DEFAULT_CREATE_BURST: u32 = 200;
+/// Largest join options body.
+const MAX_OPTIONS_BYTES: usize = 4 * 1024;
 
 #[derive(Default)]
 struct LobbyLog {
@@ -62,10 +73,17 @@ pub struct MatchmakeState {
     pub rooms: Arc<RoomRegistry>,
     pub default_max_clients: u32,
     pub ws_port: u16,
+    /// `0` if the server did not say.
+    pub udp_port: u16,
     lobby_tx: broadcast::Sender<(u64, RoomEvent)>,
     lobby_log: Arc<Mutex<LobbyLog>>,
     create_limit: Arc<Mutex<CreateLimiter>>,
     telemetry: Option<Arc<TickTelemetry>>,
+    room_types: Arc<BTreeMap<String, RoomVariantDef>>,
+    auth: Arc<AuthConfig>,
+    cors_origins: Arc<Vec<String>>,
+    /// Serialises "find a room or create one" so concurrent joins share rooms.
+    matching: Arc<Mutex<()>>,
 }
 
 impl MatchmakeState {
@@ -74,7 +92,12 @@ impl MatchmakeState {
         let lobby_log = Arc::new(Mutex::new(LobbyLog::default()));
         let tx = lobby_tx.clone();
         let log = Arc::clone(&lobby_log);
+        // Rooms currently visible in the lobby; hidden ones produce no events.
+        let listed: Mutex<HashSet<String>> = Mutex::default();
         rooms.on_event(Arc::new(move |ev| {
+            let Some(ev) = public_event(ev, &listed) else {
+                return;
+            };
             let mut log = log.lock().unwrap_or_else(PoisonError::into_inner);
             log.last_seq += 1;
             let seq = log.last_seq;
@@ -88,6 +111,7 @@ impl MatchmakeState {
             rooms,
             default_max_clients,
             ws_port,
+            udp_port: 0,
             lobby_tx,
             lobby_log,
             create_limit: Arc::new(Mutex::new(CreateLimiter::new(
@@ -95,12 +119,39 @@ impl MatchmakeState {
                 DEFAULT_CREATE_BURST,
             ))),
             telemetry: None,
+            room_types: Arc::default(),
+            auth: Arc::default(),
+            cors_origins: Arc::new(vec!["*".to_string()]),
+            matching: Arc::default(),
         }
+    }
+
+    /// Per-type settings (`[rooms.<type>]`): capacity, filters, order, defaults.
+    pub fn with_room_types(mut self, types: BTreeMap<String, RoomVariantDef>) -> Self {
+        self.room_types = Arc::new(types);
+        self
+    }
+
+    pub fn with_auth(mut self, auth: AuthConfig) -> Self {
+        self.auth = Arc::new(auth);
+        self
+    }
+
+    /// Browser origins allowed to call the API (`"*"` allows any).
+    pub fn with_cors_origins(mut self, origins: Vec<String>) -> Self {
+        self.cors_origins = Arc::new(origins);
+        self
     }
 
     /// Limit room creation to `rps` per second with bursts of `burst`.
     pub fn with_create_limit(mut self, rps: u32, burst: u32) -> Self {
         self.create_limit = Arc::new(Mutex::new(CreateLimiter::new(rps, burst)));
+        self
+    }
+
+    /// Tell native clients which UDP port their seat is on.
+    pub fn with_udp_port(mut self, udp_port: u16) -> Self {
+        self.udp_port = udp_port;
         self
     }
 
@@ -121,8 +172,12 @@ impl MatchmakeState {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SeatReservation {
+    /// Room instance id (same as `room_id`).
     room: String,
+    room_id: String,
+    room_type: String,
     ws_port: u16,
+    udp_port: u16,
     ws_path: String,
     reserved: bool,
     seat_token: String,
@@ -134,6 +189,7 @@ struct SeatReservation {
 struct ConsumeResponse {
     room: String,
     ws_port: u16,
+    udp_port: u16,
     ok: bool,
 }
 
@@ -148,84 +204,319 @@ struct LobbyEventPayload {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct RoomListing {
+pub(crate) struct RoomListing {
     id: String,
+    /// Room type.
     variant: String,
     clients: u32,
     max_clients: u32,
     locked: bool,
+    metadata: Option<Value>,
 }
 
-fn reserve_seat_response(
-    st: &MatchmakeState,
-    room_name: String,
-    now_ms: u64,
-    err_status: StatusCode,
-) -> axum::response::Response {
-    match st
-        .rooms
-        .reserve_seat_ticket(&room_name, now_ms, DEFAULT_SEAT_TTL_MS)
-    {
-        Ok(ticket) => (
-            StatusCode::OK,
-            Json(SeatReservation {
-                ws_path: format!("/ws/{room_name}"),
-                room: room_name,
-                ws_port: st.ws_port,
-                reserved: true,
-                seat_token: ticket.token.to_string(),
-                expires_ms: ticket.expires_ms,
+impl RoomListing {
+    pub(crate) fn from_summary(s: &RoomSummary) -> Self {
+        let kind = if s.variant == "default" {
+            &s.id
+        } else {
+            &s.variant
+        };
+        Self {
+            id: s.id.to_string(),
+            variant: kind.to_string(),
+            clients: s.connected,
+            max_clients: s.max_clients,
+            locked: s.locked,
+            metadata: s.listing.metadata.as_deref().map(|text| {
+                serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_string()))
             }),
-        )
-            .into_response(),
-        Err(err) => (err_status, err.to_string()).into_response(),
+        }
+    }
+}
+
+/// Translate a registry event into what the public lobby may learn.
+pub(crate) fn public_event(
+    ev: RoomEvent,
+    listed: &Mutex<HashSet<String>>,
+) -> Option<RoomEvent> {
+    let mut listed = listed.lock().unwrap_or_else(PoisonError::into_inner);
+    match &ev {
+        RoomEvent::Created(s) | RoomEvent::Updated(s) => {
+            if s.is_listed() {
+                listed.insert(s.id.to_string());
+                Some(ev)
+            } else {
+                listed
+                    .remove(s.id.as_str())
+                    .then(|| RoomEvent::Removed(s.id.clone()))
+            }
+        }
+        RoomEvent::Removed(id) => listed.remove(id.as_str()).then_some(ev),
+    }
+}
+
+type Refusal = (StatusCode, String);
+
+fn refuse(status: StatusCode, why: impl ToString) -> Refusal {
+    (status, why.to_string())
+}
+
+fn parse_options(body: &[u8]) -> Result<Map<String, Value>, Refusal> {
+    if body.is_empty() {
+        return Ok(Map::new());
+    }
+    if body.len() > MAX_OPTIONS_BYTES {
+        return Err(refuse(StatusCode::PAYLOAD_TOO_LARGE, "options too large"));
+    }
+    match serde_json::from_slice(body) {
+        Ok(Value::Object(map)) => Ok(map),
+        _ => Err(refuse(
+            StatusCode::BAD_REQUEST,
+            "options must be a JSON object",
+        )),
+    }
+}
+
+/// The verified claims of the request, or `None` for an anonymous one.
+fn authenticate(auth: &AuthConfig, headers: &HeaderMap) -> Result<Option<Value>, Refusal> {
+    if auth.jwt_secret.is_empty() {
+        return Ok(None);
+    }
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    let Some(token) = token else {
+        if auth.required {
+            return Err(refuse(StatusCode::UNAUTHORIZED, "authentication required"));
+        }
+        return Ok(None);
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    verify_hs256(token, auth.jwt_secret.as_bytes(), now)
+        .map(|claims| Some(Value::Object(claims)))
+        .map_err(|err| refuse(StatusCode::UNAUTHORIZED, err))
+}
+
+/// Values of the `filter_by` keys present in `options`.
+fn filter_values(def: Option<&RoomVariantDef>, options: &Map<String, Value>) -> Vec<(String, String)> {
+    def.map(|d| d.filter_by.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|key| Some((key.clone(), options.get(key)?.to_string())))
+        .collect()
+}
+
+fn sort_rooms(rooms: &mut [RoomMeta], order: &[String]) {
+    let metadata_value = |room: &RoomMeta, key: &str| -> Option<Value> {
+        let text = room.listing.metadata.as_deref()?;
+        serde_json::from_str::<Value>(text).ok()?.get(key).cloned()
+    };
+    rooms.sort_by(|a, b| {
+        for rule in order {
+            let (key, direction) = rule.split_once(':').unwrap_or((rule, "asc"));
+            let ordering = if key == "clients" {
+                (a.connected + a.reserved_seats).cmp(&(b.connected + b.reserved_seats))
+            } else {
+                match (metadata_value(a, key), metadata_value(b, key)) {
+                    (Some(Value::Number(x)), Some(Value::Number(y))) => x
+                        .as_f64()
+                        .unwrap_or(0.0)
+                        .total_cmp(&y.as_f64().unwrap_or(0.0)),
+                    (x, y) => x.map(|v| v.to_string()).cmp(&y.map(|v| v.to_string())),
+                }
+            };
+            let ordering = if direction == "desc" {
+                ordering.reverse()
+            } else {
+                ordering
+            };
+            if ordering.is_ne() {
+                return ordering;
+            }
+        }
+        a.created_ms.cmp(&b.created_ms).then_with(|| a.id.cmp(&b.id))
+    });
+}
+
+impl MatchmakeState {
+    fn reserve(
+        &self,
+        room_id: &str,
+        kind: &str,
+        data: &Arc<str>,
+        now_ms: u64,
+    ) -> Result<SeatReservation, engine_manager::ManagerError> {
+        let ticket = self.rooms.reserve_seat_ticket_with(
+            room_id,
+            now_ms,
+            DEFAULT_SEAT_TTL_MS,
+            Some(data.clone()),
+        )?;
+        Ok(SeatReservation {
+            room: room_id.to_string(),
+            room_id: room_id.to_string(),
+            room_type: kind.to_string(),
+            ws_port: self.ws_port,
+            udp_port: self.udp_port,
+            ws_path: format!("/ws/{room_id}"),
+            reserved: true,
+            seat_token: ticket.token.to_string(),
+            expires_ms: ticket.expires_ms,
+        })
+    }
+
+    /// Seat the player in the first matching room of `kind`, if any.
+    fn join_existing(
+        &self,
+        kind: &str,
+        options: &Map<String, Value>,
+        data: &Arc<str>,
+        now_ms: u64,
+    ) -> Option<SeatReservation> {
+        let def = self.room_types.get(kind);
+        let mut candidates = self
+            .rooms
+            .matchable_rooms(kind, &filter_values(def, options));
+        sort_rooms(
+            &mut candidates,
+            def.map(|d| d.sort_by.as_slice()).unwrap_or_default(),
+        );
+        candidates
+            .iter()
+            .find_map(|room| self.reserve(&room.id, kind, data, now_ms).ok())
+    }
+
+    fn create_and_join(
+        &self,
+        kind: &str,
+        options: &Map<String, Value>,
+        data: &Arc<str>,
+        now_ms: u64,
+    ) -> Result<SeatReservation, Refusal> {
+        if !self.may_create() {
+            return Err(refuse(
+                StatusCode::TOO_MANY_REQUESTS,
+                "room creation rate exceeded",
+            ));
+        }
+        let def = self.room_types.get(kind);
+        // Server-defined options win over what the client asked for.
+        let mut room_options = options.clone();
+        if let Some(def) = def {
+            room_options.extend(def.options.clone());
+        }
+        let max_clients = def
+            .and_then(|d| d.max_clients)
+            .unwrap_or(self.default_max_clients);
+        // The first room of a type takes the plain name; later ones get a suffix.
+        let room_id = if self.rooms.contains(kind) {
+            random_room_id(kind).map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        } else {
+            kind.into()
+        };
+        self.rooms
+            .create_room(room_id.clone(), kind, max_clients, false, now_ms)
+            .map_err(|e| refuse(StatusCode::CONFLICT, e))?;
+        let filter = filter_values(def, &room_options);
+        let json = Value::Object(room_options).to_string();
+        self.rooms
+            .set_creation_options(&room_id, Some(json.into()), filter);
+        self.reserve(&room_id, kind, data, now_ms)
+            .map_err(|e| refuse(StatusCode::CONFLICT, e))
+    }
+
+    fn matchmake(
+        &self,
+        method: &str,
+        name: &str,
+        headers: &HeaderMap,
+        body: &[u8],
+    ) -> Result<SeatReservation, Refusal> {
+        if !is_valid_room_name(name) {
+            return Err(refuse(StatusCode::BAD_REQUEST, "invalid room name"));
+        }
+        let options = parse_options(body)?;
+        let claims = authenticate(&self.auth, headers)?;
+        let data: Arc<str> = serde_json::json!({ "options": &options, "auth": claims })
+            .to_string()
+            .into();
+        let now_ms = mono_ns() / 1_000_000;
+        let _guard = self
+            .matching
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match method {
+            "joinOrCreate" => match self.join_existing(name, &options, &data, now_ms) {
+                Some(seat) => Ok(seat),
+                None => self.create_and_join(name, &options, &data, now_ms),
+            },
+            "create" => self.create_and_join(name, &options, &data, now_ms),
+            "join" => self
+                .join_existing(name, &options, &data, now_ms)
+                .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no matching room")),
+            "joinById" => {
+                let Some(room) = self.rooms.get(name) else {
+                    return Err(refuse(StatusCode::NOT_FOUND, "room not found"));
+                };
+                self.reserve(name, room.kind(), &data, now_ms)
+                    .map_err(|e| refuse(StatusCode::CONFLICT, e))
+            }
+            _ => Err(refuse(StatusCode::BAD_REQUEST, "unknown matchmake method")),
+        }
     }
 }
 
 async fn handle_matchmake(
     State(st): State<MatchmakeState>,
-    Path((method, room_name)): Path<(String, String)>,
-) -> impl IntoResponse {
-    let now_ms = mono_ns() / 1_000_000;
-    if !is_valid_room_name(&room_name) {
-        return (StatusCode::BAD_REQUEST, "invalid room name").into_response();
+    Path((method, name)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    match st.matchmake(&method, &name, &headers, &body) {
+        Ok(seat) => (StatusCode::OK, Json(seat)).into_response(),
+        Err(refusal) => refusal.into_response(),
     }
-    let creates = match method.as_str() {
-        "create" => true,
-        "joinOrCreate" => !st.rooms.contains(&room_name),
-        _ => false,
+}
+
+/// CORS headers for browser clients, including preflight requests.
+async fn cors(State(origins): State<Arc<Vec<String>>>, request: Request, next: Next) -> Response {
+    let allowed = request
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|origin| {
+            if origins.iter().any(|o| o == "*") {
+                Some(HeaderValue::from_static("*"))
+            } else {
+                let text = origin.to_str().ok()?;
+                origins.iter().any(|o| o == text).then(|| origin.clone())
+            }
+        });
+    let mut response = if request.method() == Method::OPTIONS {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        next.run(request).await
     };
-    if creates && !st.may_create() {
-        return (StatusCode::TOO_MANY_REQUESTS, "room creation rate exceeded").into_response();
+    if let Some(origin) = allowed {
+        let headers = response.headers_mut();
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, POST, OPTIONS"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("authorization, content-type"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_MAX_AGE,
+            HeaderValue::from_static("600"),
+        );
+        headers.insert(header::VARY, HeaderValue::from_static("Origin"));
     }
-    match method.as_str() {
-        "joinOrCreate" => {
-            if creates {
-                let _ = st.rooms.create_room(
-                    room_name.clone(),
-                    "default",
-                    st.default_max_clients,
-                    false,
-                    now_ms,
-                );
-            }
-            reserve_seat_response(&st, room_name, now_ms, StatusCode::CONFLICT)
-        }
-        "create" => {
-            if let Err(err) = st.rooms.create_room(
-                room_name.clone(),
-                "default",
-                st.default_max_clients,
-                false,
-                now_ms,
-            ) {
-                return (StatusCode::CONFLICT, err.to_string()).into_response();
-            }
-            reserve_seat_response(&st, room_name, now_ms, StatusCode::CONFLICT)
-        }
-        "join" => reserve_seat_response(&st, room_name, now_ms, StatusCode::NOT_FOUND),
-        _ => (StatusCode::BAD_REQUEST, "unknown matchmake method").into_response(),
-    }
+    response
 }
 
 async fn consume_seat(
@@ -239,6 +530,7 @@ async fn consume_seat(
             Json(ConsumeResponse {
                 room: room_id.to_string(),
                 ws_port: st.ws_port,
+                udp_port: st.udp_port,
                 ok: true,
             }),
         )
@@ -286,7 +578,7 @@ async fn lobby_poll_event(
     }
 }
 
-fn lobby_response(seq: u64, ev: RoomEvent) -> axum::response::Response {
+fn lobby_response(seq: u64, ev: RoomEvent) -> Response {
     let (kind, room_id, summary) = match ev {
         RoomEvent::Created(s) => ("created", s.id.to_string(), Some(s)),
         RoomEvent::Updated(s) => ("updated", s.id.to_string(), Some(s)),
@@ -296,29 +588,29 @@ fn lobby_response(seq: u64, ev: RoomEvent) -> axum::response::Response {
         seq,
         kind,
         room_id,
-        room: summary.map(|s| RoomListing {
-            id: s.id.to_string(),
-            variant: s.variant.to_string(),
-            clients: s.connected,
-            max_clients: s.max_clients,
-            locked: s.locked,
-        }),
+        room: summary.as_ref().map(RoomListing::from_summary),
     };
     (StatusCode::OK, Json(payload)).into_response()
 }
 
-async fn list_rooms(State(st): State<MatchmakeState>) -> Json<Vec<RoomListing>> {
+#[derive(Deserialize)]
+struct RoomsQuery {
+    /// Only rooms of this type.
+    #[serde(rename = "type")]
+    kind: Option<String>,
+}
+
+async fn list_rooms(
+    State(st): State<MatchmakeState>,
+    Query(query): Query<RoomsQuery>,
+) -> Json<Vec<RoomListing>> {
     let items = st
         .rooms
         .list_rooms()
-        .into_iter()
-        .map(|m| RoomListing {
-            id: m.id.to_string(),
-            variant: m.variant.to_string(),
-            clients: m.connected,
-            max_clients: m.max_clients,
-            locked: m.locked,
-        })
+        .iter()
+        .filter(|s| s.is_listed())
+        .map(RoomListing::from_summary)
+        .filter(|l| query.kind.as_ref().is_none_or(|kind| &l.variant == kind))
         .collect();
     Json(items)
 }
@@ -345,6 +637,7 @@ async fn metrics(State(state): State<MatchmakeState>) -> String {
 }
 
 pub fn matchmake_router(state: MatchmakeState) -> Router {
+    let origins = state.cors_origins.clone();
     Router::new()
         .route("/readyz", get(readyz))
         .route("/metrics", get(metrics))
@@ -352,5 +645,6 @@ pub fn matchmake_router(state: MatchmakeState) -> Router {
         .route("/matchmake/consume/{token}", post(consume_seat))
         .route("/matchmake/rooms", get(list_rooms))
         .route("/matchmake/lobby/events", get(lobby_poll_event))
+        .layer(middleware::from_fn_with_state(origins, cors))
         .with_state(state)
 }

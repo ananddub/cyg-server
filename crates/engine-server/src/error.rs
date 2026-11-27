@@ -19,6 +19,12 @@ pub enum ServerError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
+    #[error("auth.required needs auth.jwt_secret")]
+    AuthSecretMissing,
+
+    #[error("webhook.url must be an http:// or https:// URL")]
+    InvalidWebhookUrl,
+
     #[error("invalid bind address: {0:?}")]
     InvalidBindAddress(String),
 

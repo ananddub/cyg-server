@@ -1,0 +1,228 @@
+//! State operations: how a server delta changes the cache.
+
+use std::collections::BTreeMap;
+
+use rustc_hash::FxHashMap;
+
+use super::protocol::*;
+use super::reader::Reader;
+use super::{ClientEvent, ClientState, Collection, EntityValue};
+use crate::changes::{Slot, Tracker};
+
+/// Highest array length accepted from the server.
+const MAX_ARRAY_LEN: usize = 65_536;
+
+impl ClientState {
+    pub(super) fn apply_state_delta(&mut self, buf: &[u8]) {
+        let mut reader = Reader(buf);
+        // A truncated or unknown operation ends the packet.
+        while !reader.0.is_empty() {
+            if self.apply_operation(&mut reader).is_none() {
+                break;
+            }
+        }
+        self.commit_unstamped();
+        // With nothing pending, any state is current.
+        if self.pending_commands().len() == 0 {
+            self.capture_server_values();
+        }
+        self.push_event(ClientEvent::StateUpdated);
+    }
+
+    /// The map `id`, created if needed; `None` if `id` is an array.
+    fn map_mut(
+        &mut self,
+        id: i32,
+    ) -> Option<(&mut BTreeMap<String, EntityValue>, Option<&mut Tracker>)> {
+        let tracker = &mut self.tracker;
+        let collection = self.collections.entry(id).or_insert_with(|| {
+            if let Some(tracker) = tracker.as_deref_mut() {
+                tracker.node(id);
+            }
+            Collection::Map(BTreeMap::new())
+        });
+        match collection {
+            Collection::Map(map) => Some((map, tracker.as_deref_mut())),
+            Collection::Array(_) => None,
+        }
+    }
+
+    /// The array `id`, created if needed; `None` if `id` is a map.
+    fn array_mut(
+        &mut self,
+        id: i32,
+    ) -> Option<(&mut Vec<Option<EntityValue>>, Option<&mut Tracker>)> {
+        let tracker = &mut self.tracker;
+        let collection = self.collections.entry(id).or_insert_with(|| {
+            if let Some(tracker) = tracker.as_deref_mut() {
+                tracker.node(id);
+                tracker.length(id);
+            }
+            Collection::Array(Vec::new())
+        });
+        match collection {
+            Collection::Array(items) => Some((items, tracker.as_deref_mut())),
+            Collection::Map(_) => None,
+        }
+    }
+
+    /// Resize an array, forgetting what truncated slots referred to.
+    fn resize_array(
+        items: &mut Vec<Option<EntityValue>>,
+        tracker: Option<&mut Tracker>,
+        id: i32,
+        len: usize,
+    ) {
+        if len == items.len() {
+            return;
+        }
+        if let Some(tracker) = tracker {
+            for (index, old) in items.iter().enumerate().skip(len) {
+                tracker.dropped(Slot::Index(id, index as u32), old.as_ref());
+            }
+            tracker.length(id);
+        }
+        items.resize(len, None);
+    }
+
+    /// Remove an entity or collection and record what went with it.
+    fn remove_collection(&mut self, id: i32) -> bool {
+        let Some(collection) = self.collections.remove(&id) else {
+            return false;
+        };
+        if let Some(tracker) = self.tracker.as_deref_mut() {
+            match collection {
+                Collection::Map(map) => {
+                    for (key, old) in map {
+                        tracker.dropped(Slot::Key(id, key), Some(&old));
+                    }
+                }
+                Collection::Array(items) => {
+                    for (index, old) in items.iter().enumerate() {
+                        tracker.dropped(Slot::Index(id, index as u32), old.as_ref());
+                    }
+                }
+            }
+            tracker.node_removed(id);
+        }
+        true
+    }
+
+    fn apply_operation(&mut self, reader: &mut Reader<'_>) -> Option<()> {
+        let code = reader.u8()?;
+        let id = reader.i32()?;
+        match code {
+            OP_UPSERT => {
+                let field = reader.u8()?;
+                let value = reader.value()?;
+                self.record_smoothed(id, field, &value);
+                let tracker = &mut self.tracker;
+                let fields = self.entities.entry(id).or_insert_with(|| {
+                    if let Some(tracker) = tracker.as_deref_mut() {
+                        tracker.node(id);
+                    }
+                    FxHashMap::default()
+                });
+                if let Some(tracker) = tracker.as_deref_mut()
+                    && fields.get(&field) != Some(&value)
+                {
+                    tracker.slot(Slot::Field(id, field), fields.get(&field), Some(&value));
+                }
+                fields.insert(field, value);
+            }
+            OP_REMOVE => {
+                self.smooth.remove_entity(id);
+                let was_collection = self.remove_collection(id);
+                let entity = self.entities.remove(&id);
+                let existed = entity.is_some();
+                if let (Some(fields), Some(tracker)) = (entity, self.tracker.as_deref_mut()) {
+                    for (field, old) in fields {
+                        tracker.dropped(Slot::Field(id, field), Some(&old));
+                    }
+                    tracker.node_removed(id);
+                }
+                if existed || !was_collection {
+                    self.push_event(ClientEvent::EntityRemoved(id));
+                }
+            }
+            OP_MAP_SET => {
+                let key = reader.text()?;
+                let value = reader.value()?;
+                let (map, tracker) = self.map_mut(id)?;
+                if let Some(tracker) = tracker
+                    && map.get(&key) != Some(&value)
+                {
+                    tracker.slot(Slot::Key(id, key.clone()), map.get(&key), Some(&value));
+                }
+                map.insert(key, value);
+            }
+            OP_MAP_DELETE => {
+                let key = reader.text()?;
+                let (map, tracker) = self.map_mut(id)?;
+                if let Some(old) = map.remove(&key)
+                    && let Some(tracker) = tracker
+                {
+                    tracker.dropped(Slot::Key(id, key), Some(&old));
+                }
+            }
+            OP_ARRAY_SET => {
+                let index = u32::from_le_bytes(reader.word()?) as usize;
+                let value = reader.value()?;
+                if index >= MAX_ARRAY_LEN {
+                    return None;
+                }
+                let (items, mut tracker) = self.array_mut(id)?;
+                if index >= items.len() {
+                    Self::resize_array(items, tracker.as_deref_mut(), id, index + 1);
+                }
+                if let Some(tracker) = tracker
+                    && items[index].as_ref() != Some(&value)
+                {
+                    tracker.slot(
+                        Slot::Index(id, index as u32),
+                        items[index].as_ref(),
+                        Some(&value),
+                    );
+                }
+                items[index] = Some(value);
+            }
+            OP_ARRAY_LEN => {
+                let len = u32::from_le_bytes(reader.word()?) as usize;
+                if len > MAX_ARRAY_LEN {
+                    return None;
+                }
+                let (items, tracker) = self.array_mut(id)?;
+                Self::resize_array(items, tracker, id, len);
+            }
+            OP_ROOT => {
+                self.root = Some(id);
+                if let Some(tracker) = self.tracker.as_deref_mut() {
+                    tracker.root();
+                }
+            }
+            OP_FIELD_CLEAR => {
+                let field = reader.u8()?;
+                self.smooth.remove_field(id, field);
+                if let Some(old) = self.entities.get_mut(&id).and_then(|f| f.remove(&field))
+                    && let Some(tracker) = self.tracker.as_deref_mut()
+                {
+                    tracker.dropped(Slot::Field(id, field), Some(&old));
+                }
+            }
+            OP_COLLECTION_DROP => {
+                self.remove_collection(id);
+            }
+            OP_MAP_NEW => {
+                self.map_mut(id)?;
+            }
+            // The node id carries the server tick.
+            OP_TIME => {
+                let server_ms = u32::from_le_bytes(reader.word()?);
+                let time = self.stamp_state(id as u32, server_ms);
+                self.smooth.commit(time);
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+}

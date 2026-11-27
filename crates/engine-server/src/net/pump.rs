@@ -7,15 +7,17 @@ use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
 use engine_bus::clock::mono_ns;
-use engine_bus::{Bus, FrameKind, InputMsg, MAX_INPUT_BYTES, PeerId, Via};
+use engine_bus::{Bus, FrameKind, InputMsg, MAX_INPUT_BYTES, OutFrame, PeerId, Via};
 use engine_manager::RoomRegistry;
 use engine_net::{
     MioPoller, MioUdpTransport, MioWsListener, QuicEngine, RecvMeta, UDP_TOKEN, WS_LISTENER_TOKEN,
     candidate_addr,
 };
 use engine_webrtc_protocol::{
-    FrameFlags, FrameHeader, MAX_FRAME, Opcode, decode_frame, encode_frame, fragment_frames,
+    FrameFlags, FrameHeader, HEARTBEAT_NONCE, MAX_FRAME, Opcode, decode_frame, encode_close,
+    encode_frame, fragment_frames, is_clock_nonce,
 };
+use engine_webrtc_protocol::state::tag;
 use smallvec::{SmallVec, smallvec};
 use str0m::Output as Str0mOutput;
 use tracing::{debug, warn};
@@ -23,14 +25,18 @@ use tracing::{debug, warn};
 use super::demux::{PacketKind, PeerRoute, classify_packet};
 use super::options::PumpOptions;
 use super::quic::{drive_quic, handle_quic_packet};
-use super::state::{NetState, PeerEntry, PeerKey};
+use super::state::{CLOSE_GOING_AWAY, NetState, PeerEntry, PeerKey};
 use super::udp::{handle_udp, retransmit_reliable};
 use super::voice::NetVoiceRouter;
 use super::webrtc::{drain_webrtc_controls, handle_webrtc_packet, poll_webrtc_peers};
 use super::ws::{accept_ws_connections, handle_ws_token};
 
-const PEER_IDLE_TIMEOUT_MS: u64 = 30_000;
+const MAX_PING_BYTES: usize = 16;
 const GC_INTERVAL_MS: u64 = 5_000;
+const FAREWELL_COPIES: usize = 3;
+/// How often due round-trip samples are looked for; not a multiple of common
+/// frame times.
+const PROBE_CHECK_MS: u64 = 7;
 
 pub enum WebRtcControl {
     Offer {
@@ -55,14 +61,65 @@ pub(crate) fn push_decoded_input(
     if raw.is_empty() {
         return;
     }
+    let mut command = false;
     let (seq, payload) = if let Ok((hdr, body)) = decode_frame(raw) {
         match hdr.opcode() {
             Ok(Opcode::Input) => (hdr.seq, body),
+            Ok(Opcode::Command) => {
+                command = true;
+                (hdr.seq, body)
+            }
             Ok(Opcode::Voice) => {
                 if allow_voice(state, key) {
                     state
                         .voice_inbox
                         .push((key, hdr.seq, Bytes::copy_from_slice(body)));
+                }
+                return;
+            }
+            Ok(Opcode::Ping) => {
+                if body.len() <= MAX_PING_BYTES
+                    && allow_voice(state, key)
+                    && let Some(entry) = state.peers.get_mut(key)
+                {
+                    entry.heartbeats |= matches!(entry.route, PeerRoute::Udp(_) | PeerRoute::Ws)
+                        && body == HEARTBEAT_NONCE.to_le_bytes();
+                    // A clock ping may add the client's view delay to its nonce.
+                    let view_delay = match *body {
+                        [a, b, c, d, low, high]
+                            if is_clock_nonce(u32::from_le_bytes([a, b, c, d])) =>
+                        {
+                            Some(u16::from_le_bytes([low, high]))
+                        }
+                        _ => None,
+                    };
+                    let echoed = if view_delay.is_some() {
+                        &body[..4]
+                    } else {
+                        body
+                    };
+                    let mut pong = vec![tag::PONG];
+                    pong.extend_from_slice(echoed);
+                    // A client reads our clock from the answer to a nonce.
+                    if echoed.len() == 4 {
+                        let now_ms = (mono_ns() / 1_000_000) as u32;
+                        pong.extend_from_slice(&now_ms.to_le_bytes());
+                    }
+                    bus.send_delta(OutFrame {
+                        peer_id: entry.peer_id.clone(),
+                        kind: FrameKind::Unreliable,
+                        bytes: Bytes::from(pong),
+                    });
+                    if let Some(delay_ms) = view_delay {
+                        state.report_view_delay(key, delay_ms, bus);
+                    }
+                }
+                return;
+            }
+            Ok(Opcode::Leave) => {
+                if let Some(entry) = state.peers.get_mut(key) {
+                    entry.leaving = true;
+                    state.departing.push(key);
                 }
                 return;
             }
@@ -83,6 +140,7 @@ pub(crate) fn push_decoded_input(
         payload: Bytes::copy_from_slice(payload),
         arrival_ns: mono_ns(),
         via,
+        command,
     });
 }
 
@@ -160,6 +218,7 @@ pub fn run_mio_udp_pump_with_options(
     let mut state = NetState::with_options(options);
     let mut voice_router = NetVoiceRouter::new(Default::default());
     let mut last_gc_ms: u64 = 0;
+    let mut last_probe_ms: u64 = 0;
     let mut last_rtx_ms: u64 = 0;
 
     const RX_BATCH: usize = 32;
@@ -304,6 +363,9 @@ pub fn run_mio_udp_pump_with_options(
             &bus,
             rooms.as_deref(),
         );
+        for key in std::mem::take(&mut state.departing) {
+            state.evict_peer(key, &bus, Some(&mut poller));
+        }
         for key in state.poll_bindings(&bus, now_ms) {
             state.evict_peer(key, &bus, Some(&mut poller));
         }
@@ -422,6 +484,8 @@ pub fn run_mio_udp_pump_with_options(
             }
         }
 
+        send_farewells(&mut state, &udp, &mut tx_scratch);
+
         // 4. Retransmit unacked reliable Raw UDP packets (~10ms cadence)
         if state.reliable_count > 0 && now_ms.saturating_sub(last_rtx_ms) >= 10 {
             last_rtx_ms = now_ms;
@@ -434,10 +498,49 @@ pub fn run_mio_udp_pump_with_options(
             }
         }
 
-        // 5. Periodic dead-peer GC (evict crashed/idle UDP/WebRTC/QUIC/WS peers every 5s)
-        if now_ms.saturating_sub(last_gc_ms) >= GC_INTERVAL_MS {
+        // Round-trip samples, often enough that a quiet WebSocket peer answers a
+        // ping before it idles out
+        let probe_ms = state.options.rtt_probe_ms.min(state.options.idle_timeout_ms / 3);
+        if now_ms.saturating_sub(last_probe_ms) >= probe_ms.min(PROBE_CHECK_MS) {
+            last_probe_ms = now_ms;
+            ws_flushing.extend(state.probe_peers(now_ms, probe_ms, &bus, quic.as_mut()));
+        }
+
+        // 5. Periodic dead-peer GC (evict crashed/idle UDP/WebRTC/QUIC/WS peers every 5s,
+        // or often enough for shorter limits)
+        let idle_ms = state.options.idle_timeout_ms;
+        let gc_interval_ms = GC_INTERVAL_MS
+            .min(state.options.heartbeat_idle_ms / 2)
+            .min(idle_ms / 4);
+        if now_ms.saturating_sub(last_gc_ms) >= gc_interval_ms {
             last_gc_ms = now_ms;
-            state.gc_expired(now_ms, PEER_IDLE_TIMEOUT_MS, &bus, Some(&mut poller));
+            state.gc_expired(now_ms, idle_ms, &bus, Some(&mut poller));
+        }
+    }
+
+    // The server is shutting down.
+    let seated: SmallVec<[PeerKey; 16]> = state
+        .peers
+        .iter()
+        .filter(|(_, entry)| entry.bound_player.is_some())
+        .map(|(key, _)| key)
+        .collect();
+    for key in seated {
+        state.notify(key, CLOSE_GOING_AWAY);
+        if let Some(ws) = state.peers.get_mut(key).and_then(|e| e.ws.as_mut()) {
+            ws.close(CLOSE_GOING_AWAY);
+        }
+    }
+    send_farewells(&mut state, &udp, &mut tx_scratch);
+}
+
+/// Send queued close notices. They cannot be acknowledged, as the peer is gone, so
+/// each is repeated to survive loss.
+fn send_farewells(state: &mut NetState, udp: &MioUdpTransport, scratch: &mut BytesMut) {
+    for (addr, code) in state.farewells.drain(..) {
+        let notice = encode_close(code, scratch);
+        for _ in 0..FAREWELL_COPIES {
+            let _ = udp.try_send_to(addr, &notice);
         }
     }
 }

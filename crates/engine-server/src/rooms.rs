@@ -1,52 +1,113 @@
 //! Built-in native rooms (`"relay"`, `"queue"`, `"lobby"`) available to all games without WASM.
 
+use std::sync::Arc;
+
 use bytes::Bytes;
+use engine_bus::clock::mono_ns;
 use engine_bus::{Bus, FrameKind, OutFrame, PeerId};
-use engine_manager::RoomRegistry;
+use engine_config::RoomVariantDef;
+use engine_manager::{RoomRegistry, is_valid_room_name, random_room_id};
+use engine_webrtc_protocol::state::tag;
+use serde_json::Value;
+use tracing::warn;
+
+use crate::matchmake::RoomListing;
+
+const DEFAULT_GROUP_SIZE: usize = 2;
+const DEFAULT_MAX_WAIT_TICKS: u64 = 1280;
+const DEFAULT_MATCH_ROOM: &str = "match";
+/// Time a matched player has to take the seat in the match room.
+const MATCH_SEAT_TTL_MS: u64 = 15_000;
+
+/// A queued player.
+#[derive(Debug)]
+pub struct Waiting {
+    pub peer: PeerId,
+    pub since_tick: u64,
+    /// Join data (options and identity) carried over into the match seat.
+    pub data: Option<Arc<str>>,
+}
 
 #[derive(Debug)]
 pub enum BuiltinRoom {
     Relay,
+    /// Groups players and hands each a seat in a new room of type `match_room`.
     Queue {
         max_players: usize,
         max_wait_ticks: u64,
-        waiting: Vec<(PeerId, u64)>,
+        match_room: String,
+        waiting: Vec<Waiting>,
     },
     Lobby,
 }
 
 impl BuiltinRoom {
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
+        Self::create(name, None)
+    }
+
+    /// Build the room of type `kind`, tuned by its `[rooms.<kind>]` settings:
+    /// `max_clients` (queue group size) and the options `match_room` and
+    /// `max_wait_ticks`.
+    pub fn create(kind: &str, def: Option<&RoomVariantDef>) -> Option<Self> {
+        match kind {
             "relay" => Some(Self::Relay),
-            "queue" => Some(Self::Queue {
-                max_players: 2,
-                max_wait_ticks: 1280,
-                waiting: Vec::new(),
-            }),
+            "queue" => {
+                let option = |key: &str| def.and_then(|d| d.options.get(key));
+                Some(Self::Queue {
+                    max_players: def
+                        .and_then(|d| d.max_clients)
+                        .map_or(DEFAULT_GROUP_SIZE, |n| n.max(1) as usize),
+                    max_wait_ticks: option("max_wait_ticks")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(DEFAULT_MAX_WAIT_TICKS),
+                    match_room: option("match_room")
+                        .and_then(Value::as_str)
+                        .filter(|name| is_valid_room_name(name))
+                        .unwrap_or(DEFAULT_MATCH_ROOM)
+                        .to_string(),
+                    waiting: Vec::new(),
+                })
+            }
             "lobby" => Some(Self::Lobby),
             _ => None,
         }
     }
 
-    pub fn on_join(&mut self, bus: &Bus, rooms: &RoomRegistry, peer_id: &PeerId, tick: u64) {
+    pub fn on_join(
+        &mut self,
+        bus: &Bus,
+        rooms: &RoomRegistry,
+        peer_id: &PeerId,
+        tick: u64,
+        data: Option<Arc<str>>,
+    ) {
         match self {
             Self::Relay => {}
             Self::Queue { waiting, .. } => {
-                if !waiting.iter().any(|(p, _)| p == peer_id) {
-                    waiting.push((peer_id.clone(), tick));
+                if !waiting.iter().any(|w| &w.peer == peer_id) {
+                    waiting.push(Waiting {
+                        peer: peer_id.clone(),
+                        since_tick: tick,
+                        data,
+                    });
                 }
             }
             Self::Lobby => {
                 let count = rooms.room_count() as u32;
                 let mut payload = Vec::with_capacity(5);
-                payload.push(0x01); // TAG_STATE
+                payload.push(tag::STATE);
                 payload.extend_from_slice(&count.to_le_bytes());
-                bus.send_delta(OutFrame {
-                    peer_id: peer_id.clone(),
-                    kind: FrameKind::Reliable,
-                    bytes: Bytes::from(payload),
-                });
+                send(bus, peer_id, Bytes::from(payload));
+                let listings: Vec<RoomListing> = rooms
+                    .list_rooms()
+                    .iter()
+                    .filter(|summary| summary.is_listed())
+                    .map(RoomListing::from_summary)
+                    .collect();
+                if let Ok(json) = serde_json::to_vec(&listings) {
+                    send(bus, peer_id, message("rooms", &json));
+                }
             }
         }
     }
@@ -73,44 +134,90 @@ impl BuiltinRoom {
     }
 
     pub fn on_leave(&mut self, peer_id: &PeerId) {
-        if let Self::Queue { waiting, .. } = self
-            && let Some(pos) = waiting.iter().position(|(p, _)| p == peer_id)
-        {
-            waiting.remove(pos);
+        if let Self::Queue { waiting, .. } = self {
+            waiting.retain(|w| &w.peer != peer_id);
         }
     }
 
-    pub fn on_tick(&mut self, bus: &Bus, tick: u64) {
-        if let Self::Queue {
+    pub fn on_tick(&mut self, bus: &Bus, rooms: &RoomRegistry, tick: u64) {
+        let Self::Queue {
             max_players,
             max_wait_ticks,
+            match_room,
             waiting,
         } = self
-        {
-            while waiting.len() >= *max_players {
-                emit_match_ready(bus, waiting.drain(..*max_players).map(|(p, _)| p));
+        else {
+            return;
+        };
+        while waiting.len() >= *max_players {
+            if !start_match(bus, rooms, match_room, &waiting[..*max_players]) {
+                return;
             }
-            if !waiting.is_empty() && tick.saturating_sub(waiting[0].1) >= *max_wait_ticks {
-                emit_match_ready(bus, waiting.drain(..).map(|(p, _)| p));
-            }
+            waiting.drain(..*max_players);
+        }
+        let timed_out = waiting
+            .first()
+            .is_some_and(|w| tick.saturating_sub(w.since_tick) >= *max_wait_ticks);
+        if timed_out && start_match(bus, rooms, match_room, waiting) {
+            waiting.clear();
         }
     }
 }
 
-fn emit_match_ready(bus: &Bus, peers: impl Iterator<Item = PeerId>) {
-    let peers: smallvec::SmallVec<[PeerId; 8]> = peers.collect();
-    if peers.is_empty() {
-        return;
-    }
-    let mut msg = Vec::with_capacity(17);
-    msg.extend_from_slice(b"\x02\x0b\x00match_ready"); // TAG_MESSAGE ("match_ready")
-    msg.extend_from_slice(&(peers.len() as u32).to_le_bytes());
-    let shared = Bytes::from(msg);
-    for peer in peers {
-        bus.send_delta(OutFrame {
-            peer_id: peer,
-            kind: FrameKind::Reliable,
-            bytes: shared.clone(),
+/// Create a room for `group` and send each member `match_ready` with a seat
+/// reservation. Returns `false` (try again later) if no room can be created.
+fn start_match(bus: &Bus, rooms: &RoomRegistry, kind: &str, group: &[Waiting]) -> bool {
+    let now_ms = mono_ns() / 1_000_000;
+    let created = random_room_id(kind).and_then(|room_id| {
+        rooms
+            .create_room(room_id.clone(), kind, group.len() as u32, false, now_ms)
+            .map(|()| room_id)
+    });
+    let room_id = match created {
+        Ok(room_id) => room_id,
+        Err(err) => {
+            warn!(%err, "queue could not create a match room");
+            return false;
+        }
+    };
+    for member in group {
+        let Ok(ticket) = rooms.reserve_seat_ticket_with(
+            &room_id,
+            now_ms,
+            MATCH_SEAT_TTL_MS,
+            member.data.clone(),
+        ) else {
+            continue;
+        };
+        let seat = serde_json::json!({
+            "roomId": room_id.as_str(),
+            "roomType": kind,
+            "wsPath": format!("/ws/{room_id}"),
+            "seatToken": ticket.token.as_str(),
         });
+        send(
+            bus,
+            &member.peer,
+            message("match_ready", seat.to_string().as_bytes()),
+        );
     }
+    true
+}
+
+/// A named server message: `[0x02][kind len u16][kind][payload]`.
+pub(crate) fn message(kind: &str, payload: &[u8]) -> Bytes {
+    let mut out = Vec::with_capacity(3 + kind.len() + payload.len());
+    out.push(tag::MESSAGE);
+    out.extend_from_slice(&(kind.len() as u16).to_le_bytes());
+    out.extend_from_slice(kind.as_bytes());
+    out.extend_from_slice(payload);
+    Bytes::from(out)
+}
+
+pub(crate) fn send(bus: &Bus, peer_id: &PeerId, bytes: Bytes) {
+    bus.send_delta(OutFrame {
+        peer_id: peer_id.clone(),
+        kind: FrameKind::Reliable,
+        bytes,
+    });
 }

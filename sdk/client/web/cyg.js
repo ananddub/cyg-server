@@ -4,9 +4,49 @@
 const EVENT_NONE = 0;
 const EVENT_SCHEMA_READY = 1;
 const EVENT_STATE_UPDATED = 2;
-const EVENT_ENTITY_REMOVED = 3;
 const EVENT_MESSAGE = 4;
 const EVENT_TIMED = 5;
+const EVENT_SYNC_END = 7;
+const EVENT_JOINED = 8;
+const EVENT_PONG = 9;
+const EVENT_COMMAND_ACK = 14;
+/** Largest command, as in the protocol. */
+const MAX_COMMAND_BYTES = 128;
+
+/** Close code of a deliberate leave. */
+const CLOSE_CONSENTED = 4000;
+
+// What the core's session asks for (the `ACTION_*` codes of the client core).
+const ACTION_NONE = 0;
+const ACTION_OPEN = 1;
+const ACTION_ABANDON = 2;
+const ACTION_CLOSE = 3;
+const ACTION_SEND = 4;
+const ACTION_RECONNECTED = 6;
+const ACTION_DROPPED = 7;
+const ACTION_ATTEMPT_FAILED = 8;
+const ACTION_LEFT = 9;
+const ACTION_JOINED = 5;
+/** How often to ask the core whether a clock ping is due. */
+const CLOCK_POLL_MS = 50;
+const MATCHMAKE_INVALID = -2147483648;
+
+const KIND_REF = 5;
+
+// Records of a change batch (see the `changes` module of the client core).
+const CHANGE_GONE = 1;
+const CHANGE_NEW = 2;
+const CHANGE_ARRAY_LEN = 3;
+const CHANGE_FIELD = 4;
+const CHANGE_MAP_ENTRY = 5;
+const CHANGE_ARRAY_ENTRY = 6;
+const CHANGE_ROOT = 7;
+const NODE_ENTITY = 1;
+const NODE_MAP = 2;
+const MAX_UNHANDLED_MESSAGES = 64;
+
+const DEFAULT_RECONNECTION = { enabled: true, maxRetries: 5, minDelayMs: 500, maxDelayMs: 8000 };
+const MAX_U32 = 0xffffffff;
 const EVENT_BUFFER_TOO_SMALL = -2;
 const FRAME_OVERHEAD = 16;
 
@@ -261,6 +301,264 @@ class WasmBridge {
     return null;
   }
 
+  trackChanges() {
+    this.w.cyg_client_track_changes(this.ptr);
+  }
+
+  /** A reader over the next change batch, or null if there is nothing new. */
+  takeChanges() {
+    const take = () => this.w.cyg_client_take_changes(this.ptr, this.outPtr, this.caps.out);
+    let n = take();
+    if (n < 0) {
+      this._ensure("out", -n);
+      n = take();
+    }
+    return n > 0 ? new BinaryReader(this._memU8().slice(this.outPtr, this.outPtr + n)) : null;
+  }
+
+  beginResync() {
+    this.w.cyg_client_begin_resync(this.ptr);
+  }
+
+  encodePing(nonce) {
+    const n = this.w.cyg_client_encode_ping(this.ptr, nonce >>> 0, this.outPtr, this.caps.out);
+    return this._memU8().slice(this.outPtr, this.outPtr + n);
+  }
+
+  sessionStart({ enabled, maxRetries, minDelayMs, maxDelayMs }, resumable) {
+    const u32 = (n) => Math.min(Math.max(Number(n) || 0, 0), MAX_U32) >>> 0;
+    this.w.cyg_client_session_start(
+      this.ptr,
+      enabled ? 1 : 0,
+      u32(maxRetries),
+      u32(minDelayMs),
+      u32(maxDelayMs),
+      resumable ? 1 : 0,
+      performance.now()
+    );
+  }
+
+  sessionClosed(code) {
+    this.w.cyg_client_session_closed(this.ptr, code, performance.now());
+  }
+
+  sessionTick() {
+    this.w.cyg_client_session_tick(this.ptr, performance.now());
+  }
+
+  sessionReconnect() {
+    return this.w.cyg_client_session_reconnect(this.ptr, performance.now()) !== 0;
+  }
+
+  sessionLeave(consented) {
+    this.w.cyg_client_session_leave(this.ptr, consented ? 1 : 0);
+  }
+
+  /** True if the core kept the frame to send after reconnecting. */
+  sessionHolding() {
+    return this.w.cyg_client_session_holding(this.ptr) !== 0;
+  }
+
+  sessionHold(frame) {
+    if (!this.sessionHolding()) return false;
+    const len = this._writeIn(frame);
+    return this.w.cyg_client_session_hold(this.ptr, this.inPtr, len) !== 0;
+  }
+
+  /** Milliseconds until the session wants a tick, or null. */
+  sessionDelay() {
+    const at = this.w.cyg_client_session_deadline(this.ptr);
+    return at < 0 ? null : Math.max(0, Math.ceil(at - performance.now()));
+  }
+
+  sessionAction() {
+    const aPtr = this.metaPtr;
+    const lenPtr = this.metaPtr + 4;
+    for (;;) {
+      const kind = this.w.cyg_client_session_poll(
+        this.ptr,
+        aPtr,
+        this.outPtr,
+        this.caps.out,
+        lenPtr
+      );
+      if (kind === ACTION_NONE) return null;
+      const length = this._memDV().getInt32(lenPtr, true);
+      if (kind === EVENT_BUFFER_TOO_SMALL) {
+        this._ensure("out", -length);
+        continue;
+      }
+      return {
+        kind,
+        a: this._memDV().getUint32(aPtr, true),
+        data: kind === ACTION_SEND ? this._memU8().slice(this.outPtr, this.outPtr + length) : null,
+      };
+    }
+  }
+
+  setTime(nowMs) {
+    this.w.cyg_client_set_time(this.ptr, nowMs);
+  }
+
+  /** A clock ping to send now, or null if none is due. */
+  clockPing(nowMs) {
+    const n = this.w.cyg_client_clock_ping(this.ptr, nowMs, this.outPtr, this.caps.out);
+    return n > 0 ? this._memU8().slice(this.outPtr, this.outPtr + n) : null;
+  }
+
+  serverTime(nowMs) {
+    const time = this.w.cyg_client_server_time(this.ptr, nowMs);
+    return time < 0 ? undefined : time;
+  }
+
+  clockRoundTrip() {
+    const time = this.w.cyg_client_clock_round_trip(this.ptr);
+    return time < 0 ? undefined : time;
+  }
+
+  stateTime() {
+    // `[tick u32][padding][server ms f64]`
+    const at = this.metaPtr + 16;
+    if (!this.w.cyg_client_state_time(this.ptr, at, at + 8)) return undefined;
+    const view = this._memDV();
+    return { tick: view.getUint32(at, true), serverTime: view.getFloat64(at + 8, true) };
+  }
+
+  interpolate(name, angleTurn, snap) {
+    const length = this._writeName(name);
+    this.w.cyg_client_interpolate(this.ptr, this.namePtr, length, angleTurn, snap);
+  }
+
+  setInterpolation(delayMs, maxExtrapolationMs) {
+    this.w.cyg_client_set_interpolation(this.ptr, delayMs, maxExtrapolationMs);
+  }
+
+  renderTime(nowMs) {
+    const time = this.w.cyg_client_render_time(this.ptr, nowMs);
+    return time < 0 ? undefined : time;
+  }
+
+  sample(entityId, name, timeMs) {
+    const length = this._writeName(name);
+    const out = this.metaPtr;
+    if (!this.w.cyg_client_sample(this.ptr, entityId, this.namePtr, length, timeMs, out)) {
+      return undefined;
+    }
+    return this._memDV().getFloat32(out, true);
+  }
+
+  /** The frame carrying the new command and those not yet acknowledged. */
+  command(bytes) {
+    // A frame repeats up to eight commands.
+    this._ensure("out", 2048);
+    const length = this._writeIn(bytes);
+    const n = this.w.cyg_client_command(this.ptr, this.inPtr, length, this.outPtr, this.caps.out);
+    return n > 0 ? this._memU8().slice(this.outPtr, this.outPtr + n) : null;
+  }
+
+  lastCommand() {
+    return this.w.cyg_client_last_command(this.ptr) >>> 0;
+  }
+
+  pendingCommands() {
+    const commands = [];
+    const count = this.w.cyg_client_pending_command_count(this.ptr);
+    this._ensure("out", MAX_COMMAND_BYTES);
+    for (let i = 0; i < count; i++) {
+      const at = this.metaPtr;
+      const n = this.w.cyg_client_pending_command(this.ptr, i, at, this.outPtr, this.caps.out);
+      if (n < 0) break;
+      const number = this._memDV().getUint32(at, true);
+      commands.push({ number, data: this._memU8().slice(this.outPtr, this.outPtr + n) });
+    }
+    return commands;
+  }
+
+  predict(entityId, fields) {
+    this.w.cyg_client_predict(this.ptr, entityId);
+    for (const { name, angle, snap } of fields) {
+      const length = this._writeName(name);
+      this.w.cyg_client_predict_field(this.ptr, this.namePtr, length, angle, snap);
+    }
+  }
+
+  stopPredicting() {
+    this.w.cyg_client_stop_predicting(this.ptr);
+  }
+
+  /** Where value arrays are passed: up to 32 floats. */
+  get _valuesPtr() {
+    return (this.floatsPtr ??= this.w.cyg_client_alloc(32 * 4 + 4));
+  }
+
+  _readValues(count) {
+    return Array.from(new Float32Array(this.w.memory.buffer, this._valuesPtr, count));
+  }
+
+  _writeValues(values) {
+    new Float32Array(this.w.memory.buffer, this._valuesPtr, values.length).set(values);
+  }
+
+  /** `{ values, revision }` of the server, or null. */
+  predictionServer() {
+    const at = this._valuesPtr;
+    const count = this.w.cyg_client_prediction_server(this.ptr, at, 32, this.metaPtr);
+    if (!count) return null;
+    const revision = this._memDV().getUint32(this.metaPtr, true);
+    return { values: this._readValues(count), revision };
+  }
+
+  predicted() {
+    const at = this._valuesPtr;
+    const count = this.w.cyg_client_predicted(this.ptr, at, 32);
+    return count ? this._readValues(count) : null;
+  }
+
+  setPredicted(values) {
+    this._writeValues(values);
+    this.w.cyg_client_set_predicted(this.ptr, this._valuesPtr, values.length);
+  }
+
+  correctPrediction(values) {
+    this._writeValues(values);
+    this.w.cyg_client_correct_prediction(this.ptr, this._valuesPtr, values.length);
+  }
+
+  predictionView(dt, rate) {
+    const at = this._valuesPtr;
+    const count = this.w.cyg_client_prediction_view(this.ptr, dt, rate, at, 32);
+    return count ? this._readValues(count) : null;
+  }
+
+  /**
+   * Call a matchmaking function: `args` are strings (passed as pointer and
+   * length) and numbers. Returns its text, or null if it has no answer.
+   */
+  matchmake(name, ...args) {
+    const encoded = args.map((a) => (typeof a === "string" ? textEncoder.encode(a) : a));
+    const total = encoded.reduce((n, a) => n + (a.byteLength ?? 0), 0);
+    this._ensure("in", total);
+    const params = [];
+    let at = this.inPtr;
+    for (const a of encoded) {
+      if (typeof a === "number") {
+        params.push(a);
+        continue;
+      }
+      this._memU8().set(a, at);
+      params.push(at, a.byteLength);
+      at += a.byteLength;
+    }
+    const call = () => this.w[name](...params, this.outPtr, this.caps.out);
+    let n = call();
+    if (n < 0 && n !== MATCHMAKE_INVALID) {
+      this._ensure("out", -n);
+      n = call();
+    }
+    if (n < 0) return null;
+    return textDecoder.decode(this._memU8().subarray(this.outPtr, this.outPtr + n));
+  }
+
   destroy() {
     if (this.ptr) {
       this.w.cyg_client_free(this.ptr);
@@ -269,55 +567,187 @@ class WasmBridge {
   }
 }
 
-class EntityView {
-  constructor(id) {
-    this.id = id;
-    this._changeListeners = [];
+class BinaryReader {
+  constructor(bytes) {
+    this.bytes = bytes;
+    this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    this.pos = 0;
   }
 
-  onChange(cb) {
-    this._changeListeners.push(cb);
+  u8() {
+    return this.bytes[this.pos++];
+  }
+
+  u16() {
+    const v = this.view.getUint16(this.pos, true);
+    this.pos += 2;
+    return v;
+  }
+
+  u32() {
+    const v = this.view.getUint32(this.pos, true);
+    this.pos += 4;
+    return v;
+  }
+
+  i32() {
+    const v = this.view.getInt32(this.pos, true);
+    this.pos += 4;
+    return v;
+  }
+
+  f32() {
+    const v = this.view.getFloat32(this.pos, true);
+    this.pos += 4;
+    return v;
+  }
+
+  text() {
+    const length = this.u16();
+    const v = textDecoder.decode(this.bytes.subarray(this.pos, this.pos + length));
+    this.pos += length;
+    return v;
+  }
+
+  /** A typed value, or null for an absent field or entry. */
+  value() {
+    const kind = this.u8();
+    if (kind === 1) return { kind, value: this.i32() };
+    if (kind === 2) return { kind, value: this.f32() };
+    if (kind === 3) return { kind, value: this.u8() !== 0 };
+    if (kind === 4) return { kind, value: this.text() };
+    if (kind === KIND_REF) return { kind, value: this.i32() };
+    return null;
+  }
+}
+
+class Listeners {
+  constructor() {
+    this.items = [];
+  }
+
+  /**
+   * A call to the listeners registered now: callbacks added while a batch is
+   * being announced do not hear that batch again.
+   */
+  defer(...args) {
+    const items = this.items;
     return () => {
-      this._changeListeners = this._changeListeners.filter((f) => f !== cb);
+      for (const cb of items) cb(...args);
     };
   }
 
-  _emitChange() {
-    for (const cb of this._changeListeners) cb(this);
+  add(cb) {
+    this.items = [...this.items, cb];
+    return () => {
+      this.items = this.items.filter((f) => f !== cb);
+    };
   }
+
+  emit(...args) {
+    for (const cb of this.items) cb(...args);
+  }
+}
+
+class EntityView {
+  constructor(id) {
+    this.id = id;
+    Object.defineProperties(this, {
+      _changeListeners: { value: new Listeners() },
+      _fieldListeners: { value: new Map() },
+    });
+  }
+
+  onChange(cb) {
+    return this._changeListeners.add(cb);
+  }
+
+  /** Watch one field; called at once if it already has a value. */
+  listen(field, cb, immediate = true) {
+    let listeners = this._fieldListeners.get(field);
+    if (!listeners) this._fieldListeners.set(field, (listeners = new Listeners()));
+    const off = listeners.add(cb);
+    if (immediate && this[field] !== undefined) cb(this[field], undefined);
+    return off;
+  }
+
+  _deferChange() {
+    return this._changeListeners.defer(this);
+  }
+
+  _deferField(field, value, previous) {
+    return this._fieldListeners.get(field)?.defer(value, previous);
+  }
+}
+
+/** Shared add / remove / change notifications of synced collections. */
+function addCollectionEvents(target) {
+  Object.defineProperties(target, {
+    _add: { value: new Listeners() },
+    _remove: { value: new Listeners() },
+    _change: { value: new Listeners() },
+  });
 }
 
 class EntityCollection extends Map {
   constructor() {
     super();
-    this._addListeners = [];
-    this._removeListeners = [];
+    addCollectionEvents(this);
   }
 
   onAdd(cb, triggerExisting = true) {
-    this._addListeners.push(cb);
+    const off = this._add.add(cb);
     if (triggerExisting) {
-      for (const [id, ent] of this.entries()) cb(ent, id);
+      for (const [key, value] of this.entries()) cb(value, key);
     }
-    return () => {
-      this._addListeners = this._addListeners.filter((f) => f !== cb);
-    };
+    return off;
   }
 
   onRemove(cb) {
-    this._removeListeners.push(cb);
-    return () => {
-      this._removeListeners = this._removeListeners.filter((f) => f !== cb);
-    };
+    return this._remove.add(cb);
   }
 
-  _emitAdd(ent, id) {
-    for (const cb of this._addListeners) cb(ent, id);
+  onChange(cb) {
+    return this._change.add(cb);
   }
 
-  _emitRemove(ent, id) {
-    for (const cb of this._removeListeners) cb(ent, id);
+}
+
+/** A synced `MapSchema`. */
+export class MapView extends EntityCollection {}
+
+/** A synced `ArraySchema`. */
+export class ArrayView extends Array {
+  // `map`, `filter` and friends return plain arrays.
+  static get [Symbol.species]() {
+    return Array;
   }
+
+  constructor() {
+    super();
+    addCollectionEvents(this);
+  }
+
+  onAdd(cb, triggerExisting = true) {
+    const off = this._add.add(cb);
+    if (triggerExisting) this.forEach((value, index) => cb(value, index));
+    return off;
+  }
+
+  onRemove(cb) {
+    return this._remove.add(cb);
+  }
+
+  onChange(cb) {
+    return this._change.add(cb);
+  }
+}
+
+/** Bytes as they are, strings as UTF-8, other values as JSON. */
+function encodePayload(data) {
+  if (typeof data === "string") return textEncoder.encode(data);
+  if (data instanceof Uint8Array) return data;
+  return data === undefined ? new Uint8Array(0) : textEncoder.encode(JSON.stringify(data));
 }
 
 function decodeMessageValue(bytes) {
@@ -337,24 +767,151 @@ function decodeMessageValue(bytes) {
   }
 }
 
+/** `[{ name, angle: full turn or 0, snap }]` from any way of naming fields. */
+function fieldRules(fields) {
+  const named =
+    typeof fields === "string" || Array.isArray(fields)
+      ? [fields].flat().map((name) => [name, {}])
+      : Object.entries(fields);
+  const turns = { degrees: 360, radians: 2 * Math.PI };
+  return named.map(([name, rule]) => ({
+    name,
+    angle: turns[rule.angle] ?? Number(rule.angle ?? 0),
+    snap: Number(rule.snap ?? 0),
+  }));
+}
+
+/** The prediction of one entity; see `Room.predict`. */
+class Prediction {
+  constructor(room, names, step, smoothing) {
+    this._room = room;
+    this._names = names;
+    this._step = step;
+    this._smoothing = smoothing;
+    this._replayed = 0;
+    this._drawnAt = undefined;
+  }
+
+  get _core() {
+    const room = this._room;
+    return room._prediction === this && room.core.ptr ? room.core : null;
+  }
+
+  _object(values) {
+    return Object.fromEntries(this._names.map((name, i) => [name, values[i]]));
+  }
+
+  /** One command applied to `values`, rounded as the server's floats are. */
+  _apply(values, command) {
+    const state = this._object(values);
+    const next = this._step(state, command) ?? state;
+    return this._names.map((name) => Math.fround(next[name]));
+  }
+
+  /** Rebuild the prediction if newer server values have arrived. */
+  _sync(core) {
+    const server = core.predictionServer();
+    if (!server || server.revision === this._replayed) return;
+    let values = server.values;
+    for (const { data } of core.pendingCommands()) values = this._apply(values, data);
+    this._replayed = server.revision;
+    core.correctPrediction(values);
+  }
+
+  /**
+   * Send this tick's command (as `Room.sendCommand`) and apply it at once.
+   * Returns its number, or undefined while not connected.
+   */
+  command(data) {
+    const core = this._core;
+    if (!core) return undefined;
+    // Onto the newest server values first, without the new command.
+    this._sync(core);
+    const body = encodePayload(data);
+    const number = this._room.sendCommand(body);
+    const values = core.predicted();
+    if (number !== undefined && values) core.setPredicted(this._apply(values, body));
+    return number;
+  }
+
+  /** The exact prediction, or undefined until the entity has been seen. */
+  get state() {
+    const core = this._core;
+    if (!core) return undefined;
+    this._sync(core);
+    const values = core.predicted();
+    return values ? this._object(values) : undefined;
+  }
+
+  /**
+   * What to draw this frame: the prediction with corrections eased in. `dt` is
+   * the seconds since the last call, measured if left out.
+   */
+  view(dt) {
+    const core = this._core;
+    if (!core) return undefined;
+    this._sync(core);
+    const now = performance.now();
+    const passed = dt ?? (this._drawnAt === undefined ? 0 : (now - this._drawnAt) / 1000);
+    this._drawnAt = now;
+    const values = core.predictionView(passed, this._smoothing);
+    return values ? this._object(values) : undefined;
+  }
+
+  stop() {
+    const core = this._core;
+    if (!core) return;
+    core.stopPredicting();
+    this._room._prediction = undefined;
+  }
+}
+
 export class Room {
-  constructor(name, ws, wasmExports, targetWsUrl = "") {
+  constructor(name, ws, wasmExports, targetWsUrl = "", options = {}) {
     this.name = name;
+    this.roomId = name;
+    /** This client's player id (as in the server's `client.sessionId`). */
+    this.sessionId = "";
     this.ws = ws;
     this.targetWsUrl = targetWsUrl;
+    this.reconnection = { ...DEFAULT_RECONNECTION, ...options.reconnection };
+    this._createSocket = options.createSocket ?? ((url) => new WebSocket(url));
     this.core = new WasmBridge(wasmExports || _wasmExports);
-    this._schema = [];
+    this.core.trackChanges();
+    this._collections = new Map();
     this.state = {
       entities: new EntityCollection(),
+      /** The room's `state` object with nested schemas, maps and arrays. */
+      root: undefined,
       getF32: (eid, field) => this.core.getF32(eid, field),
       getI32: (eid, field) => this.core.getI32(eid, field),
       getStr: (eid, field) => this.core.getStr(eid, field),
     };
     this._msgHandlers = new Map();
+    this._unhandled = [];
     this._stateListeners = [];
     this._timedListeners = [];
     this._leaveListeners = [];
+    this._ackListeners = new Listeners();
+    /** `{ number, tick }` of the latest command acknowledgement. */
+    this.lastCommandAck = undefined;
+    this._prediction = undefined;
+    this._dropListeners = new Listeners();
+    this._reconnectListeners = new Listeners();
+    this._joinWaiters = [];
+    this._pings = new Map();
+    this._nextNonce = 1;
+    this._resyncing = false;
+    this._timer = undefined;
+    this._clockTimer = undefined;
+    this._left = false;
+    this._leaveReported = false;
     this._attachSocket(ws);
+  }
+
+  /** The token `Client.reconnect` takes while the server holds the seat. */
+  get reconnectionToken() {
+    return this.targetWsUrl;
   }
 
   static async create(name, ws, wasmUrlOrBytes) {
@@ -370,12 +927,221 @@ export class Room {
       this.handlePacket(bytes);
     };
     ws.onclose = (ev) => {
-      for (const cb of this._leaveListeners) cb(ev.code || 1000);
+      if (ws === this.ws) this._handleClose(ev.code || 1006);
     };
   }
 
+  /** Resolves when the server confirms the seat. */
+  _waitForJoin() {
+    this.core.sessionStart(this.reconnection, Boolean(this.targetWsUrl));
+    const joined = this._nextJoin();
+    this._runSession();
+    return joined;
+  }
+
+  _nextJoin() {
+    return new Promise((resolve, reject) => {
+      this._joinWaiters.push((error) => (error ? reject(error) : resolve(this)));
+    });
+  }
+
+  _settleJoin(error) {
+    for (const finish of this._joinWaiters.splice(0)) finish(error);
+  }
+
+  _handleClose(code) {
+    if (this.core.ptr) {
+      this.core.sessionClosed(code);
+      this._runSession();
+    } else if (!this._leaveReported) {
+      // The close that follows `leave()`.
+      this._reportLeave(code);
+    }
+  }
+
+  _reportLeave(code) {
+    this._leaveReported = true;
+    for (const cb of this._leaveListeners) cb(code);
+  }
+
+  /**
+   * Carry out what the core's session asks for, then wait for its next
+   * deadline. The decisions (timeouts, retries, held frames) are all the core's.
+   */
+  _runSession() {
+    let action;
+    try {
+      // A callback may leave the room, which destroys the core.
+      while (this.core.ptr && (action = this.core.sessionAction()) !== null) {
+        const { kind, a } = action;
+        if (kind === ACTION_OPEN) {
+          this._openSocket();
+        } else if (kind === ACTION_ABANDON) {
+          this._detachSocket();
+          this.ws?.close();
+        } else if (kind === ACTION_CLOSE) {
+          if (this.ws) {
+            this.ws.onmessage = null;
+            if (a) this.ws.close(CLOSE_CONSENTED);
+            else this.ws.close();
+          }
+        } else if (kind === ACTION_SEND) {
+          this.ws.send(action.data);
+        } else if (kind === ACTION_JOINED) {
+          this._startClock();
+          this._settleJoin();
+        } else if (kind === ACTION_RECONNECTED) {
+          this._startClock();
+          this._settleJoin();
+          this._reconnectListeners.emit();
+        } else if (kind === ACTION_DROPPED) {
+          this._stopClock();
+          this._dropListeners.emit(a);
+        } else if (kind === ACTION_ATTEMPT_FAILED) {
+          const reason = a ? `connection closed before joining (${a})` : "join timed out";
+          this._settleJoin(new Error(reason));
+        } else if (kind === ACTION_LEFT) {
+          this._stopClock();
+          this._settleJoin(new Error(`connection closed before joining (${a})`));
+          this._reportLeave(a);
+        }
+      }
+    } finally {
+      // Also after a callback threw: the session must go on.
+      this._armTimer();
+    }
+  }
+
+  _armTimer() {
+    clearTimeout(this._timer);
+    this._timer = undefined;
+    if (!this.core.ptr) return;
+    const delay = this.core.sessionDelay();
+    if (delay === null) return;
+    this._timer = setTimeout(() => {
+      if (!this.core.ptr) return;
+      this.core.sessionTick();
+      this._runSession();
+    }, delay);
+  }
+
+  /** Keep the core's estimate of the server's clock fed while seated. */
+  _startClock() {
+    this._stopClock();
+    const poll = () => {
+      if (!this.core.ptr || !this.ws) return;
+      if (this.ws.readyState !== undefined && this.ws.readyState !== 1) return;
+      const ping = this.core.clockPing(performance.now());
+      if (ping) this.ws.send(ping);
+    };
+    this._clockTimer = setInterval(poll, CLOCK_POLL_MS);
+    poll();
+  }
+
+  _stopClock() {
+    clearInterval(this._clockTimer);
+    this._clockTimer = undefined;
+  }
+
+  /**
+   * The server's clock in milliseconds, estimated from pings; undefined until the
+   * first answer. It advances steadily and is comparable with `stateTime`.
+   */
+  get serverTime() {
+    return this.core.ptr ? this.core.serverTime(performance.now()) : undefined;
+  }
+
+  /** The round trip behind the estimate, in milliseconds. */
+  get clockRoundTrip() {
+    return this.core.ptr ? this.core.clockRoundTrip() : undefined;
+  }
+
+  /** `{ tick, serverTime }` of the newest synced state received. */
+  get stateTime() {
+    return this.core.ptr ? this.core.stateTime() : undefined;
+  }
+
+  /**
+   * Smooth synced numbers, so that remote objects move evenly between updates.
+   * `fields` is a field name, a list of names, or an object whose values are
+   * `{ angle: "degrees" | "radians" | fullTurn, snap }` (or `true`). `snap` shows
+   * a larger change at once. `delay` is how far behind the server to draw, in
+   * milliseconds (100); `extrapolate` how long to keep a late field moving (100).
+   * The server is told the delay, for lag compensation.
+   */
+  interpolate(fields, { delay = 100, extrapolate = 100 } = {}) {
+    if (!this.core.ptr) return;
+    this.core.setInterpolation(delay, extrapolate);
+    for (const { name, angle, snap } of fieldRules(fields)) {
+      this.core.interpolate(name, angle, snap);
+    }
+  }
+
+  /**
+   * Predict the player's own entity: commands take effect at once, and the
+   * server's corrections are eased in. `fields` as in `interpolate`, all numbers.
+   * `step(state, command)` moves `state` (`{ field: number }`) by one command, as
+   * the room's `onCommand` does, using nothing else; `command` is its bytes.
+   * `smoothing` is how fast corrections fade, per second (`0`: at once). A room
+   * predicts one entity; calling again replaces it.
+   */
+  predict(entity, fields, step, { smoothing = 12 } = {}) {
+    const id = typeof entity === "number" ? entity : entity?.id;
+    if (id === undefined) throw new Error("predict needs an entity");
+    const rules = fieldRules(fields);
+    if (rules.length === 0 || rules.length > 32) throw new Error("predict 1 to 32 fields");
+    this.core.predict(id, rules);
+    this._prediction = new Prediction(this, rules.map((r) => r.name), step, smoothing);
+    return this._prediction;
+  }
+
+  /**
+   * The server time to draw this frame; read it once per frame and pass it to
+   * `sample`. Undefined until the server's clock is known.
+   */
+  get renderTime() {
+    return this.core.ptr ? this.core.renderTime(performance.now()) : undefined;
+  }
+
+  /**
+   * A numeric field of an entity (or its id) as it should be drawn at `time`.
+   * Without a time or history this is the current value.
+   */
+  sample(entity, field, time = this.renderTime) {
+    if (!this.core.ptr) return undefined;
+    const id = typeof entity === "number" ? entity : entity?.id;
+    if (id === undefined) return undefined;
+    return this.core.sample(id, field, time ?? Number.MAX_VALUE);
+  }
+
+  /** A new connection for a reconnection attempt; the state arrives again. */
+  _openSocket() {
+    this._resyncing = true;
+    // This connection's end has not been reported yet.
+    this._leaveReported = false;
+    try {
+      this.ws = this._createSocket(this.targetWsUrl);
+    } catch {
+      this.core.sessionClosed(1006);
+      return;
+    }
+    this._attachSocket(this.ws);
+  }
+
+  _detachSocket() {
+    if (!this.ws) return;
+    this.ws.onmessage = null;
+    this.ws.onclose = null;
+  }
+
+  /** Handle messages of `type`, including any that arrived before this call. */
   onMessage(type, cb) {
     this._msgHandlers.set(type, cb);
+    const early = this._unhandled.filter((m) => m.name === type);
+    if (early.length > 0) {
+      this._unhandled = this._unhandled.filter((m) => m.name !== type);
+      for (const m of early) cb(decodeMessageValue(m.data), m.data);
+    }
     return () => this._msgHandlers.delete(type);
   }
 
@@ -397,23 +1163,71 @@ export class Room {
     this._leaveListeners.push(cb);
   }
 
-  send(type, data) {
-    const body =
-      typeof data === "string"
-        ? textEncoder.encode(data)
-        : data instanceof Uint8Array
-        ? data
-        : data !== undefined
-        ? textEncoder.encode(JSON.stringify(data))
-        : new Uint8Array(0);
-    const frame = this.core.encodeMsg(type, body);
+  /** The connection was lost; reconnection attempts follow. */
+  onDrop(cb) {
+    return this._dropListeners.add(cb);
+  }
+
+  onReconnect(cb) {
+    return this._reconnectListeners.add(cb);
+  }
+
+  _transmit(frame) {
+    if (this.core.ptr && this.core.sessionHold(frame)) return;
     this.ws.send(frame);
+  }
+
+  send(type, data) {
+    this._transmit(this.core.encodeMsg(type, encodePayload(data)));
   }
 
   sendInput(bytes, reliable = false, tick = 0) {
     const body = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || 0);
-    const frame = this.core.encodeInput(body, reliable, tick);
+    this._transmit(this.core.encodeInput(body, reliable, tick));
+  }
+
+  /**
+   * What the player does in this client tick: bytes, a string, or a value sent as
+   * JSON, at most 128 bytes. Call it once per tick at the server's tick rate. The
+   * room gets it in `onCommand`; lost packets are covered by the next ones.
+   * Returns the command's number, or undefined while not connected.
+   */
+  sendCommand(data) {
+    if (!this.core.ptr || !this.ws) return undefined;
+    // Held until reconnected, it could only arrive too late.
+    if (this.core.sessionHolding()) return undefined;
+    if (this.ws.readyState !== undefined && this.ws.readyState !== 1) return undefined;
+    const body = encodePayload(data);
+    if (body.byteLength > MAX_COMMAND_BYTES) {
+      throw new Error(`a command is at most ${MAX_COMMAND_BYTES} bytes`);
+    }
+    const frame = this.core.command(body);
+    if (!frame) return undefined;
     this.ws.send(frame);
+    return this.core.lastCommand();
+  }
+
+  /** Commands the server has not acknowledged, oldest first: `{ number, data }`. */
+  get pendingCommands() {
+    return this.core.ptr ? this.core.pendingCommands() : [];
+  }
+
+  /**
+   * `cb(number, tick)`: the state of that server tick, already applied, reflects
+   * the commands up to `number`.
+   */
+  onCommandAck(cb) {
+    return this._ackListeners.add(cb);
+  }
+
+  /** Measure the round trip; `cb` receives milliseconds. */
+  ping(cb) {
+    if (this.ws.readyState !== undefined && this.ws.readyState !== 1) return;
+    const nonce = this._nextNonce++;
+    this._pings.set(nonce, { cb, sent: performance.now() });
+    // Unanswered probes must not accumulate.
+    if (this._pings.size > 32) this._pings.delete(this._pings.keys().next().value);
+    this.ws.send(this.core.encodePing(nonce));
   }
 
   predictInput(seq, dx, dy, dz = 0, dt = 1 / 60) {
@@ -432,111 +1246,314 @@ export class Room {
     return this.core.interpSample(entityId, renderMs);
   }
 
-  _syncEntities() {
-    const ids = this.core.entityIds();
-    for (const eid of ids) {
-      let ent = this.state.entities.get(eid);
-      const isNew = !ent;
-      if (isNew) {
-        ent = new EntityView(eid);
-        this.state.entities.set(eid, ent);
-      }
-      for (const f of this._schema) {
-        let val;
-        if (f.kind === 1) val = this.core.getI32(eid, f.name);
-        else if (f.kind === 2) val = this.core.getF32(eid, f.name);
-        else if (f.kind === 3) val = this.core.getBool(eid, f.name);
-        else if (f.kind === 4) val = this.core.getStr(eid, f.name);
-        if (val !== undefined) ent[f.name] = val;
-      }
-      if (isNew) {
-        this.state.entities._emitAdd(ent, eid);
-      } else {
-        ent._emitChange();
+  /**
+   * Apply what changed in the client core to the JavaScript views, then notify:
+   * removals first, then new entities, then everything else.
+   */
+  _applyChanges() {
+    const reader = this.core.takeChanges();
+    if (!reader) return;
+    const entities = this.state.entities;
+    const removals = [];
+    const events = [];
+    const added = new Set();
+    const changed = new Set();
+    /** Array -> first index appended by this batch. */
+    const appended = new Map();
+    const queue = (event) => event && events.push(event);
+    const value = () => {
+      const typed = reader.value();
+      if (!typed) return undefined;
+      if (typed.kind !== KIND_REF) return typed.value;
+      return entities.get(typed.value) ?? this._collections.get(typed.value);
+    };
+
+    for (let count = reader.u32(); count > 0; count--) {
+      const record = reader.u8();
+      const id = reader.i32();
+      if (record === CHANGE_GONE) {
+        const entity = entities.get(id);
+        if (entity) {
+          entities.delete(id);
+          removals.push(entities._remove.defer(entity, id));
+          continue;
+        }
+        const collection = this._collections.get(id);
+        this._collections.delete(id);
+        if (collection instanceof MapView) {
+          for (const [key, item] of [...collection]) {
+            collection.delete(key);
+            removals.push(collection._remove.defer(item, key));
+          }
+        } else if (collection) {
+          while (collection.length > 0) {
+            const item = collection.pop();
+            removals.push(collection._remove.defer(item, collection.length));
+          }
+        }
+      } else if (record === CHANGE_NEW) {
+        const node = reader.u8();
+        if (node === NODE_ENTITY) {
+          const view = new EntityView(id);
+          entities.set(id, view);
+          added.add(view);
+        } else {
+          this._collections.set(id, node === NODE_MAP ? new MapView() : new ArrayView());
+        }
+      } else if (record === CHANGE_FIELD) {
+        const view = entities.get(id);
+        const name = reader.text();
+        const next = value();
+        const previous = view[name];
+        if (previous === next) continue;
+        if (next === undefined) delete view[name];
+        else view[name] = next;
+        if (!added.has(view)) changed.add(view);
+        queue(view._deferField(name, next, previous));
+      } else if (record === CHANGE_MAP_ENTRY) {
+        const map = this._collections.get(id);
+        const key = reader.text();
+        const next = value();
+        const previous = map.get(key);
+        if (next === undefined) {
+          if (map.delete(key)) queue(map._remove.defer(previous, key));
+        } else if (!map.has(key)) {
+          map.set(key, next);
+          queue(map._add.defer(next, key));
+        } else if (previous !== next) {
+          map.set(key, next);
+          queue(map._change.defer(next, key));
+        }
+      } else if (record === CHANGE_ARRAY_LEN) {
+        const array = this._collections.get(id);
+        const length = reader.u32();
+        while (array.length > length) {
+          const item = array.pop();
+          queue(array._remove.defer(item, array.length));
+        }
+        if (array.length < length) {
+          appended.set(array, array.length);
+          while (array.length < length) array.push(undefined);
+        }
+      } else if (record === CHANGE_ARRAY_ENTRY) {
+        const array = this._collections.get(id);
+        const index = reader.u32();
+        const next = value();
+        if (array[index] === next) continue;
+        array[index] = next;
+        // Appended elements are announced once, as additions.
+        if (!(index >= appended.get(array))) queue(array._change.defer(next, index));
+      } else if (record === CHANGE_ROOT) {
+        this.state.root = entities.get(id);
       }
     }
+
+    for (const [array, first] of appended) {
+      for (let i = first; i < array.length; i++) queue(array._add.defer(array[i], i));
+    }
+    // Capture every audience before the first callback runs.
+    const additions = [...added].map((view) => entities._add.defer(view, view.id));
+    for (const view of changed) queue(view._deferChange());
+    for (const event of removals) event();
+    for (const event of additions) event();
+    for (const event of events) event();
+  }
+
+  /** The snapshot after a (re)connection is complete: apply and announce it. */
+  _finishResync() {
+    if (!this._resyncing) return;
+    this._resyncing = false;
+    this._applyChanges();
+    for (const cb of this._stateListeners) cb(this.state);
   }
 
   handlePacket(bytes) {
-    if (!bytes || bytes.length === 0) return;
+    if (!bytes || bytes.length === 0 || !this.core.ptr) return;
+    this.core.setTime(performance.now());
     this.core.feedPacket(bytes);
     let ev;
-    while ((ev = this.core.popEvent()) !== null) {
+    while (this.core.ptr && (ev = this.core.popEvent()) !== null) {
       if (ev.kind === EVENT_SCHEMA_READY) {
-        this._schema = this.core.schemaFields();
-      } else if (ev.kind === EVENT_ENTITY_REMOVED) {
-        const ent = this.state.entities.get(ev.a);
-        if (ent) {
-          this.state.entities.delete(ev.a);
-          this.state.entities._emitRemove(ent, ev.a);
-        }
+        // Field names that were missing are known now.
+        this._applyChanges();
       } else if (ev.kind === EVENT_STATE_UPDATED) {
-        this._syncEntities();
+        // The core stays silent until a snapshot is complete.
+        if (this._resyncing) continue;
+        this._applyChanges();
         for (const cb of this._stateListeners) cb(this.state);
+      } else if (ev.kind === EVENT_SYNC_END) {
+        this._finishResync();
+      } else if (ev.kind === EVENT_JOINED) {
+        this.sessionId = String(ev.a);
+        this._finishResync();
+      } else if (ev.kind === EVENT_COMMAND_ACK) {
+        this.lastCommandAck = { number: ev.a, tick: ev.b };
+        this._ackListeners.emit(ev.a, ev.b);
+      } else if (ev.kind === EVENT_PONG) {
+        const probe = this._pings.get(ev.a);
+        if (probe) {
+          this._pings.delete(ev.a);
+          probe.cb(performance.now() - probe.sent);
+        }
       } else if (ev.kind === EVENT_MESSAGE) {
         const cb = this._msgHandlers.get(ev.name);
-        if (cb) cb(decodeMessageValue(ev.data), ev.data);
+        if (cb) {
+          cb(decodeMessageValue(ev.data), ev.data);
+        } else {
+          // Messages sent while joining precede the caller's handlers.
+          this._unhandled.push({ name: ev.name, data: ev.data });
+          if (this._unhandled.length > MAX_UNHANDLED_MESSAGES) this._unhandled.shift();
+        }
       } else if (ev.kind === EVENT_TIMED) {
         for (const cb of this._timedListeners) cb(ev.a, ev.b, ev.data);
       }
     }
+    this._runSession();
   }
 
+  /** Resume the held seat over a new connection, keeping state objects. */
   async reconnect() {
     if (!this.targetWsUrl) {
       throw new Error("no WebSocket URL recorded for reconnect");
     }
-    return new Promise((resolve, reject) => {
-      const ws = new WebSocket(this.targetWsUrl);
-      ws.onopen = () => {
-        this.ws = ws;
-        this._attachSocket(ws);
-        resolve(this);
-      };
-      ws.onerror = (err) => reject(err);
-    });
+    if (!this.core.ptr || !this.core.sessionReconnect()) {
+      throw new Error("the room was left");
+    }
+    const joined = this._nextJoin();
+    this._runSession();
+    return joined;
   }
 
-  leave() {
-    if (this.ws) this.ws.close();
+  /** Leave the room. A consented leave frees the seat at once. */
+  leave(consented = true) {
+    if (this._left || !this.core.ptr) return;
+    this._left = true;
+    this.core.sessionLeave(consented);
+    this._runSession();
+    clearTimeout(this._timer);
+    this._stopClock();
     this.core.destroy();
   }
 }
 
-/** WebSocket URL for a matchmaking seat reservation: its port, room path and token. */
+let _matchmaker = null;
+
+/** The core's stateless matchmaking functions; needs the wasm module loaded. */
+function matchmaker() {
+  if (!_wasmExports) throw new Error("await loadCygWasm() first");
+  return (_matchmaker ??= new WasmBridge(_wasmExports));
+}
+
+/**
+ * WebSocket URL for a matchmaking seat reservation: its port, room path and token.
+ * Needs the wasm module: `await loadCygWasm()` first (a `Client` does this itself).
+ */
 export function seatWsUrl(baseWsUrl, seat) {
-  if (!seat || !seat.wsPort) return baseWsUrl;
-  const u = new URL(baseWsUrl);
-  u.port = String(seat.wsPort);
-  if (seat.wsPath) u.pathname = seat.wsPath;
-  if (seat.seatToken) u.searchParams.set("seatToken", seat.seatToken);
-  return u.toString();
+  if (!seat || !(seat.wsPort || seat.wsPath)) return baseWsUrl;
+  const url = matchmaker().matchmake(
+    "cyg_client_seat_url",
+    baseWsUrl,
+    Number(seat.wsPort) || 0,
+    seat.wsPath ?? "",
+    seat.seatToken ?? ""
+  );
+  if (url === null) throw new Error(`invalid seat reservation for ${baseWsUrl}`);
+  return url;
 }
 
 export class Client {
-  constructor(url, wasmUrlOrBytes) {
+  /**
+   * @param options `reconnection` tunes automatic reconnection; `createSocket`
+   * replaces the global `WebSocket`.
+   */
+  constructor(url, wasmUrlOrBytes, options = {}) {
     this.httpUrl = url.replace(/\/$/, "");
     this.wsUrl = this.httpUrl.replace(/^http/, "ws");
     this.wasmUrlOrBytes = wasmUrlOrBytes;
+    this.options = options;
+    /** Set `auth.token` to the JWT of your login service. */
+    this.auth = { token: null };
+    this._wsPort = undefined;
   }
 
-  async joinOrCreate(roomName) {
-    const wasmExports = await loadCygWasm(this.wasmUrlOrBytes);
-    let targetWs = this.wsUrl;
-    if (this.httpUrl.startsWith("http")) {
-      const res = await fetch(`${this.httpUrl}/matchmake/joinOrCreate/${encodeURIComponent(roomName)}`, {
-        method: "POST",
-      });
-      if (!res.ok) {
-        throw new Error(`matchmake failed (${res.status}): ${await res.text()}`);
-      }
-      const seat = await res.json();
-      targetWs = seatWsUrl(this.wsUrl, seat);
+  async _request(path, init = {}) {
+    const headers = { ...init.headers };
+    if (this.auth.token) headers.authorization = `Bearer ${this.auth.token}`;
+    const res = await fetch(`${this.httpUrl}${path}`, { ...init, headers });
+    if (!res.ok) {
+      const error = new Error(`matchmake failed (${res.status}): ${await res.text()}`);
+      error.status = res.status;
+      throw error;
     }
-    return new Promise((resolve, reject) => {
-      const ws = new WebSocket(targetWs);
-      ws.onopen = () => resolve(new Room(roomName, ws, wasmExports, targetWs));
-      ws.onerror = (err) => reject(err);
+    return res.json();
+  }
+
+  async _matchmake(method, name, options) {
+    if (!this.httpUrl.startsWith("http")) {
+      return this._connect(this.wsUrl, name);
+    }
+    await loadCygWasm(this.wasmUrlOrBytes);
+    const path = matchmaker().matchmake("cyg_client_matchmake_path", method, String(name));
+    const seat = await this._request(path, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(options ?? {}),
     });
+    return this.consumeSeatReservation(seat);
+  }
+
+  joinOrCreate(roomName, options) {
+    return this._matchmake("joinOrCreate", roomName, options);
+  }
+
+  create(roomName, options) {
+    return this._matchmake("create", roomName, options);
+  }
+
+  join(roomName, options) {
+    return this._matchmake("join", roomName, options);
+  }
+
+  joinById(roomId, options) {
+    return this._matchmake("joinById", roomId, options);
+  }
+
+  /** Public rooms, optionally of one type. */
+  async getAvailableRooms(type) {
+    await loadCygWasm(this.wasmUrlOrBytes);
+    return this._request(matchmaker().matchmake("cyg_client_rooms_path", type ?? ""));
+  }
+
+  /** Connect with a reservation from matchmaking or a `match_ready` message. */
+  async consumeSeatReservation(seat) {
+    await loadCygWasm(this.wasmUrlOrBytes);
+    if (seat.wsPort) this._wsPort = seat.wsPort;
+    const url = seatWsUrl(this.wsUrl, { ...seat, wsPort: seat.wsPort ?? this._wsPort });
+    return this._connect(url, seat.roomId ?? seat.room);
+  }
+
+  /** Resume a held seat with a saved `room.reconnectionToken`. */
+  async reconnect(reconnectionToken) {
+    await loadCygWasm(this.wasmUrlOrBytes);
+    const roomId = matchmaker().matchmake(
+      "cyg_client_reconnect_room_id",
+      String(reconnectionToken)
+    );
+    if (roomId === null) throw new Error("invalid reconnection token");
+    return this._connect(reconnectionToken, roomId);
+  }
+
+  async _connect(url, roomId) {
+    const wasmExports = await loadCygWasm(this.wasmUrlOrBytes);
+    const createSocket = this.options.createSocket ?? ((target) => new WebSocket(target));
+    const ws = createSocket(url);
+    const room = new Room(roomId, ws, wasmExports, url, this.options);
+    try {
+      await room._waitForJoin();
+    } catch (error) {
+      room.leave(false);
+      throw error;
+    }
+    return room;
   }
 }

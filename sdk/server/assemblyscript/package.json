@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "asc --target release"
+    "build": "asc example.ts --target release"
   },
   "devDependencies": {
     "assemblyscript": "0.28.20"

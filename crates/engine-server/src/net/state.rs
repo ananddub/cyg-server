@@ -1,11 +1,13 @@
 use std::collections::VecDeque;
 use std::net::SocketAddr;
+use std::time::Instant;
 
 use bytes::Bytes;
-use engine_bus::{Bus, PeerId, SeatClaim, SimCommand, Via};
+use engine_bus::{Bus, FrameKind, OutFrame, PeerId, SeatClaim, SimCommand, Via};
 use engine_manager::RoomRegistry;
-use engine_net::{MioPoller, MioWsConn, ReliableUdpState, WebRtcPeer};
-use engine_webrtc_protocol::FragmentAssembler;
+use engine_net::{MioPoller, MioWsConn, QuicEngine, ReliableUdpState, WebRtcPeer};
+use engine_webrtc_protocol::{FragmentAssembler, HEARTBEAT_NONCE};
+use engine_webrtc_protocol::state::tag;
 use quinn_proto::ConnectionHandle;
 use rustc_hash::FxHashMap;
 use slotmap::{Key, KeyData, SlotMap, new_key_type};
@@ -27,8 +29,18 @@ const MAX_QUEUED_MESSAGES: usize = 32;
 const REFUSED_RETRY_MS: u64 = 1_000;
 /// Connections that never got a seat are dropped after this long without traffic.
 const UNBOUND_IDLE_TIMEOUT_MS: u64 = 10_000;
+/// A WebSocket ping unanswered for this long is replaced by a new one.
+const PROBE_GIVE_UP_MS: u64 = 10_000;
+/// Minimum spacing of round-trip reports to the simulation per peer.
+const RTT_REPORT_INTERVAL_MS: u64 = 250;
 /// How long a kicked address is ignored.
 const KICK_BAN_MS: u64 = 5_000;
+/// WebSocket close code for a removed player; clients must not reconnect.
+const CLOSE_KICKED: u16 = 4001;
+/// Close codes told to raw UDP peers, which may reconnect after these.
+pub(crate) const CLOSE_GOING_AWAY: u16 = 1001;
+const CLOSE_REFUSED: u16 = 1008;
+pub(crate) const CLOSE_FAILED: u16 = 1011;
 
 pub(crate) struct PeerEntry {
     pub peer_id: PeerId,
@@ -38,17 +50,65 @@ pub(crate) struct PeerEntry {
     pub seat: SeatClaim,
     /// WebSocket only: the handshake passed admission.
     pub ws_admitted: bool,
+    /// The client said goodbye, so its seat is not held.
+    pub leaving: bool,
+    /// The client sends heartbeats, so silence means it is gone.
+    pub heartbeats: bool,
     pub pending_bind: Option<oneshot::Receiver<i64>>,
     pub queued: VecDeque<(Via, Bytes)>,
     pub refused_until: u64,
     pub last_seen: u64,
-    pub last_rtt_report: u64,
+    pub last_rtt_report: Option<u64>,
+    /// When to sample the round trip next.
+    pub next_probe_ms: u64,
+    /// WebSocket only: when the latest ping was sent.
+    pub probe_sent: Option<(u64, Instant)>,
+    pub rtt: RttFilter,
+    /// The view delay the client last reported to the simulation.
+    pub view_delay_ms: Option<u16>,
     pub voice_window_start: u64,
     pub voice_in_window: u32,
     pub reliable_udp: Option<ReliableUdpState>,
     pub frag_assembler: Option<FragmentAssembler>,
     pub webrtc: Option<WebRtcPeer>,
     pub ws: Option<MioWsConn>,
+}
+
+/// Round-trip samples a peer's figure is taken from.
+const RTT_WINDOW: usize = 8;
+
+/// A peer's round trip: the lowest of its latest samples. A client that answers
+/// late now and then, for instance only once per frame, or that stalls its
+/// replies for a moment to be rewound further, does not raise it. A link that
+/// really became slower shows after [`RTT_WINDOW`] samples.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RttFilter {
+    samples: [f32; RTT_WINDOW],
+    count: usize,
+    next: usize,
+    /// Smoothed difference between consecutive samples.
+    pub jitter_ms: f32,
+}
+
+impl RttFilter {
+    pub fn add(&mut self, sample_ms: f32) {
+        if self.count > 0 {
+            let previous = self.samples[(self.next + RTT_WINDOW - 1) % RTT_WINDOW];
+            let change = (sample_ms - previous).abs();
+            self.jitter_ms = if self.count == 1 {
+                change
+            } else {
+                0.75 * self.jitter_ms + 0.25 * change
+            };
+        }
+        self.samples[self.next] = sample_ms;
+        self.next = (self.next + 1) % RTT_WINDOW;
+        self.count = (self.count + 1).min(RTT_WINDOW);
+    }
+
+    pub fn rtt_ms(&self) -> Option<f32> {
+        self.samples[..self.count].iter().copied().reduce(f32::min)
+    }
 }
 
 pub(crate) struct NetState {
@@ -65,13 +125,18 @@ pub(crate) struct NetState {
     pub options: PumpOptions,
     /// Peers waiting for the simulation's answer.
     pub pending: Vec<PeerKey>,
-    /// `DropPeer` commands that did not fit into the command queue yet.
-    pending_drops: VecDeque<PeerId>,
+    /// `DropPeer` / `LeavePeer` commands that did not fit into the command queue yet.
+    pending_drops: VecDeque<(PeerId, bool)>,
     pub banned: FxHashMap<PeerId, u64>,
     pub quic_closing: Vec<ConnectionHandle>,
+    /// Peers that sent a goodbye frame and await removal.
+    pub departing: Vec<PeerKey>,
+    /// Close notices still to be sent to raw UDP peers.
+    pub farewells: Vec<(SocketAddr, u16)>,
     /// Rooms whose claimed reservation will never be turned into a seat.
     pub orphaned_reservations: Vec<SmolStr>,
     next_connection: u64,
+    next_probe: u64,
 }
 
 impl NetState {
@@ -96,8 +161,11 @@ impl NetState {
             pending_drops: VecDeque::new(),
             banned: FxHashMap::default(),
             quic_closing: Vec::new(),
+            departing: Vec::new(),
+            farewells: Vec::new(),
             orphaned_reservations: Vec::new(),
             next_connection: 0,
+            next_probe: 0,
         }
     }
 
@@ -137,11 +205,17 @@ impl NetState {
             room_override: None,
             seat: SeatClaim::Open,
             ws_admitted: false,
+            leaving: false,
+            heartbeats: false,
             pending_bind: None,
             queued: VecDeque::new(),
             refused_until: 0,
             last_seen: now_ms,
-            last_rtt_report: 0,
+            last_rtt_report: None,
+            next_probe_ms: 0,
+            probe_sent: None,
+            rtt: RttFilter::default(),
+            view_delay_ms: None,
             voice_window_start: 0,
             voice_in_window: 0,
             reliable_udp: None,
@@ -239,6 +313,17 @@ impl NetState {
                 Ok(pid) if pid > 0 => {
                     entry.pending_bind = None;
                     entry.bound_player = Some(pid);
+                    // Tell WebSocket clients, and datagram clients that joined with a
+                    // token, that they are in and which player they are.
+                    if matches!(entry.route, PeerRoute::Ws) || entry.seat != SeatClaim::Open {
+                        let mut joined = vec![tag::JOINED];
+                        joined.extend_from_slice(&(pid as i32).to_le_bytes());
+                        bus.send_delta(OutFrame {
+                            peer_id: entry.peer_id.clone(),
+                            kind: FrameKind::Reliable,
+                            bytes: Bytes::from(joined),
+                        });
+                    }
                     for (via, raw) in std::mem::take(&mut entry.queued) {
                         push_decoded_input(bus, self, key, pid, via, &raw);
                     }
@@ -248,6 +333,11 @@ impl NetState {
                     entry.pending_bind = None;
                     entry.queued.clear();
                     entry.refused_until = now_ms.saturating_add(REFUSED_RETRY_MS);
+                    if let PeerRoute::Udp(addr) = entry.route
+                        && entry.seat != SeatClaim::Open
+                    {
+                        self.farewells.push((addr, CLOSE_REFUSED));
+                    }
                     // The ticket is spent; a retry competes for an open seat.
                     entry.seat = SeatClaim::Open;
                     if matches!(entry.route, PeerRoute::Ws) {
@@ -286,7 +376,7 @@ impl NetState {
         // Leave a default-room seat taken before the join arrived.
         if entry.bound_player.take().is_some() || entry.pending_bind.take().is_some() {
             let peer_id = entry.peer_id.clone();
-            self.drop_in_sim(peer_id, bus);
+            self.drop_in_sim(peer_id, false, bus);
         }
         if let Some(entry) = self.peers.get_mut(key) {
             entry.room_override = Some(room);
@@ -297,16 +387,19 @@ impl NetState {
         true
     }
 
-    fn drop_in_sim(&mut self, peer_id: PeerId, bus: &Bus) {
-        self.pending_drops.push_back(peer_id);
+    fn drop_in_sim(&mut self, peer_id: PeerId, leaving: bool, bus: &Bus) {
+        self.pending_drops.push_back((peer_id, leaving));
         self.flush_drops(bus);
     }
 
     /// Deliver queued `DropPeer` commands in order.
     pub fn flush_drops(&mut self, bus: &Bus) {
-        while let Some(peer_id) = self.pending_drops.front() {
-            let command = SimCommand::DropPeer {
-                peer_id: peer_id.clone(),
+        while let Some((peer_id, leaving)) = self.pending_drops.front() {
+            let peer_id = peer_id.clone();
+            let command = if *leaving {
+                SimCommand::LeavePeer { peer_id }
+            } else {
+                SimCommand::DropPeer { peer_id }
             };
             if bus.commands.tx.try_send(command).is_err() {
                 break;
@@ -338,7 +431,18 @@ impl NetState {
         };
         self.banned
             .insert(peer_id.clone(), now_ms.saturating_add(KICK_BAN_MS));
+        if let Some(ws) = self.peers.get_mut(key).and_then(|e| e.ws.as_mut()) {
+            ws.close(CLOSE_KICKED);
+        }
+        self.notify(key, CLOSE_KICKED);
         self.evict_peer(key, bus, poller);
+    }
+
+    /// Tell a raw UDP peer why it is being dropped.
+    pub fn notify(&mut self, key: PeerKey, code: u16) {
+        if let Some(PeerRoute::Udp(addr)) = self.peers.get(key).map(|e| e.route) {
+            self.farewells.push((addr, code));
+        }
     }
 
     pub fn evict_peer(&mut self, key: PeerKey, bus: &Bus, poller: Option<&mut MioPoller>) {
@@ -380,7 +484,129 @@ impl NetState {
         {
             self.orphaned_reservations.push(room);
         }
-        self.drop_in_sim(entry.peer_id, bus);
+        self.drop_in_sim(entry.peer_id, entry.leaving, bus);
+    }
+
+    /// Take a round-trip sample from each seated peer about every `every_ms`: ping
+    /// WebSocket peers (which also keeps quiet ones seated), send raw UDP peers
+    /// something to acknowledge, and ask the QUIC stack. WebRTC samples arrive
+    /// with its statistics. Returns peers with unsent WebSocket output.
+    pub fn probe_peers(
+        &mut self,
+        now_ms: u64,
+        every_ms: u64,
+        bus: &Bus,
+        mut quic: Option<&mut QuicEngine>,
+    ) -> SmallVec<[PeerKey; 4]> {
+        let mut unflushed = SmallVec::new();
+        let mut quic_samples: SmallVec<[(PeerKey, f32); 4]> = SmallVec::new();
+        for (key, entry) in &mut self.peers {
+            if entry.bound_player.is_none() || now_ms < entry.next_probe_ms {
+                continue;
+            }
+            if let Some(ws) = entry.ws.as_mut()
+                && ws.is_probing()
+                && entry
+                    .probe_sent
+                    .is_some_and(|(at, _)| now_ms.saturating_sub(at) < PROBE_GIVE_UP_MS)
+            {
+                continue;
+            }
+            self.next_probe += 1;
+            // Uneven spacing, so samples do not lock to a client's frame rate.
+            let spread = every_ms / 5 + 1;
+            let gap = every_ms - every_ms / 10 + (self.next_probe * 37) % spread;
+            entry.next_probe_ms = now_ms.saturating_add(gap);
+            match entry.route {
+                PeerRoute::Ws => {
+                    let Some(ws) = entry.ws.as_mut() else {
+                        continue;
+                    };
+                    entry.probe_sent = Some((now_ms, Instant::now()));
+                    ws.probe(self.next_probe);
+                    if ws.has_pending_write() {
+                        unflushed.push(key);
+                    }
+                }
+                // Only clients known to answer: the packet must be acknowledged.
+                PeerRoute::Udp(_) if entry.heartbeats || entry.rtt.rtt_ms().is_some() => {
+                    // A heartbeat reply nobody asked for, which clients ignore.
+                    let mut probe = vec![tag::PONG];
+                    probe.extend_from_slice(&HEARTBEAT_NONCE.to_le_bytes());
+                    bus.send_delta(OutFrame {
+                        peer_id: entry.peer_id.clone(),
+                        kind: FrameKind::Reliable,
+                        bytes: Bytes::from(probe),
+                    });
+                }
+                PeerRoute::Quic(handle) => {
+                    if let Some(rtt) = quic.as_mut().and_then(|q| q.probe(handle)) {
+                        quic_samples.push((key, rtt.as_secs_f32() * 1_000.0));
+                    }
+                }
+                PeerRoute::Udp(_) | PeerRoute::WebRtc => {}
+            }
+        }
+        for (key, sample_ms) in quic_samples {
+            self.record_rtt(key, sample_ms, bus, now_ms);
+        }
+        unflushed
+    }
+
+    /// Pass on how far behind a client says it draws, when that changes.
+    pub fn report_view_delay(&mut self, key: PeerKey, delay_ms: u16, bus: &Bus) {
+        let Some(entry) = self.peers.get_mut(key) else {
+            return;
+        };
+        if entry.bound_player.is_none() || entry.view_delay_ms == Some(delay_ms) {
+            return;
+        }
+        let report = SimCommand::PeerViewDelay {
+            peer_id: entry.peer_id.clone(),
+            delay_ms,
+        };
+        if bus.commands.tx.try_send(report).is_ok() {
+            entry.view_delay_ms = Some(delay_ms);
+        }
+    }
+
+    /// Take in the answer to a WebSocket ping, if one arrived.
+    pub fn measure_websocket(&mut self, key: PeerKey, bus: &Bus, now_ms: u64) {
+        let Some(entry) = self.peers.get_mut(key) else {
+            return;
+        };
+        let answered = entry.ws.as_mut().is_some_and(|ws| ws.take_probe_reply());
+        let Some((_, sent)) = entry.probe_sent.filter(|_| answered) else {
+            return;
+        };
+        let sample_ms = sent.elapsed().as_secs_f32() * 1_000.0;
+        self.record_rtt(key, sample_ms, bus, now_ms);
+    }
+
+    /// Add a round-trip sample and tell the simulation, whose lag compensation
+    /// depends on it.
+    pub fn record_rtt(&mut self, key: PeerKey, sample_ms: f32, bus: &Bus, now_ms: u64) {
+        let Some(entry) = self.peers.get_mut(key) else {
+            return;
+        };
+        entry.rtt.add(sample_ms);
+        let recently = entry
+            .last_rtt_report
+            .is_some_and(|at| now_ms.saturating_sub(at) < RTT_REPORT_INTERVAL_MS);
+        if entry.bound_player.is_none() || recently {
+            return;
+        }
+        let Some(rtt_ms) = entry.rtt.rtt_ms() else {
+            return;
+        };
+        let report = SimCommand::PeerRtt {
+            peer_id: entry.peer_id.clone(),
+            rtt_ms,
+            jitter_ms: entry.rtt.jitter_ms,
+        };
+        if bus.commands.tx.try_send(report).is_ok() {
+            entry.last_rtt_report = Some(now_ms);
+        }
     }
 
     pub fn gc_expired(
@@ -397,7 +623,11 @@ impl NetState {
         let mut expired: SmallVec<[PeerKey; 16]> = SmallVec::new();
         for (key, entry) in &self.peers {
             let limit = if entry.bound_player.is_some() {
-                timeout_ms
+                if entry.heartbeats {
+                    timeout_ms.min(self.options.heartbeat_idle_ms)
+                } else {
+                    timeout_ms
+                }
             } else {
                 timeout_ms.min(UNBOUND_IDLE_TIMEOUT_MS)
             };
@@ -406,6 +636,10 @@ impl NetState {
             }
         }
         for key in expired {
+            // A client that is only stalled learns that it has to join again.
+            if self.peers.get(key).is_some_and(|e| e.bound_player.is_some()) {
+                self.notify(key, CLOSE_GOING_AWAY);
+            }
             self.evict_peer(key, bus, poller.as_deref_mut());
         }
     }

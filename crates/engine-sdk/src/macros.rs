@@ -34,6 +34,35 @@ macro_rules! export_game_room {
         }
 
         #[unsafe(no_mangle)]
+        pub extern "C" fn on_auth(player_id: i32) -> i32 {
+            __cyg_with_room(|r| {
+                i32::from(<$ty as $crate::GameRoom>::on_auth(
+                    r,
+                    &$crate::RoomContext,
+                    player_id,
+                ))
+            })
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn on_webhook(request_id: i32, status: i32, ptr: i32, len: i32) {
+            let body = if ptr != 0 && len > 0 {
+                unsafe { Vec::from_raw_parts(ptr as *mut u8, len as usize, len as usize) }
+            } else {
+                Vec::new()
+            };
+            __cyg_with_room(|r| {
+                <$ty as $crate::GameRoom>::on_webhook(
+                    r,
+                    &$crate::RoomContext,
+                    request_id,
+                    status,
+                    &body,
+                );
+            });
+        }
+
+        #[unsafe(no_mangle)]
         pub extern "C" fn on_join(player_id: i32) {
             __cyg_with_room(|r| {
                 if let Some(p) = <$ty as $crate::GameRoom>::plugins(r) {
@@ -51,6 +80,24 @@ macro_rules! export_game_room {
                 }
                 <$ty as $crate::GameRoom>::on_tick(r, &$crate::RoomContext, tick, dt);
                 <$ty as $crate::GameRoom>::auto_sync(r, &$crate::RoomContext);
+            });
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn on_command(player_id: i32, number: i32, ptr: i32, len: i32) {
+            let payload = if ptr != 0 && len > 0 {
+                unsafe { Vec::from_raw_parts(ptr as *mut u8, len as usize, len as usize) }
+            } else {
+                Vec::new()
+            };
+            __cyg_with_room(|r| {
+                <$ty as $crate::GameRoom>::on_command(
+                    r,
+                    &$crate::RoomContext,
+                    player_id,
+                    number as u32,
+                    &payload,
+                );
             });
         }
 

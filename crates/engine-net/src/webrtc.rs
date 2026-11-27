@@ -1,7 +1,7 @@
 //! Sans-I/O WebRTC session wrapper around `str0m` for DataChannel transport.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use str0m::change::SdpOffer;
 use str0m::channel::ChannelId;
@@ -9,6 +9,9 @@ use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, Input, Output, Rtc};
 
 use crate::error::NetError;
+
+/// How often a peer reports its statistics, round trip included.
+const STATS_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The address to advertise as an ICE candidate for a socket bound to `bound`.
 ///
@@ -60,7 +63,9 @@ impl WebRtcPeer {
         let offer = SdpOffer::from_sdp_string(offer_sdp)
             .map_err(|e| NetError::WebRtc(format!("invalid SDP offer: {e:?}")))?;
         let now = Instant::now();
-        let mut rtc = Rtc::builder().build(now);
+        let mut rtc = Rtc::builder()
+            .set_stats_interval(Some(STATS_INTERVAL))
+            .build(now);
 
         for &addr in local_candidates {
             if let Ok(cand) = Candidate::host(candidate_addr(addr), "udp") {

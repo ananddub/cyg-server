@@ -26,6 +26,8 @@ pub struct InputMsg {
     pub payload: Bytes,
     pub arrival_ns: u64,
     pub via: Via,
+    /// `payload` is the body of a command frame, not a plain input.
+    pub command: bool,
 }
 
 #[derive(Debug, Clone)]

@@ -6,15 +6,17 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
+use engine_webrtc_protocol::state::{kind, op};
+
 use crate::ctx::NetCtx;
 
-pub const OP_UPSERT: u8 = 1;
-pub const OP_REMOVE: u8 = 2;
+pub const OP_UPSERT: u8 = op::UPSERT;
+pub const OP_REMOVE: u8 = op::REMOVE;
 
-pub const KIND_I32: u8 = 1;
-pub const KIND_F32: u8 = 2;
-pub const KIND_BOOL: u8 = 3;
-pub const KIND_STR: u8 = 4;
+pub const KIND_I32: u8 = kind::I32;
+pub const KIND_F32: u8 = kind::F32;
+pub const KIND_BOOL: u8 = kind::BOOL;
+pub const KIND_STR: u8 = kind::STR;
 
 /// A value type that can be replicated to clients.
 pub trait SyncField {

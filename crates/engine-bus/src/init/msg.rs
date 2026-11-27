@@ -118,6 +118,28 @@ impl SeatClaim {
     }
 }
 
+/// A room's request to the operator's backend.
+#[derive(Debug, Clone)]
+pub struct WebhookRequest {
+    pub room: SmolStr,
+    pub room_type: SmolStr,
+    /// Distinguishes rooms that reuse an id, so replies reach only the asker.
+    pub room_instance: u64,
+    pub request_id: i32,
+    pub event: SmolStr,
+    pub data: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct WebhookReply {
+    pub room: SmolStr,
+    pub room_instance: u64,
+    pub request_id: i32,
+    /// HTTP status, or `0` if no response was received.
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
 #[derive(Debug)]
 pub enum SimCommand {
     BindPeer {
@@ -129,6 +151,10 @@ pub enum SimCommand {
     DropPeer {
         peer_id: PeerId,
     },
+    /// The client left on purpose: no reconnection window.
+    LeavePeer {
+        peer_id: PeerId,
+    },
     Event {
         room: SmolStr,
         target: Option<PeerId>,
@@ -138,6 +164,11 @@ pub enum SimCommand {
         peer_id: PeerId,
         rtt_ms: f32,
         jitter_ms: f32,
+    },
+    /// How far behind the server a client says it draws other players.
+    PeerViewDelay {
+        peer_id: PeerId,
+        delay_ms: u16,
     },
 }
 

@@ -14,12 +14,26 @@ use crate::error::WasmError;
 use crate::host::register_core_host;
 use crate::state::HostState;
 
+/// How far lag compensation goes back, in milliseconds.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RewindLimits {
+    /// View delay of players whose own is unknown.
+    pub interpolation_ms: f32,
+    pub max_rewind_ms: f32,
+    /// Largest view delay believed from a client.
+    pub max_view_delay_ms: f32,
+}
+
 pub struct WasmRuntime {
     pub engine: Engine,
     pub linker: Linker<HostState>,
     max_memory_bytes: usize,
     features: FeaturesConfig,
     rewind_history_ticks: usize,
+    rewind_limits: RewindLimits,
+    /// `(cell size, view radius)` of interest management.
+    interest_defaults: (f32, f32),
+    webhooks_enabled: bool,
     modules: RwLock<FxHashMap<String, Module>>,
     pre_instances: RwLock<FxHashMap<String, InstancePre<HostState>>>,
 }
@@ -54,9 +68,21 @@ impl WasmRuntime {
             max_memory_bytes: max_bytes,
             features: cfg.features,
             rewind_history_ticks: cfg.netcode.rollback.history_ticks as usize,
+            interest_defaults: (cfg.netcode.aoi.cell_size, cfg.netcode.aoi.view_radius),
+            rewind_limits: RewindLimits {
+                interpolation_ms: cfg.netcode.rollback.interpolation_ms as f32,
+                max_rewind_ms: cfg.netcode.rollback.max_rewind_ms as f32,
+                max_view_delay_ms: cfg.netcode.rollback.max_view_delay_ms as f32,
+            },
+            webhooks_enabled: !cfg.webhook.url.is_empty(),
             modules: RwLock::new(FxHashMap::default()),
             pre_instances: RwLock::new(FxHashMap::default()),
         })
+    }
+
+    #[inline]
+    pub fn webhooks_enabled(&self) -> bool {
+        self.webhooks_enabled
     }
 
     #[inline]
@@ -72,6 +98,14 @@ impl WasmRuntime {
     #[inline]
     pub fn rewind_history_ticks(&self) -> usize {
         self.rewind_history_ticks
+    }
+
+    pub(crate) fn interest_defaults(&self) -> (f32, f32) {
+        self.interest_defaults
+    }
+
+    pub(crate) fn rewind_limits(&self) -> RewindLimits {
+        self.rewind_limits
     }
 
     fn cache_module(&self, key: &str, module: Module) -> Result<Module, WasmError> {

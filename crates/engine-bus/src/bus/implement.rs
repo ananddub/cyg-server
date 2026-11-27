@@ -32,6 +32,8 @@ impl Bus {
             ownership: RingChannel::new(OWNERSHIP_CAP),
             seats: RingChannel::new(SEAT_CAP),
             stats: RingChannel::new(STAT_CAP),
+            webhooks: Channel::new(WEBHOOK_CAP),
+            webhook_replies: Channel::new(WEBHOOK_CAP),
             draining: Default::default(),
         })
     }

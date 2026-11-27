@@ -81,13 +81,20 @@ const ENTITY_5_IS_77: [u8; 11] = [1, 5, 0, 0, 0, 0, 1, 77, 0, 0, 0];
 fn late_joiner_snapshot_contains_unchanged_fields() {
     let mut room = room_from(&plain_config(), SYNC_WAT.as_bytes());
     room.call_on_create().unwrap();
+    room.set_server_time(1, 5_000);
     room.call_on_tick(1, 0.016).unwrap();
-    room.take_outbound();
+    // Changes say when they are from: `[time op][tick][server ms]`.
+    let sent = room.take_outbound();
+    assert_eq!(sent[0].data[1..12], ENTITY_5_IS_77);
+    assert_eq!(sent[0].data[12..], [11, 1, 0, 0, 0, 0x88, 0x13, 0, 0]);
 
-    let snapshot = room.state_snapshot();
-    assert_eq!(snapshot.len(), 1);
+    room.set_server_time(2, 5_017);
+    let snapshot = room.state_snapshot(1);
+    assert_eq!(snapshot.len(), 2);
+    assert_eq!(snapshot[1], [crate::TAG_SYNC_END]);
     assert_eq!(snapshot[0][0], 0x01);
-    assert_eq!(snapshot[0][1..], ENTITY_5_IS_77);
+    assert_eq!(snapshot[0][1..12], ENTITY_5_IS_77);
+    assert_eq!(snapshot[0][12..], [11, 2, 0, 0, 0, 0x99, 0x13, 0, 0]);
 }
 
 #[test]
@@ -261,4 +268,47 @@ fn rust_guest_builds_and_can_hold_a_seat() {
     assert_eq!(room.take_outbound()[0].data, b"hello");
     room.call_on_drop(1).unwrap();
     assert_eq!(room.take_reconnect_window(1), Some(15));
+
+    assert!(room.call_on_auth(1).unwrap());
+    room.set_join_data(2, r#"{"options":{"name":"forbidden"},"auth":null}"#);
+    assert!(!room.call_on_auth(2).unwrap());
+    room.call_on_webhook(9, 200, b"hi").unwrap();
+    assert_eq!(room.take_outbound()[0].data, [9, 200, b'h', b'i']);
+}
+
+#[test]
+fn a_command_is_compensated_for_the_time_it_waited() {
+    // `on_command` broadcasts where entity 1, at x = tick, is rewound to.
+    let wat = r#"
+        (module
+          (import "env" "host_broadcast" (func $bcast (param i32 i32 i32)))
+          (import "env" "host_rewind_record" (func $record (param i32 f32 f32 f32)))
+          (import "env" "host_rewind_at_rtt"
+            (func $rewound (param i32 i32 f32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (func (export "alloc") (param i32) (result i32) (i32.const 512))
+          (func (export "on_tick") (param i32 f32)
+            (call $record (i32.const 1) (f32.convert_i32_s (local.get 0))
+              (f32.const 0) (f32.const 0)))
+          (func (export "on_command") (param i32 i32 i32 i32)
+            (drop (call $rewound (i32.const 1) (local.get 0) (f32.const 100) (i32.const 0)))
+            (call $bcast (i32.const 1) (i32.const 0) (i32.const 4))))
+    "#;
+    let mut config = plain_config();
+    config.features.rewind = true;
+    let mut room = room_from(&config, wat.as_bytes());
+    for tick in 1..=60 {
+        room.call_on_tick(tick, 0.01).unwrap();
+    }
+    let mut rewound = |waited_ms: f32| {
+        room.call_on_command(1, 1, b"x", waited_ms).unwrap();
+        let sent = room.take_outbound();
+        f32::from_le_bytes(sent[0].data[..4].try_into().unwrap())
+    };
+    // 100 ticks a second: 100 ms of waiting is ten ticks.
+    assert_eq!(rewound(0.0), 60.0);
+    assert_eq!(rewound(100.0), 50.0);
+    // The limit on rewinding still applies, and the wait does not linger.
+    assert_eq!(rewound(10_000.0), 10.0);
+    assert_eq!(rewound(0.0), 60.0);
 }

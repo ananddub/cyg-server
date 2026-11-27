@@ -16,7 +16,8 @@ function message(kind, payload) {
   return out;
 }
 
-test("seat reservation keeps room path and token", () => {
+test("seat reservation keeps room path and token", async () => {
+  await loadCygWasm();
   const url = seatWsUrl("ws://example.test:3000", {
     wsPort: 8081,
     wsPath: "/ws/arena_1",

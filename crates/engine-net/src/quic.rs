@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
 use quinn_proto::crypto::rustls::QuicServerConfig;
@@ -68,7 +68,12 @@ pub struct QuicEngine {
 impl QuicEngine {
     pub fn server_self_signed(san: &str) -> Result<Self, NetError> {
         let server_cfg = generate_self_signed_server_config(san)?;
-        Ok(Self::server(EndpointConfig::default(), server_cfg))
+        let mut endpoint = EndpointConfig::default();
+        // The port is shared with other protocols, told apart by their first
+        // byte. Clients must keep setting the bit that marks QUIC (RFC 9287
+        // otherwise lets them vary it).
+        endpoint.grease_quic_bit(false);
+        Ok(Self::server(endpoint, server_cfg))
     }
 
     pub fn server(endpoint_config: EndpointConfig, server_config: ServerConfig) -> Self {
@@ -139,6 +144,15 @@ impl QuicEngine {
             self.drain_conn_events(handle, now, &mut events);
         }
         events
+    }
+
+    /// The round trip the connection has measured, and a ping to be acknowledged
+    /// so that the figure stays current. Sent by the next [`Self::tick`].
+    pub fn probe(&mut self, handle: ConnectionHandle) -> Option<Duration> {
+        let connection = self.connections.get_mut(&handle)?;
+        let rtt = connection.rtt();
+        connection.ping();
+        Some(rtt)
     }
 
     /// Close a connection; its state is released once the peer had time to hear it.

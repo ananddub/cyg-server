@@ -68,6 +68,21 @@ pub fn audit_secrets(cfg: &GameConfig) -> Vec<SecretIssue> {
         ("control.session.server_key", cfg.control.session.server_key.as_str()),
     ];
 
+    // Unset means token checks are off; a short secret would be guessable.
+    if !cfg.auth.jwt_secret.is_empty() && is_weak_or_placeholder(&cfg.auth.jwt_secret) {
+        issues.push(SecretIssue {
+            field: "auth.jwt_secret",
+            reason: "placeholder or shorter than 16 chars on non-loopback bind",
+        });
+    }
+
+    if !cfg.webhook.url.is_empty() && is_weak_or_placeholder(&cfg.webhook.secret) {
+        issues.push(SecretIssue {
+            field: "webhook.secret",
+            reason: "placeholder or shorter than 16 chars on non-loopback bind",
+        });
+    }
+
     for (field, val) in checks {
         if is_weak_or_placeholder(val) {
             issues.push(SecretIssue {

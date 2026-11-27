@@ -1,4 +1,5 @@
 pub const COMMAND_CAP: usize = 4096;
+pub const WEBHOOK_CAP: usize = 4096;
 
 /// Queued outbound frames beyond which unreliable ones are shed.
 pub const DELTA_SOFT_LIMIT: usize = 65_536;

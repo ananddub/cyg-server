@@ -66,3 +66,45 @@ fn raw_timed_payload_is_not_mistaken_for_a_framed_delta() {
         Some(ClientEvent::Timed { input_seq: 5, .. })
     ));
 }
+
+/// A state operation delayed by loss must not overwrite a newer one.
+#[test]
+fn reliable_udp_state_is_applied_in_send_order() {
+    use engine_webrtc_protocol::{FrameFlags, Opcode, encode_frame};
+    let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let mut client = ClientState::new();
+    client
+        .connect_udp(&server.local_addr().unwrap().to_string())
+        .unwrap();
+    client.send_input_net(false, 0, b"hello");
+    let mut buf = [0u8; 64];
+    let (_, peer) = server.recv_from(&mut buf).unwrap();
+
+    let mut scratch = bytes::BytesMut::new();
+    let mut frame = |seq: u16, kind: &str| {
+        let body = message(kind, b"");
+        encode_frame(
+            Opcode::Delta,
+            FrameFlags::RELIABLE.bits(),
+            seq,
+            0,
+            &body,
+            &mut scratch,
+        )
+    };
+    for packet in [frame(2, "second"), frame(3, "third"), frame(1, "first")] {
+        server.send_to(&packet, peer).unwrap();
+    }
+    let mut kinds = Vec::new();
+    for _ in 0..200 {
+        client.poll_net();
+        while let Some(ClientEvent::Message { kind, .. }) = client.pop_event() {
+            kinds.push(kind);
+        }
+        if kinds.len() == 3 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(kinds, ["first", "second", "third"]);
+}

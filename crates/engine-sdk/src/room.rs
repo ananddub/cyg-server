@@ -9,6 +9,12 @@ pub trait GameRoom: Default + 'static {
         None
     }
     fn on_create(&mut self, _ctx: &RoomContext) {}
+    /// Return `false` to refuse the player; runs before `on_join`.
+    fn on_auth(&mut self, _ctx: &RoomContext, _player_id: i32) -> bool {
+        true
+    }
+    /// Reply to [`RoomContext::webhook`]; `status` is `0` if none arrived.
+    fn on_webhook(&mut self, _ctx: &RoomContext, _request_id: i32, _status: i32, _body: &[u8]) {}
     fn on_join(&mut self, _ctx: &RoomContext, _player_id: i32) {}
     fn on_tick(&mut self, _ctx: &RoomContext, _tick: i32, _dt: f32) {}
     /// Optional Colyseus-style post-tick auto-sync hook invoked after `on_tick`.
@@ -22,6 +28,11 @@ pub trait GameRoom: Default + 'static {
     ) {
     }
     fn on_input(&mut self, _ctx: &RoomContext, _player_id: i32, _payload: &[u8]) {}
+    /// One numbered command of a player, at most one a tick unless they are
+    /// catching up. By default it is treated as an input.
+    fn on_command(&mut self, ctx: &RoomContext, player_id: i32, _number: u32, command: &[u8]) {
+        self.on_input(ctx, player_id, command);
+    }
     /// The player's connection was lost. Call
     /// [`RoomContext::allow_reconnection`] here to hold the seat.
     fn on_drop(&mut self, _ctx: &RoomContext, _player_id: i32) {}

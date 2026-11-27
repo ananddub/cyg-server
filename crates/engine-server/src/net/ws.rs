@@ -7,6 +7,9 @@ use tracing::{debug, info};
 use super::demux::PeerRoute;
 use super::state::{NetState, PeerKey, claim_token};
 
+/// WebSocket close code of a deliberate leave.
+const CLOSE_CONSENTED: u16 = 4000;
+
 /// Accept all pending non-blocking WebSocket TCP connections inside `cyg-net-mio`.
 pub(crate) fn accept_ws_connections(
     state: &mut NetState,
@@ -136,11 +139,15 @@ pub(crate) fn handle_ws_token(
             return;
         };
         ws.drain_messages_with(|b| msgs.push(b.to_vec()));
-        if !msgs.is_empty() {
+        if ws.take_activity() {
             entry.last_seen = now_ms;
+        }
+        if ws.peer_close_code() == Some(CLOSE_CONSENTED) {
+            entry.leaving = true;
         }
         ws.is_closed()
     };
+    state.measure_websocket(key, bus, now_ms);
     for raw in msgs {
         state.deliver(key, bus, default_room, Via::Browser, &raw, now_ms);
     }

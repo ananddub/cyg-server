@@ -22,6 +22,7 @@ fn mk_input(player_id: i64, seq: u16, via: Via) -> InputMsg {
         payload: bytes::Bytes::from(vec![seq as u8; 20]),
         arrival_ns: mono_ns(),
         via,
+        command: false,
     }
 }
 

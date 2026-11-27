@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use smart_default::SmartDefault;
 use strum::{AsRefStr, Display, EnumString};
 
+use crate::auth::AuthConfig;
 use crate::control::ControlConfig;
 use crate::lifecycle::LifecycleConfig;
 use crate::maps::BootMaps;
@@ -14,6 +15,7 @@ use crate::netcode::NetcodeConfig;
 use crate::security::Rotation;
 use crate::transports::TransportsConfig;
 use crate::watchdog::WatchdogConfig;
+use crate::webhook::WebhookConfig;
 
 pub const DEV_SEAT_SECRET: &str = "cyg-dev-seat-secret";
 
@@ -59,6 +61,9 @@ pub struct RoomVariantDef {
     pub tick_rate: Option<u32>,
     /// Matchmaking option keys used to group players into matching rooms.
     pub filter_by: Vec<String>,
+    /// Order in which `joinOrCreate` / `join` fill rooms: `"clients:desc"`,
+    /// `"clients:asc"` or `"<metadata key>:asc|desc"`. Oldest first by default.
+    pub sort_by: Vec<String>,
     /// Default options passed to room `on_create`.
     pub options: BTreeMap<String, serde_json::Value>,
 }
@@ -127,6 +132,8 @@ pub struct GameConfig {
     /// (`CYG_REQUIRE_SEAT_TICKET=true`).
     #[default = false]
     pub require_seat_ticket: bool,
+    pub auth: AuthConfig,
+    pub webhook: WebhookConfig,
 
     pub transports: TransportsConfig,
     pub watchdog: WatchdogConfig,
@@ -174,6 +181,7 @@ impl GameConfig {
         self.lifecycle.clamp();
         self.netcode.clamp();
         self.control.clamp();
+        self.webhook.clamp();
 
         for variant in self.rooms.values_mut() {
             if let Some(ref mut mc) = variant.max_clients {

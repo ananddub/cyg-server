@@ -1,5 +1,4 @@
 {
-  "entries": ["example.ts"],
   "targets": {
     "release": {
       "outFile": "build/example.wasm",

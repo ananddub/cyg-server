@@ -39,6 +39,63 @@ declare function _entitySetBool(entityId: i32, fieldId: i32, reliable: i32, val:
 @external("env", "host_entity_set_str")
 declare function _entitySetStr(entityId: i32, fieldId: i32, reliable: i32, ptr: usize, len: i32): void;
 
+@external("env", "host_entity_set_ref")
+declare function _entitySetRef(entityId: i32, fieldId: i32, flags: i32, refId: i32): void;
+
+@external("env", "host_map_declare")
+declare function _mapDeclare(id: i32): void;
+
+@external("env", "host_map_set")
+declare function _mapSet(id: i32, keyPtr: usize, keyLen: i32, kind: i32, ptr: usize, len: i32): void;
+
+@external("env", "host_map_remove")
+declare function _mapRemove(id: i32, keyPtr: usize, keyLen: i32): void;
+
+@external("env", "host_array_set")
+declare function _arraySet(id: i32, index: i32, kind: i32, ptr: usize, len: i32): void;
+
+@external("env", "host_array_truncate")
+declare function _arrayTruncate(id: i32, length: i32): void;
+
+@external("env", "host_set_root")
+declare function _setRoot(id: i32): void;
+
+@external("env", "host_interest_set")
+declare function _interestSet(id: i32, x: f32, y: f32): void;
+
+@external("env", "host_interest_observe")
+declare function _interestObserve(playerId: i32, x: f32, y: f32, radius: f32): void;
+
+@external("env", "host_interest_budget")
+declare function _interestBudget(bytes: i32): void;
+
+@external("env", "host_view_add")
+declare function _viewAdd(playerId: i32, id: i32): void;
+
+@external("env", "host_view_remove")
+declare function _viewRemove(playerId: i32, id: i32): void;
+
+@external("env", "host_view_has")
+declare function _viewHas(playerId: i32, id: i32): i32;
+
+@external("env", "host_room_type")
+declare function _roomType(outPtr: usize, maxLen: i32): i32;
+
+@external("env", "host_option")
+declare function _option(scope: i32, playerId: i32, keyPtr: usize, keyLen: i32, outPtr: usize, maxLen: i32): i32;
+
+@external("env", "host_set_metadata")
+declare function _setMetadata(ptr: usize, len: i32): void;
+
+@external("env", "host_set_private")
+declare function _setPrivate(value: i32): void;
+
+@external("env", "host_webhook")
+declare function _webhook(requestId: i32, eventPtr: usize, eventLen: i32, ptr: usize, len: i32): i32;
+
+@external("env", "host_set_unlisted")
+declare function _setUnlisted(value: i32): void;
+
 @external("env", "host_entity_flush")
 declare function _entityFlush(): void;
 
@@ -105,6 +162,9 @@ declare function _clientRtt(playerId: i32): f32;
 @external("env", "host_client_jitter")
 declare function _clientJitter(playerId: i32): f32;
 
+@external("env", "host_set_view_delay")
+declare function _setViewDelay(playerId: i32, delayMs: f32): void;
+
 @external("env", "host_rewind_record")
 declare function _rewindRecord(entityId: i32, x: f32, y: f32, z: f32): void;
 
@@ -116,6 +176,33 @@ declare function _rewindAtRtt(entityId: i32, playerId: i32, tickRate: f32, outPt
 
 @external("env", "host_rewind_remove")
 declare function _rewindRemove(entityId: i32): void;
+
+@external("env", "host_rewind_record_pose")
+declare function _rewindRecordPose(
+  entityId: i32, x: f32, y: f32, z: f32, qx: f32, qy: f32, qz: f32, qw: f32,
+): void;
+
+@external("env", "host_hitbox_sphere")
+declare function _hitboxSphere(entityId: i32, part: i32, x: f32, y: f32, z: f32, radius: f32): void;
+
+@external("env", "host_hitbox_box")
+declare function _hitboxBox(
+  entityId: i32, part: i32, x: f32, y: f32, z: f32, hx: f32, hy: f32, hz: f32,
+): void;
+
+@external("env", "host_hitbox_capsule")
+declare function _hitboxCapsule(
+  entityId: i32, part: i32, ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32, radius: f32,
+): void;
+
+@external("env", "host_hitbox_clear")
+declare function _hitboxClear(entityId: i32): void;
+
+@external("env", "host_rewind_raycast")
+declare function _rewindRaycast(
+  shooter: i32, ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32,
+  maxDistance: f32, ignore: i32, outPtr: usize,
+): i32;
 
 @external("env", "host_register_schema")
 declare function _registerSchema(ptr: usize, len: i32): void;
@@ -134,38 +221,93 @@ export function _registerSchemaDesc(desc: string): void {
   _registerSchema(changetype<usize>(buf), buf.byteLength);
 }
 
-// --- Schema & MapSchema (Colyseus-style State) ---
+// --- Schema, MapSchema, ArraySchema (Colyseus-style State) ---
 
 let _nextEntityId: i32 = 1;
 
-export class Schema {
+/** Anything replicated under its own id: a Schema object or a collection. */
+export class SyncNode {
   readonly _entityId: i32 = _nextEntityId++;
 
-  protected _syncI32(fieldId: u8, val: i32, reliable: bool): void {
-    _entitySetI32(this._entityId, <i32>fieldId, reliable ? 1 : 0, val);
-  }
-
-  protected _syncF32(fieldId: u8, val: f32, reliable: bool): void {
-    _entitySetF32(this._entityId, <i32>fieldId, reliable ? 1 : 0, val);
-  }
-
-  protected _syncBool(fieldId: u8, val: bool, reliable: bool): void {
-    _entitySetBool(this._entityId, <i32>fieldId, reliable ? 1 : 0, val ? 1 : 0);
-  }
-
-  protected _syncStr(fieldId: u8, val: string, reliable: bool): void {
-    const buf = String.UTF8.encode(val);
-    _entitySetStr(this._entityId, <i32>fieldId, reliable ? 1 : 0, changetype<usize>(buf), buf.byteLength);
-  }
-
+  /** Send the complete content again (after being attached to the state). */
   _syncAll(): void {}
 
+  /** Remove this node and everything it owns from the clients. */
   _remove(): void {
     _entityRemove(this._entityId);
   }
 }
 
-export class MapSchema<V extends Schema> {
+export class Schema extends SyncNode {
+  // `flags`: bit 0 = reliable, bit 1 = visible only through a client view.
+  protected _syncI32(fieldId: u8, val: i32, flags: i32): void {
+    _entitySetI32(this._entityId, <i32>fieldId, flags, val);
+  }
+
+  protected _syncF32(fieldId: u8, val: f32, flags: i32): void {
+    _entitySetF32(this._entityId, <i32>fieldId, flags, val);
+  }
+
+  protected _syncBool(fieldId: u8, val: bool, flags: i32): void {
+    _entitySetBool(this._entityId, <i32>fieldId, flags, val ? 1 : 0);
+  }
+
+  protected _syncStr(fieldId: u8, val: string, flags: i32): void {
+    const buf = String.UTF8.encode(val);
+    _entitySetStr(this._entityId, <i32>fieldId, flags, changetype<usize>(buf), buf.byteLength);
+  }
+
+  protected _syncRef(fieldId: u8, child: SyncNode, flags: i32): void {
+    _entitySetRef(this._entityId, <i32>fieldId, flags, child._entityId);
+  }
+}
+
+const _valueScratch = new ArrayBuffer(4);
+
+/** Send one collection element to the host as a map entry (`key`) or array slot. */
+function _putElement<T>(id: i32, key: string | null, index: i32, value: T): void {
+  let kind: i32 = 0;
+  let buf: ArrayBuffer = _valueScratch;
+  let len: i32 = 4;
+  const out = changetype<usize>(_valueScratch);
+  if (isString<T>()) {
+    kind = 4;
+    buf = String.UTF8.encode(changetype<string>(value));
+    len = buf.byteLength;
+  } else if (isReference<T>()) {
+    kind = 5;
+    store<i32>(out, changetype<SyncNode>(value)._entityId);
+  } else if (isBoolean<T>()) {
+    kind = 3;
+    store<u8>(out, <u8>(value ? 1 : 0));
+    len = 1;
+  } else if (isFloat<T>()) {
+    kind = 2;
+    store<f32>(out, <f32>value);
+  } else {
+    kind = 1;
+    store<i32>(out, <i32>value);
+  }
+  if (key !== null) {
+    const k = String.UTF8.encode(key);
+    _mapSet(id, changetype<usize>(k), k.byteLength, kind, changetype<usize>(buf), len);
+  } else {
+    _arraySet(id, index, kind, changetype<usize>(buf), len);
+  }
+  if (isReference<T>()) {
+    if (!isString<T>()) changetype<SyncNode>(value)._syncAll();
+  }
+}
+
+/** Remove the node behind a collection element, if it is one. */
+function _dropElement<T>(value: T): void {
+  if (isReference<T>()) {
+    if (!isString<T>()) changetype<SyncNode>(value)._remove();
+  }
+}
+
+/** String-keyed map of Schema objects, nested collections or primitive values. */
+export class MapSchema<V> extends SyncNode {
   private inner: Map<string, V> = new Map<string, V>();
 
   get size(): i32 {
@@ -176,34 +318,36 @@ export class MapSchema<V extends Schema> {
     return this.inner.has(key);
   }
 
-  get(key: string): V | null {
-    return this.inner.has(key) ? this.inner.get(key) : null;
+  /** The value for `key`; `null` / zero when absent. */
+  get(key: string): V {
+    if (this.inner.has(key)) return this.inner.get(key);
+    if (isReference<V>()) {
+      return changetype<V>(0);
+    } else {
+      return <V>0;
+    }
   }
 
   set(key: string, value: V): void {
     if (this.inner.has(key)) {
       const prev = this.inner.get(key);
-      if (prev._entityId != value._entityId) {
-        prev._remove();
-      }
+      if (prev != value) _dropElement<V>(prev);
     }
     this.inner.set(key, value);
-    value._syncAll();
+    _putElement<V>(this._entityId, key, 0, value);
   }
 
   delete(key: string): bool {
     if (!this.inner.has(key)) return false;
-    const prev = this.inner.get(key);
-    prev._remove();
+    _dropElement<V>(this.inner.get(key));
+    const k = String.UTF8.encode(key);
+    _mapRemove(this._entityId, changetype<usize>(k), k.byteLength);
     return this.inner.delete(key);
   }
 
   clear(): void {
-    const vals = this.inner.values();
-    for (let i = 0; i < vals.length; i++) {
-      vals[i]._remove();
-    }
-    this.inner.clear();
+    const keys = this.inner.keys();
+    for (let i = 0; i < keys.length; i++) this.delete(keys[i]);
   }
 
   keys(): string[] {
@@ -213,9 +357,24 @@ export class MapSchema<V extends Schema> {
   values(): V[] {
     return this.inner.values();
   }
+
+  _syncAll(): void {
+    _mapDeclare(this._entityId);
+    const keys = this.inner.keys();
+    for (let i = 0; i < keys.length; i++) {
+      _putElement<V>(this._entityId, keys[i], 0, this.inner.get(keys[i]));
+    }
+  }
+
+  _remove(): void {
+    const values = this.inner.values();
+    for (let i = 0; i < values.length; i++) _dropElement<V>(values[i]);
+    _entityRemove(this._entityId);
+  }
 }
 
-export class ArraySchema<T> {
+/** Ordered list of Schema objects, nested collections or primitive values. */
+export class ArraySchema<T> extends SyncNode {
   private inner: Array<T> = new Array<T>();
 
   get length(): i32 {
@@ -229,23 +388,115 @@ export class ArraySchema<T> {
 
   @operator("[]=")
   set(index: i32, value: T): void {
+    if (index < this.inner.length) {
+      const prev = this.inner[index];
+      if (prev != value) _dropElement<T>(prev);
+    }
     this.inner[index] = value;
+    _putElement<T>(this._entityId, null, index, value);
   }
 
   push(value: T): i32 {
-    return this.inner.push(value);
+    const length = this.inner.push(value);
+    _putElement<T>(this._entityId, null, length - 1, value);
+    return length;
   }
 
+  /** Remove and return the last element. A removed object can be added elsewhere. */
   pop(): T {
-    return this.inner.pop();
+    const value = this.inner.pop();
+    _arrayTruncate(this._entityId, this.inner.length);
+    _dropElement<T>(value);
+    return value;
+  }
+
+  removeAt(index: i32): T {
+    const value = this.inner[index];
+    this.inner.splice(index, 1);
+    for (let i = index; i < this.inner.length; i++) {
+      _putElement<T>(this._entityId, null, i, this.inner[i]);
+    }
+    _arrayTruncate(this._entityId, this.inner.length);
+    _dropElement<T>(value);
+    return value;
   }
 
   clear(): void {
+    for (let i = 0; i < this.inner.length; i++) _dropElement<T>(this.inner[i]);
     this.inner.length = 0;
+    _arrayTruncate(this._entityId, 0);
   }
 
+  /** A copy of the elements; changing it does not change the synced array. */
   toArray(): Array<T> {
-    return this.inner;
+    return this.inner.slice(0);
+  }
+
+  _syncAll(): void {
+    _arrayTruncate(this._entityId, this.inner.length);
+    for (let i = 0; i < this.inner.length; i++) {
+      _putElement<T>(this._entityId, null, i, this.inner[i]);
+    }
+  }
+
+  _remove(): void {
+    for (let i = 0; i < this.inner.length; i++) _dropElement<T>(this.inner[i]);
+    _entityRemove(this._entityId);
+  }
+}
+
+/** Read a host option value; `fallback` when it does not exist. */
+function _readOption(scope: i32, playerId: i32, key: string, fallback: string): string {
+  const k = String.UTF8.encode(key);
+  let buf = new Uint8Array(256);
+  let n = _option(scope, playerId, changetype<usize>(k), k.byteLength, buf.dataStart, buf.length);
+  if (n > buf.length) {
+    buf = new Uint8Array(n);
+    n = _option(scope, playerId, changetype<usize>(k), k.byteLength, buf.dataStart, buf.length);
+  }
+  if (n < 0) return fallback;
+  return String.UTF8.decodeUnsafe(buf.dataStart, n);
+}
+
+/** What a client may see of `.view()` fields. */
+export class ClientView {
+  constructor(private playerId: i32) {}
+
+  add(node: SyncNode): void {
+    _viewAdd(this.playerId, node._entityId);
+  }
+
+  remove(node: SyncNode): void {
+    _viewRemove(this.playerId, node._entityId);
+  }
+
+  has(node: SyncNode): bool {
+    return _viewHas(this.playerId, node._entityId) != 0;
+  }
+}
+
+/**
+ * Area of interest: players receive only the positioned objects near them. Place
+ * an object with `add` (again whenever it moves) and say where each player looks
+ * from with `observe`. A player with no `observe` sees no placed object.
+ */
+export class InterestCtx {
+  /** Place a synced object, normally a `Schema` held in a map. */
+  add(node: SyncNode, x: f32, y: f32): void {
+    _interestSet(node._entityId, x, y);
+  }
+
+  /** Where a client looks from; radius `0` uses `netcode.aoi.view_radius`. */
+  observe(client: Client, x: f32, y: f32, radius: f32 = 0.0): void {
+    _interestObserve(client.id, x, y, radius);
+  }
+
+  /**
+   * Bytes of `.unreliable()` fields of placed objects sent to each player per
+   * tick, nearest first; `0` sends every change. Reliable fields are always sent.
+   */
+  set budget(bytes: i32) {
+    _interestBudget(bytes);
   }
 }
 
@@ -327,6 +578,30 @@ export class Client {
     this.sessionId = id.toString();
   }
 
+  get view(): ClientView {
+    return new ClientView(this.id);
+  }
+
+  /** A join option the client sent to matchmaking, as text. */
+  option(key: string, fallback: string = ""): string {
+    return _readOption(1, this.id, key, fallback);
+  }
+
+  /** A claim of the verified identity token (for example `"sub"`). */
+  auth(key: string, fallback: string = ""): string {
+    return _readOption(2, this.id, key, fallback);
+  }
+
+  /** All join options as JSON, or `""`. */
+  get optionsJson(): string {
+    return _readOption(1, this.id, "", "");
+  }
+
+  /** All identity claims as JSON, or `""` for an anonymous client. */
+  get authJson(): string {
+    return _readOption(2, this.id, "", "");
+  }
+
   send<T = Uint8Array>(type: string, data: T): void {
     const k = String.UTF8.encode(type);
     if (isString<T>()) {
@@ -352,6 +627,14 @@ export class Client {
 
   get jitter(): f32 {
     return _clientJitter(this.id);
+  }
+
+  /**
+   * How far behind the server this player draws others, in milliseconds (their
+   * interpolation delay). Lag compensation adds it to the round trip.
+   */
+  set viewDelay(ms: f32) {
+    _setViewDelay(this.id, ms);
   }
 
   leave(): void {
@@ -439,6 +722,19 @@ export class RewindPos {
 }
 
 const _rewindScratch = new Float32Array(3);
+const _hitScratch = new ArrayBuffer(24);
+
+/** What a ray struck. */
+export class RayHit {
+  found: bool = false;
+  entityId: i32 = 0;
+  /** The number the hitbox was given, for instance the head's. */
+  part: i32 = 0;
+  distance: f32 = 0;
+  x: f32 = 0;
+  y: f32 = 0;
+  z: f32 = 0;
+}
 
 export class RewindCtx {
   record(client: Client, x: f32, y: f32, z: f32 = 0.0): void {
@@ -482,6 +778,74 @@ export class RewindCtx {
   removeId(entityId: i32): void {
     _rewindRemove(entityId);
   }
+
+  /** Record a position and orientation (a quaternion) for this tick. */
+  recordPose(entityId: i32, x: f32, y: f32, z: f32, qx: f32, qy: f32, qz: f32, qw: f32): void {
+    _rewindRecordPose(entityId, x, y, z, qx, qy, qz, qw);
+  }
+
+  /** `recordPose` for a 3D entity turned `yaw` radians about +Y. */
+  recordYaw(entityId: i32, x: f32, y: f32, z: f32, yaw: f32): void {
+    _rewindRecordPose(entityId, x, y, z, 0.0, Mathf.sin(yaw / 2.0), 0.0, Mathf.cos(yaw / 2.0));
+  }
+
+  /** `recordPose` for a 2D entity in the x-y plane, turned `angle` radians. */
+  recordAngle(entityId: i32, x: f32, y: f32, angle: f32): void {
+    _rewindRecordPose(entityId, x, y, 0.0, 0.0, 0.0, Mathf.sin(angle / 2.0), Mathf.cos(angle / 2.0));
+  }
+
+  /**
+   * Give an entity a ball that `raycast` can hit, centred at `(x, y, z)` from the
+   * entity's position, turning with it. Add shapes once, at most 16 an entity.
+   */
+  hitSphere(entityId: i32, part: i32, radius: f32, x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0): void {
+    _hitboxSphere(entityId, part, x, y, z, radius);
+  }
+
+  /** A box with these half sizes, aligned with the entity's own axes. */
+  hitBox(
+    entityId: i32, part: i32, halfX: f32, halfY: f32, halfZ: f32,
+    x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0,
+  ): void {
+    _hitboxBox(entityId, part, x, y, z, halfX, halfY, halfZ);
+  }
+
+  /** Everything within `radius` of the segment from `a` to `b`. */
+  hitCapsule(
+    entityId: i32, part: i32, ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32, radius: f32,
+  ): void {
+    _hitboxCapsule(entityId, part, ax, ay, az, bx, by, bz, radius);
+  }
+
+  clearHitboxes(entityId: i32): void {
+    _hitboxClear(entityId);
+  }
+
+  /**
+   * The nearest hit of a ray, with every entity where `shooter` saw it when they
+   * acted (their round trip, view delay and time in the command queue). The
+   * shooter's own entity (`shooter.id`) is passed through unless `ignore` names
+   * another. Walls are not included: pass the distance to the nearest as
+   * `maxDistance`.
+   */
+  raycast(
+    shooter: Client, ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32,
+    maxDistance: f32 = 10000.0, ignore: i32 = i32.MIN_VALUE,
+  ): RayHit {
+    const hit = new RayHit();
+    const out = changetype<usize>(_hitScratch);
+    const skip = ignore == i32.MIN_VALUE ? shooter.id : ignore;
+    if (_rewindRaycast(shooter.id, ox, oy, oz, dx, dy, dz, maxDistance, skip, out) != 0) {
+      hit.found = true;
+      hit.entityId = load<i32>(out);
+      hit.part = load<i32>(out, 4);
+      hit.distance = load<f32>(out, 8);
+      hit.x = load<f32>(out, 12);
+      hit.y = load<f32>(out, 16);
+      hit.z = load<f32>(out, 20);
+    }
+    return hit;
+  }
 }
 
 export class NavCtx {
@@ -520,12 +884,29 @@ export class VoiceCtx {
   }
 }
 
+/** Handles a backend reply; `status` is `0` when none arrived. */
+export type WebhookHandler = (room: Room, status: i32, body: string) => void;
+
+/** `text` as a quoted JSON string. */
+export function jsonString(text: string): string {
+  let out = '"';
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c == 34) out += '\\"';
+    else if (c == 92) out += "\\\\";
+    else if (c < 32) out += "\\u" + c.toString(16).padStart(4, "0");
+    else out += String.fromCharCode(c);
+  }
+  return out + '"';
+}
+
 export class RoomCtx {
   readonly log: LogCtx = new LogCtx();
   readonly rng: RngCtx = new RngCtx();
   readonly spatial: SpatialCtx = new SpatialCtx();
   readonly physics: PhysicsCtx = new PhysicsCtx();
   readonly rewind: RewindCtx = new RewindCtx();
+  readonly interest: InterestCtx = new InterestCtx();
   readonly nav: NavCtx = new NavCtx();
   readonly voice: VoiceCtx = new VoiceCtx();
 
@@ -626,6 +1007,42 @@ export class Room {
   protected clients: Map<i32, Client> = new Map<i32, Client>();
   private msgHandlers: Map<string, MessageHandler> = new Map<string, MessageHandler>();
   private plugins: Array<RoomPlugin> = new Array<RoomPlugin>();
+  private webhooks: Map<i32, WebhookHandler> = new Map<i32, WebhookHandler>();
+  private nextWebhookId: i32 = 1;
+
+  /**
+   * Send `data` (JSON or text) to the backend webhook as `event`.
+   * Returns `false` if webhooks are off or too many are in progress.
+   */
+  request(event: string, data: string = "", handler: WebhookHandler | null = null): bool {
+    const id = this.nextWebhookId++;
+    const e = String.UTF8.encode(event);
+    const d = String.UTF8.encode(data);
+    if (_webhook(id, changetype<usize>(e), e.byteLength, changetype<usize>(d), d.byteLength) == 0) {
+      return false;
+    }
+    if (handler !== null) this.webhooks.set(id, handler);
+    return true;
+  }
+
+  /** Ask the backend to store `valueJson` under `key` (event `"save"`). */
+  save(key: string, valueJson: string, handler: WebhookHandler | null = null): bool {
+    return this.request("save", `{"key":${jsonString(key)},"value":${valueJson}}`, handler);
+  }
+
+  /** Ask the backend for the value of `key` (event `"load"`). */
+  load(key: string, handler: WebhookHandler): bool {
+    return this.request("load", `{"key":${jsonString(key)}}`, handler);
+  }
+
+  /** @internal */
+  _handleWebhook(id: i32, status: i32, body: string): void {
+    if (this.webhooks.has(id)) {
+      const handler = this.webhooks.get(id);
+      this.webhooks.delete(id);
+      handler(this, status, body);
+    }
+  }
 
   get roomId(): string {
     return _readHostRoomId();
@@ -636,12 +1053,59 @@ export class Room {
     return this;
   }
 
+  /** The matchmaking type this room was created as. */
+  get roomType(): string {
+    const buf = new Uint8Array(128);
+    const n = _roomType(buf.dataStart, 128);
+    return n > 0 ? String.UTF8.decodeUnsafe(buf.dataStart, min(n, 128)) : "";
+  }
+
+  /** A room creation option, as text. */
+  option(key: string, fallback: string = ""): string {
+    return _readOption(0, 0, key, fallback);
+  }
+
+  /** Publish JSON metadata with the room listing (usable in `sort_by`). */
+  setMetadata(json: string): void {
+    const buf = String.UTF8.encode(json);
+    _setMetadata(changetype<usize>(buf), buf.byteLength);
+  }
+
+  /** Hide from listings and matchmaking; joinable by id only. */
+  setPrivate(value: bool = true): void {
+    _setPrivate(value ? 1 : 0);
+  }
+
+  /** Hide from listings while still being matched. */
+  setUnlisted(value: bool = true): void {
+    _setUnlisted(value ? 1 : 0);
+  }
+
+  /** Overridden by the transform for rooms with a `state` field. */
+  _rootState(): SyncNode | null {
+    return null;
+  }
+
   onCreate(): void {}
+  /** Return `false` to refuse the player; runs before `onJoin`. */
+  onAuth(_client: Client): bool {
+    return true;
+  }
   onJoin(_client: Client): void {}
   onDrop(_client: Client): void {}
   onReconnect(_client: Client): void {}
   onTick(_tick: i32, _dt: f32): void {}
   onInput(_client: Client, _msg: Reader): void {}
+
+  /**
+   * One numbered command of a player (`room.sendCommand` on the client), before
+   * `onTick`. At most one a tick arrives unless the player is catching up, so a
+   * command should move the player by one tick's worth. By default it is handed
+   * to `onInput`.
+   */
+  onCommand(client: Client, command: Reader, number: u32): void {
+    this.onInput(client, command);
+  }
   onLeave(_client: Client): void {}
   onDispose(): void {}
 
@@ -694,6 +1158,11 @@ export class Room {
     this.onCreate();
     for (let i = 0; i < this.plugins.length; i++) {
       this.plugins[i].onCreate(this);
+    }
+    const root = this._rootState();
+    if (root !== null) {
+      _setRoot(root._entityId);
+      root._syncAll();
     }
   }
 
@@ -753,6 +1222,13 @@ export class Room {
   }
 
   /** @internal */
+  _dispatchCommand(id: i32, number: u32, ptr: usize, len: i32): void {
+    const client = this.clients.has(id) ? this.clients.get(id) : new Client(id);
+    const bytes = new Uint8Array(len);
+    memory.copy(bytes.dataStart, ptr, len);
+    this.onCommand(client, new Reader(bytes), number);
+  }
+
   _dispatchInput(id: i32, ptr: usize, len: i32): void {
     const client = this.clients.has(id) ? this.clients.get(id) : new Client(id);
     const bytes = new Uint8Array(len);
@@ -855,7 +1331,7 @@ export function mountRoom(room: Room): void {
   _activeRoom = room;
 }
 
-// The host asks for an input buffer before every `on_input`. One buffer is reused
+// The host asks for an input buffer before every `on_input` and `on_command`. One buffer is reused
 // (grown geometrically) so input traffic never accumulates allocations.
 let _inputBuf: usize = 0;
 let _inputCap: i32 = 0;
@@ -874,7 +1350,12 @@ export function alloc(len: i32): usize {
 export function on_create(): void {
   if (_activeRoom === null && _roomDefs.size > 0) {
     const id = _readHostRoomId();
-    if (_roomDefs.has(id)) {
+    const typeBuf = new Uint8Array(128);
+    const typeLen = _roomType(typeBuf.dataStart, 128);
+    const type = typeLen > 0 ? String.UTF8.decodeUnsafe(typeBuf.dataStart, min(typeLen, 128)) : "";
+    if (_roomDefs.has(type)) {
+      _activeRoom = _roomDefs.get(type)();
+    } else if (_roomDefs.has(id)) {
       _activeRoom = _roomDefs.get(id)();
     } else {
       const sep = id.indexOf("_") >= 0 ? id.indexOf("_") : id.indexOf(":");
@@ -890,12 +1371,26 @@ export function on_create(): void {
   if (_activeRoom !== null) (_activeRoom as Room)._handleCreate();
 }
 
+export function on_auth(id: i32): i32 {
+  if (_activeRoom === null) return 1;
+  return (_activeRoom as Room).onAuth(new Client(id)) ? 1 : 0;
+}
+
+export function on_webhook(id: i32, status: i32, ptr: usize, len: i32): void {
+  const body = len > 0 ? String.UTF8.decodeUnsafe(ptr, len) : "";
+  if (_activeRoom !== null) (_activeRoom as Room)._handleWebhook(id, status, body);
+}
+
 export function on_join(id: i32): void {
   if (_activeRoom !== null) (_activeRoom as Room)._handleJoin(id);
 }
 
 export function on_tick(tick: i32, dt: f32): void {
   if (_activeRoom !== null) (_activeRoom as Room)._handleTick(tick, dt);
+}
+
+export function on_command(id: i32, number: u32, ptr: usize, len: i32): void {
+  if (_activeRoom !== null) (_activeRoom as Room)._dispatchCommand(id, number, ptr, len);
 }
 
 export function on_input(id: i32, ptr: usize, len: i32): void {

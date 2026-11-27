@@ -78,6 +78,7 @@ unsafe extern "C" {
     fn host_clock_ms() -> f64;
     fn host_client_rtt(player_id: i32) -> f32;
     fn host_client_jitter(player_id: i32) -> f32;
+    fn host_set_view_delay(player_id: i32, delay_ms: f32);
     fn host_rewind_record(entity_id: i32, x: f32, y: f32, z: f32);
     fn host_rewind_sample(entity_id: i32, target_tick: f32, out_ptr: *mut f32) -> i32;
     fn host_rewind_at_rtt(
@@ -87,7 +88,67 @@ unsafe extern "C" {
         out_ptr: *mut f32,
     ) -> i32;
     fn host_rewind_remove(entity_id: i32);
+    fn host_rewind_record_pose(
+        entity_id: i32,
+        x: f32,
+        y: f32,
+        z: f32,
+        qx: f32,
+        qy: f32,
+        qz: f32,
+        qw: f32,
+    );
+    fn host_hitbox_sphere(entity_id: i32, part: i32, x: f32, y: f32, z: f32, radius: f32);
+    fn host_hitbox_box(
+        entity_id: i32,
+        part: i32,
+        x: f32,
+        y: f32,
+        z: f32,
+        half_x: f32,
+        half_y: f32,
+        half_z: f32,
+    );
+    fn host_hitbox_capsule(
+        entity_id: i32,
+        part: i32,
+        ax: f32,
+        ay: f32,
+        az: f32,
+        bx: f32,
+        by: f32,
+        bz: f32,
+        radius: f32,
+    );
+    fn host_hitbox_clear(entity_id: i32);
+    fn host_rewind_raycast(
+        shooter: i32,
+        ox: f32,
+        oy: f32,
+        oz: f32,
+        dx: f32,
+        dy: f32,
+        dz: f32,
+        max_distance: f32,
+        ignore: i32,
+        out_ptr: *mut u32,
+    ) -> i32;
     fn host_register_schema(ptr: *const u8, len: i32);
+    fn host_option(
+        scope: i32,
+        player_id: i32,
+        key_ptr: *const u8,
+        key_len: i32,
+        out_ptr: *mut u8,
+        max_len: i32,
+    ) -> i32;
+    fn host_webhook(
+        request_id: i32,
+        event_ptr: *const u8,
+        event_len: i32,
+        ptr: *const u8,
+        len: i32,
+    ) -> i32;
     fn host_allow_reconnection(player_id: i32, seconds: i32);
     fn host_physics_position(entity_id: i32, out_ptr: *mut f32) -> i32;
     fn host_physics3d_position(entity_id: i32, out_ptr: *mut f32) -> i32;
@@ -164,6 +225,7 @@ mod stubs {
     pub(super) unsafe fn host_client_jitter(_: i32) -> f32 {
         0.0
     }
+    pub(super) unsafe fn host_set_view_delay(_: i32, _: f32) {}
     pub(super) unsafe fn host_rewind_record(_: i32, _: f32, _: f32, _: f32) {}
     pub(super) unsafe fn host_rewind_sample(_: i32, _: f32, _: *mut f32) -> i32 {
         0
@@ -172,7 +234,74 @@ mod stubs {
         0
     }
     pub(super) unsafe fn host_rewind_remove(_: i32) {}
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn host_rewind_record_pose(
+        _: i32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+    ) {
+    }
+    pub(super) unsafe fn host_hitbox_sphere(_: i32, _: i32, _: f32, _: f32, _: f32, _: f32) {}
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn host_hitbox_box(
+        _: i32,
+        _: i32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+    ) {
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn host_hitbox_capsule(
+        _: i32,
+        _: i32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+    ) {
+    }
+    pub(super) unsafe fn host_hitbox_clear(_: i32) {}
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn host_rewind_raycast(
+        _: i32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: i32,
+        _: *mut u32,
+    ) -> i32 {
+        0
+    }
     pub(super) unsafe fn host_register_schema(_: *const u8, _: i32) {}
+    pub(super) unsafe fn host_option(
+        _: i32,
+        _: i32,
+        _: *const u8,
+        _: i32,
+        _: *mut u8,
+        _: i32,
+    ) -> i32 {
+        -1
+    }
+    pub(super) unsafe fn host_webhook(_: i32, _: *const u8, _: i32, _: *const u8, _: i32) -> i32 {
+        0
+    }
     pub(super) unsafe fn host_allow_reconnection(_: i32, _: i32) {}
     pub(super) unsafe fn host_physics_position(_: i32, _: *mut f32) -> i32 {
         0
@@ -384,6 +513,11 @@ pub fn client_jitter(player_id: i32) -> f32 {
 }
 
 #[inline]
+pub fn set_view_delay(player_id: i32, delay_ms: f32) {
+    unsafe { host_set_view_delay(player_id, delay_ms) };
+}
+
+#[inline]
 pub fn rewind_record(entity_id: i32, x: f32, y: f32, z: f32) {
     unsafe { host_rewind_record(entity_id, x, y, z) };
 }
@@ -411,6 +545,92 @@ pub fn rewind_at_rtt(entity_id: i32, player_id: i32, tick_rate: f32) -> Option<[
 #[inline]
 pub fn rewind_remove(entity_id: i32) {
     unsafe { host_rewind_remove(entity_id) };
+}
+
+/// A shape rays can hit, in the entity's own space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HitShape {
+    Sphere { center: [f32; 3], radius: f32 },
+    /// Aligned with the entity's axes.
+    Box { center: [f32; 3], half: [f32; 3] },
+    /// Everything within `radius` of the segment from `a` to `b`.
+    Capsule { a: [f32; 3], b: [f32; 3], radius: f32 },
+}
+
+/// What a rewound ray struck.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RewindHit {
+    pub entity_id: i32,
+    pub part: i32,
+    pub distance: f32,
+    pub point: [f32; 3],
+}
+
+#[inline]
+pub fn rewind_record_pose(entity_id: i32, position: [f32; 3], rotation: [f32; 4]) {
+    let [x, y, z] = position;
+    let [qx, qy, qz, qw] = rotation;
+    unsafe { host_rewind_record_pose(entity_id, x, y, z, qx, qy, qz, qw) };
+}
+
+#[inline]
+pub fn add_hitbox(entity_id: i32, part: i32, shape: HitShape) {
+    unsafe {
+        match shape {
+            HitShape::Sphere {
+                center: [x, y, z],
+                radius,
+            } => host_hitbox_sphere(entity_id, part, x, y, z, radius),
+            HitShape::Box {
+                center: [x, y, z],
+                half: [hx, hy, hz],
+            } => host_hitbox_box(entity_id, part, x, y, z, hx, hy, hz),
+            HitShape::Capsule {
+                a: [ax, ay, az],
+                b: [bx, by, bz],
+                radius,
+            } => host_hitbox_capsule(entity_id, part, ax, ay, az, bx, by, bz, radius),
+        }
+    }
+}
+
+#[inline]
+pub fn clear_hitboxes(entity_id: i32) {
+    unsafe { host_hitbox_clear(entity_id) };
+}
+
+/// The nearest hit with every entity where `shooter` saw it (`0`: where it is
+/// now), passing through entity `ignore`.
+pub fn rewind_raycast(
+    shooter: i32,
+    origin: [f32; 3],
+    direction: [f32; 3],
+    max_distance: f32,
+    ignore: i32,
+) -> Option<RewindHit> {
+    let [ox, oy, oz] = origin;
+    let [dx, dy, dz] = direction;
+    let mut out = [0u32; 6];
+    let hit = unsafe {
+        host_rewind_raycast(
+            shooter,
+            ox,
+            oy,
+            oz,
+            dx,
+            dy,
+            dz,
+            max_distance,
+            ignore,
+            out.as_mut_ptr(),
+        )
+    };
+    (hit != 0).then(|| RewindHit {
+        entity_id: out[0] as i32,
+        part: out[1] as i32,
+        distance: f32::from_bits(out[2]),
+        point: [out[3], out[4], out[5]].map(f32::from_bits),
+    })
 }
 
 #[inline]
@@ -456,4 +676,52 @@ pub fn physics_position(entity_id: i32) -> Option<[f32; 2]> {
 pub fn physics3d_position(entity_id: i32) -> Option<[f32; 3]> {
     let mut out = [0.0f32; 3];
     (unsafe { host_physics3d_position(entity_id, out.as_mut_ptr()) } != 0).then_some(out)
+}
+
+/// Which object [`option`] reads.
+#[derive(Debug, Clone, Copy)]
+pub enum OptionScope {
+    /// Room creation options.
+    Room = 0,
+    /// A player's join options.
+    Join = 1,
+    /// A player's verified identity claims.
+    Auth = 2,
+}
+
+/// One value as text (an empty `key` returns the whole object as JSON).
+pub fn option(scope: OptionScope, player_id: i32, key: &str) -> Option<String> {
+    let mut buf = vec![0u8; 256];
+    loop {
+        let len = unsafe {
+            host_option(
+                scope as i32,
+                player_id,
+                key.as_ptr(),
+                key.len() as i32,
+                buf.as_mut_ptr(),
+                buf.len() as i32,
+            )
+        };
+        let len = usize::try_from(len).ok()?;
+        if len <= buf.len() {
+            buf.truncate(len);
+            return String::from_utf8(buf).ok();
+        }
+        buf.resize(len, 0);
+    }
+}
+
+/// Send `data` (JSON or text) to the backend webhook. The reply reaches
+/// `GameRoom::on_webhook` with the same `request_id`. `false` if refused.
+pub fn webhook(request_id: i32, event: &str, data: &str) -> bool {
+    unsafe {
+        host_webhook(
+            request_id,
+            event.as_ptr(),
+            event.len() as i32,
+            data.as_ptr(),
+            data.len() as i32,
+        ) != 0
+    }
 }

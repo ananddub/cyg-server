@@ -6,7 +6,7 @@ use crate::init::{
     frames::{InputMsg, OutFrame, PeerId, SimEvent},
     msg::{
         MapReload, MatchFinished, RoomOwnership, RoomSnapshot, SeatUpdate, SettingsReload,
-        SimCommand, SnapshotFetch, StatWrite, VoiceCommand, WasmReload,
+        SimCommand, SnapshotFetch, StatWrite, VoiceCommand, WasmReload, WebhookReply, WebhookRequest,
     },
 };
 
@@ -27,5 +27,7 @@ pub struct Bus {
     pub ownership: RingChannel<RoomOwnership>,
     pub seats: RingChannel<SeatUpdate>,
     pub stats: RingChannel<StatWrite>,
+    pub webhooks: Channel<WebhookRequest>,
+    pub webhook_replies: Channel<WebhookReply>,
     pub draining: CachePadded<AtomicBool>,
 }

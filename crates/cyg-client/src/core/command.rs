@@ -1,0 +1,117 @@
+//! Numbered player commands: what the player did in one client tick. They are
+//! sent unreliably, each frame repeating those not yet acknowledged, and the
+//! server answers with the number it has processed up to.
+
+use std::collections::VecDeque;
+
+use engine_webrtc_protocol::{MAX_COMMAND_BYTES, MAX_COMMANDS_PER_FRAME, encode_commands};
+use smallvec::SmallVec;
+
+use super::protocol::OPCODE_COMMAND;
+use super::{ClientEvent, ClientState};
+
+/// Unacknowledged commands remembered, two seconds at 60 a second.
+const MAX_PENDING: usize = 128;
+/// Commands a frame repeats unless told otherwise.
+const DEFAULT_REDUNDANCY: usize = 6;
+
+pub(super) struct Commands {
+    /// Number of the latest command; they keep counting across reconnections.
+    latest: u32,
+    /// Not yet acknowledged, oldest first, with consecutive numbers.
+    pending: VecDeque<(u32, Vec<u8>)>,
+    redundancy: usize,
+    /// `(number, server tick)` of the latest acknowledgement.
+    acked: Option<(u32, u32)>,
+}
+
+impl Default for Commands {
+    fn default() -> Self {
+        Self {
+            latest: 0,
+            pending: VecDeque::new(),
+            redundancy: DEFAULT_REDUNDANCY,
+            acked: None,
+        }
+    }
+}
+
+impl Commands {
+    /// A new connection starts without a backlog.
+    pub fn clear(&mut self) {
+        self.pending.clear();
+        self.acked = None;
+    }
+}
+
+impl ClientState {
+    /// Add the next command and encode the frame to send. Call it once per client
+    /// tick, at the server's tick rate: the server processes one a tick. `None`
+    /// if the command is longer than [`MAX_COMMAND_BYTES`].
+    pub fn command(&mut self, data: &[u8]) -> Option<SmallVec<[u8; 256]>> {
+        if data.len() > MAX_COMMAND_BYTES {
+            return None;
+        }
+        let commands = &mut self.commands;
+        commands.latest = commands.latest.checked_add(1)?;
+        if commands.pending.len() >= MAX_PENDING {
+            commands.pending.pop_front();
+        }
+        commands.pending.push_back((commands.latest, data.to_vec()));
+
+        let count = commands.redundancy.min(commands.pending.len());
+        let skip = commands.pending.len() - count;
+        let first = commands.pending[skip].0;
+        let mut body = Vec::new();
+        let repeated = commands.pending.range(skip..).map(|(_, data)| &data[..]);
+        encode_commands(&mut body, first, repeated);
+        let seq = self.next_seq();
+        Some(Self::encode_frame(OPCODE_COMMAND, 0, seq, 0, &body))
+    }
+
+    /// How many commands each frame carries: the new one and those before it that
+    /// are not acknowledged (6, at most [`MAX_COMMANDS_PER_FRAME`]).
+    pub fn set_command_redundancy(&mut self, count: usize) {
+        self.commands.redundancy = count.clamp(1, MAX_COMMANDS_PER_FRAME);
+    }
+
+    /// The number of the latest command; `0` before the first.
+    pub fn last_command(&self) -> u32 {
+        self.commands.latest
+    }
+
+    /// `(number, server tick)`: the state of that tick reflects every command up
+    /// to that number.
+    pub fn command_ack(&self) -> Option<(u32, u32)> {
+        self.commands.acked
+    }
+
+    /// Commands the server has not acknowledged, oldest first: what a prediction
+    /// replays on top of the server's state.
+    pub fn pending_commands(&self) -> impl ExactSizeIterator<Item = (u32, &[u8])> {
+        self.commands
+            .pending
+            .iter()
+            .map(|(number, data)| (*number, &data[..]))
+    }
+
+    pub(super) fn acknowledge_commands(&mut self, number: u32, tick: u32) {
+        // Acknowledgements of commands never sent are nonsense; older ones stale.
+        let stale = self.commands.acked.is_some_and(|(last, _)| number < last);
+        if stale || number > self.commands.latest {
+            return;
+        }
+        self.commands.acked = Some((number, tick));
+        while self
+            .commands
+            .pending
+            .front()
+            .is_some_and(|&(pending, _)| pending <= number)
+        {
+            self.commands.pending.pop_front();
+        }
+        // The state of that tick came first: it answers these commands.
+        self.capture_server_values();
+        self.push_event(ClientEvent::CommandAck { number, tick });
+    }
+}

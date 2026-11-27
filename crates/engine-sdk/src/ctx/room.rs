@@ -1,6 +1,9 @@
 use crate::abi::{
     client_jitter, client_rtt, clock_ms, clock_ticks, finish_match, host_random_u32, kick_player,
-    rewind_at_rtt, rewind_record, rewind_remove, rewind_sample, room_id,
+    rewind_at_rtt, rewind_record, rewind_remove, rewind_sample, room_id, set_view_delay,
+};
+use crate::abi::{
+    HitShape, RewindHit, add_hitbox, clear_hitboxes, rewind_raycast, rewind_record_pose,
 };
 use crate::ctx::{NavCtx, NetCtx, Physics2dCtx, Physics3dCtx, Spatial2dCtx, Spatial3dCtx, VoiceCtx};
 
@@ -53,6 +56,30 @@ impl RoomContext {
         kick_player(pid);
     }
 
+    /// A room creation option.
+    #[inline]
+    pub fn option(&self, key: &str) -> Option<String> {
+        crate::abi::option(crate::abi::OptionScope::Room, 0, key)
+    }
+
+    /// An option the player sent to matchmaking.
+    #[inline]
+    pub fn join_option(&self, pid: i32, key: &str) -> Option<String> {
+        crate::abi::option(crate::abi::OptionScope::Join, pid, key)
+    }
+
+    /// A claim of the player's verified identity token.
+    #[inline]
+    pub fn auth_claim(&self, pid: i32, key: &str) -> Option<String> {
+        crate::abi::option(crate::abi::OptionScope::Auth, pid, key)
+    }
+
+    /// See [`crate::abi::webhook`].
+    #[inline]
+    pub fn webhook(&self, request_id: i32, event: &str, data: &str) -> bool {
+        crate::abi::webhook(request_id, event, data)
+    }
+
     /// Hold a dropped player's seat for `seconds` (call from `on_drop`).
     #[inline]
     pub fn allow_reconnection(&self, pid: i32, seconds: i32) {
@@ -87,6 +114,44 @@ impl RoomContext {
     #[inline]
     pub fn jitter(&self, pid: i32) -> f32 {
         client_jitter(pid)
+    }
+
+    /// How far behind the server this player draws others (their interpolation
+    /// delay), which [`Self::rewind_at_rtt`] adds to their round trip.
+    #[inline]
+    pub fn set_view_delay(&self, pid: i32, delay_ms: f32) {
+        set_view_delay(pid, delay_ms);
+    }
+
+    /// Record a position and orientation (a quaternion) for this tick.
+    #[inline]
+    pub fn rewind_record_pose(&self, entity_id: i32, position: [f32; 3], rotation: [f32; 4]) {
+        rewind_record_pose(entity_id, position, rotation);
+    }
+
+    /// Give a recorded entity a shape that [`Self::rewind_raycast`] can hit.
+    #[inline]
+    pub fn add_hitbox(&self, entity_id: i32, part: i32, shape: HitShape) {
+        add_hitbox(entity_id, part, shape);
+    }
+
+    #[inline]
+    pub fn clear_hitboxes(&self, entity_id: i32) {
+        clear_hitboxes(entity_id);
+    }
+
+    /// The nearest hit with every entity where `shooter` saw it (`0`: where it
+    /// is now), passing through entity `ignore`.
+    #[inline]
+    pub fn rewind_raycast(
+        &self,
+        shooter: i32,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        max_distance: f32,
+        ignore: i32,
+    ) -> Option<RewindHit> {
+        rewind_raycast(shooter, origin, direction, max_distance, ignore)
     }
 
     #[inline]

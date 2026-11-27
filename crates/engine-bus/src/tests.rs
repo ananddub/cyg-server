@@ -75,6 +75,7 @@ mod shuttle_tests {
                             payload: bytes::Bytes::from(vec![seq as u8; 20]),
                             arrival_ns: 0,
                             via: Via::NativeUdp,
+                            command: false,
                         });
                         if seq % 3 == 0 {
                             shuttle::thread::yield_now();
@@ -175,6 +176,7 @@ mod shuttle_tests {
                             payload: bytes::Bytes::from_static(&[0; 20]),
                             arrival_ns: 0,
                             via: Via::NativeUdp,
+                            command: false,
                         });
                         shuttle::thread::yield_now();
                     }

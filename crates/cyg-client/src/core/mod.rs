@@ -1,0 +1,129 @@
+//! Pure Rust client protocol, schema descriptor, zero-alloc u8-keyed state cache, and timed-sync core.
+//!
+//! | module | holds |
+//! |---|---|
+//! | `protocol` | wire constants and the frame header |
+//! | `value` | synced values, collections and their encoding |
+//! | `event` | events and their queue |
+//! | `encode` | outgoing frames |
+//! | `decode` | incoming packets and server payloads |
+//! | `apply` | state operations |
+//! | `query` | reading the synced state |
+//! | `connection` | session steps that also touch the state |
+//! | `time` | the server's clock and when the state is from |
+//! | `smoothing` | interpolated reading of the state |
+//! | `command` | numbered player commands and their acknowledgement |
+//! | `predict` | predicting the player's own entity |
+//! | `transport` | the native connection |
+
+mod apply;
+mod command;
+mod connection;
+mod decode;
+mod encode;
+mod event;
+mod predict;
+mod protocol;
+mod query;
+mod reader;
+mod smoothing;
+mod time;
+#[cfg(not(target_arch = "wasm32"))]
+mod transport;
+mod value;
+
+pub use event::{ClientEvent, MAX_EVENTS};
+pub use protocol::*;
+pub(crate) use value::write_str;
+pub use value::{Collection, EntityValue, FieldMeta};
+
+use std::collections::VecDeque;
+
+use engine_webrtc_protocol::{FragmentAssembler, ReliableUdpState};
+use rustc_hash::FxHashMap;
+
+use crate::changes::Tracker;
+use crate::clock::ServerClock;
+use crate::interpolation::Interpolator;
+use crate::prediction::{InterpBuffer, PredictionState};
+use crate::predictor::Predictor;
+use crate::session::Session;
+
+pub struct ClientState {
+    seq: u16,
+    pub(crate) fields: FxHashMap<u8, FieldMeta>,
+    pub(crate) entities: FxHashMap<i32, FxHashMap<u8, EntityValue>>,
+    pub(crate) collections: FxHashMap<i32, Collection>,
+    pub(crate) root: Option<i32>,
+    /// Present once the consumer asked for change batches.
+    pub(crate) tracker: Option<Box<Tracker>>,
+    /// A batch that did not fit the caller's buffer yet.
+    pub(crate) unsent_changes: Option<Vec<u8>>,
+    events: VecDeque<ClientEvent>,
+    dropped_events: u64,
+    fragments: FragmentAssembler,
+    /// Reliable sequence space, acknowledgements and retransmission.
+    pub link: ReliableUdpState,
+    pub prediction: PredictionState,
+    /// Joining, reconnecting and leaving.
+    pub session: Session,
+    pub(crate) clock: ServerClock,
+    /// The local time the application last reported.
+    local_ms: f64,
+    /// Server tick and time of the newest state received.
+    state_time: Option<(u32, f64)>,
+    /// Past values of the fields the application wants smoothed.
+    smooth: Interpolator,
+    commands: command::Commands,
+    predictor: Option<Predictor>,
+    /// The server values the prediction was last rebuilt from.
+    replayed: u32,
+    pub interp: InterpBuffer,
+    #[cfg(not(target_arch = "wasm32"))]
+    socket: Option<transport::Socket>,
+    #[cfg(not(target_arch = "wasm32"))]
+    remote: Option<transport::Remote>,
+    /// Origin of the session's clock.
+    #[cfg(not(target_arch = "wasm32"))]
+    epoch: std::time::Instant,
+}
+
+impl Default for ClientState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ClientState {
+    pub fn new() -> Self {
+        Self {
+            seq: 1,
+            fields: FxHashMap::default(),
+            entities: FxHashMap::default(),
+            collections: FxHashMap::default(),
+            root: None,
+            tracker: None,
+            unsent_changes: None,
+            events: VecDeque::new(),
+            dropped_events: 0,
+            fragments: FragmentAssembler::new(),
+            link: ReliableUdpState::new(),
+            prediction: PredictionState::new(),
+            session: Session::default(),
+            clock: ServerClock::default(),
+            local_ms: 0.0,
+            state_time: None,
+            smooth: Interpolator::default(),
+            commands: command::Commands::default(),
+            predictor: None,
+            replayed: 0,
+            interp: InterpBuffer::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            socket: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            remote: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            epoch: std::time::Instant::now(),
+        }
+    }
+}

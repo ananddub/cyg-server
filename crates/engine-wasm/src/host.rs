@@ -1,16 +1,18 @@
 //! Core WASM (`env`) host function bindings for AssemblyScript, Rust, C/C++, and other guests.
 
-use engine_core::{EntityId, TransformSnapshot};
+use engine_core::{EntityId, Hitbox, Shape, TransformSnapshot};
 use engine_physics::{BodyKind, ColliderShape2D, ColliderShape3D};
+use engine_webrtc_protocol::state::{kind, op, tag};
 use glam::{Quat, Vec2, Vec3};
 use smallvec::{SmallVec, smallvec};
 use tracing::{debug, error, info, trace, warn};
 use wasmtime::{Caller, Extern, Linker, Result as WasmtimeResult};
 
 use crate::state::{
-    EntityVal, HostState, MAX_ENTITY_FIELDS, MAX_FIELD_STRING, MAX_GUEST_READ,
-    MAX_PENDING_REQUESTS, MAX_RECONNECT_SECONDS, OutboundDelta, TrackedField,
+    HostState, MAX_FIELD_STRING, MAX_GUEST_READ, MAX_PENDING_REQUESTS, MAX_PENDING_WEBHOOKS,
+    MAX_RECONNECT_SECONDS, MAX_WEBHOOK_DATA, MAX_WEBHOOK_EVENT, OutboundDelta,
 };
+use crate::sync::{EntityVal, MAX_MAP_KEY, stamp_state};
 
 const ENV: &str = "env";
 
@@ -92,10 +94,27 @@ fn write_guest_i32s(
     }
 }
 
+/// Largest room metadata published with listings.
+const MAX_METADATA_BYTES: usize = 4 * 1024;
+
+/// Copy as much of `text` as fits and return its full length.
+fn write_guest_text(
+    caller: &mut Caller<'_, HostState>,
+    out_ptr: i32,
+    max_len: i32,
+    text: &str,
+) -> i32 {
+    let n = text.len().min(max_len.max(0) as usize);
+    if n > 0 && !write_guest(caller, out_ptr, &text.as_bytes()[..n]) {
+        return -1;
+    }
+    text.len() as i32
+}
+
 fn push_msg(host: &mut HostState, target_player: Option<i32>, kind: &[u8], data: &[u8]) {
     let k_len = kind.len().min(u16::MAX as usize) as u16;
     let mut out = Vec::with_capacity(3 + k_len as usize + data.len());
-    out.push(0x02); // TAG_MESSAGE
+    out.push(tag::MESSAGE);
     out.extend_from_slice(&k_len.to_le_bytes());
     out.extend_from_slice(&kind[..k_len as usize]);
     out.extend_from_slice(data);
@@ -108,7 +127,7 @@ fn push_msg(host: &mut HostState, target_player: Option<i32>, kind: &[u8], data:
 
 fn push_state(host: &mut HostState, reliable: bool, data: &[u8]) {
     let mut out = Vec::with_capacity(1 + data.len());
-    out.push(0x01); // TAG_STATE
+    out.push(tag::STATE);
     out.extend_from_slice(data);
     host.push_delta(OutboundDelta {
         target_player: None,
@@ -117,81 +136,42 @@ fn push_state(host: &mut HostState, reliable: bool, data: &[u8]) {
     });
 }
 
-fn set_entity_field(
-    host: &mut HostState,
-    entity_id: i32,
-    field_id: u8,
-    reliable: bool,
-    val: EntityVal,
-) {
-    if host.entity_fields.len() >= MAX_ENTITY_FIELDS
-        && !host.entity_fields.contains_key(&(entity_id, field_id))
-    {
-        return;
-    }
-    host.entity_fields
-        .entry((entity_id, field_id))
-        .and_modify(|tf| {
-            tf.reliable = reliable;
-            tf.current = val.clone();
-        })
-        .or_insert(TrackedField {
-            reliable,
-            current: val,
-            prev: None,
-            age: 0,
-        });
-}
-
-/// Flushes after which an unchanged unreliable field is sent again.
-const UNRELIABLE_REFRESH_FLUSHES: u16 = 60;
-/// Largest snapshot frame; bigger states are split on field boundaries.
-const SNAPSHOT_FRAME_BYTES: usize = 48 * 1024;
-
-fn encode_field(dst: &mut Vec<u8>, eid: i32, fid: u8, value: &EntityVal) {
-    dst.push(1); // OP_UPSERT
-    dst.extend_from_slice(&eid.to_le_bytes());
-    dst.push(fid);
-    match value {
-        EntityVal::I32(v) => {
-            dst.push(1);
-            dst.extend_from_slice(&v.to_le_bytes());
-        }
-        EntityVal::F32(v) => {
-            dst.push(2);
-            dst.extend_from_slice(&v.to_le_bytes());
-        }
-        EntityVal::Bool(v) => {
-            dst.push(3);
-            dst.push(u8::from(*v));
-        }
-        EntityVal::Str(s) => {
-            let b = s.as_bytes();
-            let n = b.len().min(u16::MAX as usize) as u16;
-            dst.push(4);
-            dst.extend_from_slice(&n.to_le_bytes());
-            dst.extend_from_slice(&b[..n as usize]);
-        }
+/// `flags` of the field setters: bit 0 reliable, bit 1 view-only.
+fn add_hitbox(host: &mut HostState, entity_id: i32, part: i32, shape: Shape) {
+    if let Some(ref mut r) = host.rewind {
+        r.add_hitbox(EntityId(entity_id as u32), Hitbox { part, shape });
     }
 }
 
-/// `TAG_STATE` frames carrying every tracked field.
-pub(crate) fn encode_state_snapshot(host: &HostState) -> Vec<Vec<u8>> {
-    let mut frames = Vec::new();
-    let mut frame: Vec<u8> = Vec::new();
-    for (&(eid, fid), tf) in &host.entity_fields {
-        if frame.len() >= SNAPSHOT_FRAME_BYTES {
-            frames.push(std::mem::take(&mut frame));
+fn set_entity_field(host: &mut HostState, entity_id: i32, field_id: u8, flags: i32, val: EntityVal) {
+    host.sync
+        .set_field(entity_id, field_id, flags & 1 != 0, flags & 2 != 0, val);
+}
+
+/// Decode a collection element passed as `(kind, bytes)`.
+fn element(
+    caller: &mut Caller<'_, HostState>,
+    value_kind: i32,
+    ptr: i32,
+    len: i32,
+) -> Option<EntityVal> {
+    let bytes = read_guest(caller, ptr, len)?;
+    let word = || bytes.get(..4).and_then(|b| b.try_into().ok());
+    Some(match u8::try_from(value_kind).ok()? {
+        kind::I32 => EntityVal::I32(i32::from_le_bytes(word()?)),
+        kind::F32 => EntityVal::F32(f32::from_le_bytes(word()?)),
+        kind::BOOL => EntityVal::Bool(*bytes.first()? != 0),
+        kind::STR if bytes.len() <= MAX_FIELD_STRING => {
+            EntityVal::Str(String::from_utf8_lossy(&bytes).into())
         }
-        if frame.is_empty() {
-            frame.push(0x01); // TAG_STATE
-        }
-        encode_field(&mut frame, eid, fid, &tf.current);
-    }
-    if !frame.is_empty() {
-        frames.push(frame);
-    }
-    frames
+        kind::REF => EntityVal::Ref(i32::from_le_bytes(word()?)),
+        _ => return None,
+    })
+}
+
+fn read_key(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32) -> Option<String> {
+    let bytes = read_guest(caller, ptr, len)?;
+    (bytes.len() <= MAX_MAP_KEY).then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn map_body_kind(kind: i32) -> BodyKind {
@@ -318,7 +298,7 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
          len: i32| {
             if let Some(data) = read_guest(&mut caller, ptr, len) {
                 let mut out = Vec::with_capacity(9 + data.len());
-                out.push(0x03); // TAG_STATE_TIMED
+                out.push(tag::STATE_TIMED);
                 out.extend_from_slice(&s_now_ms.to_le_bytes());
                 out.extend_from_slice(&input_seq.to_le_bytes());
                 out.extend_from_slice(&data);
@@ -342,8 +322,8 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
             if let Some(fields) = read_guest(&mut caller, ptr, len) {
                 let f_len = fields.len().min(u16::MAX as usize) as u16;
                 let mut out = Vec::with_capacity(8 + f_len as usize);
-                out.push(0x01); // TAG_STATE
-                out.push(1); // OP_UPSERT
+                out.push(tag::STATE);
+                out.push(op::UPSERT);
                 out.extend_from_slice(&entity_id.to_le_bytes());
                 out.extend_from_slice(&f_len.to_le_bytes());
                 out.extend_from_slice(&fields[..f_len as usize]);
@@ -361,16 +341,19 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         "host_entity_remove",
         |mut caller: Caller<'_, HostState>, entity_id: i32| {
             let host = caller.data_mut();
-            host.entity_fields.retain(|&(eid, _), _| eid != entity_id);
-            let mut out = Vec::with_capacity(6);
-            out.push(0x01); // TAG_STATE
-            out.push(2); // OP_REMOVE
-            out.extend_from_slice(&entity_id.to_le_bytes());
-            host.push_delta(OutboundDelta {
-                target_player: None,
-                reliable: true,
-                data: out,
-            });
+            let (mut data, audience) = host.sync.remove(entity_id);
+            stamp_state(&mut data, host.tick, host.server_ms);
+            let targets: SmallVec<[Option<i32>; 4]> = match audience {
+                None => smallvec![None],
+                Some(players) => players.into_iter().map(Some).collect(),
+            };
+            for target_player in targets {
+                host.push_delta(OutboundDelta {
+                    target_player,
+                    reliable: true,
+                    data: data.clone(),
+                });
+            }
         },
     )?;
 
@@ -380,13 +363,13 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         |mut caller: Caller<'_, HostState>,
          entity_id: i32,
          field_id: i32,
-         reliable: i32,
+         flags: i32,
          val: i32| {
             set_entity_field(
                 caller.data_mut(),
                 entity_id,
                 field_id as u8,
-                reliable != 0,
+                flags,
                 EntityVal::I32(val),
             );
         },
@@ -398,13 +381,13 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         |mut caller: Caller<'_, HostState>,
          entity_id: i32,
          field_id: i32,
-         reliable: i32,
+         flags: i32,
          val: f32| {
             set_entity_field(
                 caller.data_mut(),
                 entity_id,
                 field_id as u8,
-                reliable != 0,
+                flags,
                 EntityVal::F32(val),
             );
         },
@@ -416,13 +399,13 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         |mut caller: Caller<'_, HostState>,
          entity_id: i32,
          field_id: i32,
-         reliable: i32,
+         flags: i32,
          val: i32| {
             set_entity_field(
                 caller.data_mut(),
                 entity_id,
                 field_id as u8,
-                reliable != 0,
+                flags,
                 EntityVal::Bool(val != 0),
             );
         },
@@ -434,78 +417,179 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         |mut caller: Caller<'_, HostState>,
          entity_id: i32,
          field_id: i32,
-         reliable: i32,
+         flags: i32,
          ptr: i32,
          len: i32| {
             if let Some(bytes) = read_guest(&mut caller, ptr, len)
                 && bytes.len() <= MAX_FIELD_STRING
             {
-                let s = String::from_utf8_lossy(&bytes).into_owned();
+                let s = String::from_utf8_lossy(&bytes).into();
                 set_entity_field(
                     caller.data_mut(),
                     entity_id,
                     field_id as u8,
-                    reliable != 0,
+                    flags,
                     EntityVal::Str(s),
                 );
             }
         },
     )?;
 
+    linker.func_wrap(
+        ENV,
+        "host_entity_set_ref",
+        |mut caller: Caller<'_, HostState>,
+         entity_id: i32,
+         field_id: i32,
+         flags: i32,
+         ref_id: i32| {
+            set_entity_field(
+                caller.data_mut(),
+                entity_id,
+                field_id as u8,
+                flags,
+                EntityVal::Ref(ref_id),
+            );
+        },
+    )?;
+
+    // Declares an empty map, so that clients see it before it has entries.
+    linker.func_wrap(
+        ENV,
+        "host_map_declare",
+        |mut caller: Caller<'_, HostState>, id: i32| {
+            caller.data_mut().sync.declare_map(id);
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_map_set",
+        |mut caller: Caller<'_, HostState>,
+         id: i32,
+         key_ptr: i32,
+         key_len: i32,
+         kind: i32,
+         ptr: i32,
+         len: i32| {
+            let Some(key) = read_key(&mut caller, key_ptr, key_len) else {
+                return;
+            };
+            if let Some(value) = element(&mut caller, kind, ptr, len) {
+                caller.data_mut().sync.map_set(id, key, value);
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_map_remove",
+        |mut caller: Caller<'_, HostState>, id: i32, key_ptr: i32, key_len: i32| {
+            if let Some(key) = read_key(&mut caller, key_ptr, key_len) {
+                caller.data_mut().sync.map_remove(id, &key);
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_array_set",
+        |mut caller: Caller<'_, HostState>,
+         id: i32,
+         index: i32,
+         kind: i32,
+         ptr: i32,
+         len: i32| {
+            if index < 0 {
+                return;
+            }
+            if let Some(value) = element(&mut caller, kind, ptr, len) {
+                caller.data_mut().sync.array_set(id, index as u32, value);
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_array_truncate",
+        |mut caller: Caller<'_, HostState>, id: i32, len: i32| {
+            caller.data_mut().sync.array_truncate(id, len.max(0) as u32);
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_set_root",
+        |mut caller: Caller<'_, HostState>, id: i32| {
+            caller.data_mut().sync.set_root(id);
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_view_add",
+        |mut caller: Caller<'_, HostState>, player_id: i32, id: i32| {
+            // Negative ids are the host's own view keys.
+            if id >= 0 {
+                caller.data_mut().sync.view_add(player_id, id);
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_interest_set",
+        |mut caller: Caller<'_, HostState>, entity_id: i32, x: f32, y: f32| {
+            caller.data_mut().sync.interest_set(entity_id, x, y);
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_interest_observe",
+        |mut caller: Caller<'_, HostState>, player_id: i32, x: f32, y: f32, radius: f32| {
+            caller
+                .data_mut()
+                .sync
+                .interest_observe(player_id, x, y, radius);
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_interest_budget",
+        |mut caller: Caller<'_, HostState>, bytes: i32| {
+            let bytes = bytes.max(0) as usize;
+            caller.data_mut().sync.interest_budget(bytes);
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_view_remove",
+        |mut caller: Caller<'_, HostState>, player_id: i32, id: i32| {
+            if id >= 0 {
+                caller.data_mut().sync.view_remove(player_id, id);
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_view_has",
+        |caller: Caller<'_, HostState>, player_id: i32, id: i32| -> i32 {
+            i32::from(caller.data().sync.view_has(player_id, id))
+        },
+    )?;
+
     linker.func_wrap(ENV, "host_entity_flush", |mut caller: Caller<'_, HostState>| {
         let host = caller.data_mut();
-        let mut rel: SmallVec<[u8; 256]> = SmallVec::new();
-        let mut unrel: SmallVec<[u8; 256]> = SmallVec::new();
-        for (&(eid, fid), tf) in &mut host.entity_fields {
-            let changed = tf.prev.as_ref() != Some(&tf.current);
-            // Unreliable updates can be lost, so unchanged ones are repeated
-            // periodically until every client has converged.
-            tf.age = tf.age.saturating_add(1);
-            if changed || (!tf.reliable && tf.age >= UNRELIABLE_REFRESH_FLUSHES) {
-                tf.age = 0;
-                let dst = if tf.reliable { &mut rel } else { &mut unrel };
-                if dst.is_empty() {
-                    dst.push(0x01); // TAG_STATE
-                }
-                dst.push(1); // OP_UPSERT
-                dst.extend_from_slice(&eid.to_le_bytes());
-                dst.push(fid);
-                match &tf.current {
-                    EntityVal::I32(v) => {
-                        dst.push(1);
-                        dst.extend_from_slice(&v.to_le_bytes());
-                    }
-                    EntityVal::F32(v) => {
-                        dst.push(2);
-                        dst.extend_from_slice(&v.to_le_bytes());
-                    }
-                    EntityVal::Bool(v) => {
-                        dst.push(3);
-                        dst.push(u8::from(*v));
-                    }
-                    EntityVal::Str(s) => {
-                        let b = s.as_bytes();
-                        let n = b.len().min(u16::MAX as usize) as u16;
-                        dst.push(4);
-                        dst.extend_from_slice(&n.to_le_bytes());
-                        dst.extend_from_slice(&b[..n as usize]);
-                    }
-                }
-                tf.prev = Some(tf.current.clone());
-            }
-        }
-        if !rel.is_empty() {
+        for mut frame in host.sync.flush() {
+            stamp_state(&mut frame.data, host.tick, host.server_ms);
             host.push_delta(OutboundDelta {
-                target_player: None,
-                reliable: true,
-                data: rel.into_vec(),
-            });
-        }
-        if !unrel.is_empty() {
-            host.push_delta(OutboundDelta {
-                target_player: None,
-                reliable: false,
-                data: unrel.into_vec(),
+                target_player: frame.player,
+                reliable: frame.reliable,
+                data: frame.data,
             });
         }
     })?;
@@ -530,6 +614,129 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
             } else {
                 -1
             }
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_room_type",
+        |mut caller: Caller<'_, HostState>, out_ptr: i32, max_len: i32| -> i32 {
+            let kind = caller.data().room_type.clone();
+            write_guest_text(&mut caller, out_ptr, max_len, &kind)
+        },
+    )?;
+
+    // Reads one value of the room options (scope 0), a player's join options (1)
+    // or verified identity claims (2). An empty key returns the whole object.
+    // Returns the full byte length (call again with a larger buffer if it exceeds
+    // `max_len`) or -1 if the value does not exist.
+    linker.func_wrap(
+        ENV,
+        "host_option",
+        |mut caller: Caller<'_, HostState>,
+         scope: i32,
+         player_id: i32,
+         key_ptr: i32,
+         key_len: i32,
+         out_ptr: i32,
+         max_len: i32|
+         -> i32 {
+            let Some(key) = read_guest(&mut caller, key_ptr, key_len) else {
+                return -1;
+            };
+            let host = caller.data();
+            let object = match scope {
+                0 => Some(&host.room_options),
+                1 => host.join_data.get(&player_id).and_then(|d| d.get("options")),
+                2 => host.join_data.get(&player_id).and_then(|d| d.get("auth")),
+                _ => None,
+            };
+            let value = match object {
+                Some(object) if key.is_empty() => Some(object),
+                Some(object) => std::str::from_utf8(&key)
+                    .ok()
+                    .and_then(|key| object.get(key)),
+                None => None,
+            };
+            let text = match value {
+                Some(serde_json::Value::Null) | None => return -1,
+                Some(serde_json::Value::String(text)) => text.clone(),
+                Some(other) => other.to_string(),
+            };
+            write_guest_text(&mut caller, out_ptr, max_len, &text)
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_set_metadata",
+        |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| {
+            let Some(bytes) = read_guest(&mut caller, ptr, len) else {
+                return;
+            };
+            if bytes.len() > MAX_METADATA_BYTES {
+                return;
+            }
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let host = caller.data_mut();
+            host.listing.metadata = Some(text);
+            host.listing_changed = true;
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_set_private",
+        |mut caller: Caller<'_, HostState>, private: i32| {
+            let host = caller.data_mut();
+            host.listing.private = private != 0;
+            host.listing_changed = true;
+        },
+    )?;
+
+    // Queues a backend request; returns 0 if webhooks are off or the room has
+    // too many in progress.
+    linker.func_wrap(
+        ENV,
+        "host_webhook",
+        |mut caller: Caller<'_, HostState>,
+         request_id: i32,
+         event_ptr: i32,
+         event_len: i32,
+         ptr: i32,
+         len: i32|
+         -> i32 {
+            let (Some(event), Some(data)) = (
+                read_guest(&mut caller, event_ptr, event_len),
+                read_guest(&mut caller, ptr, len),
+            ) else {
+                return 0;
+            };
+            let host = caller.data_mut();
+            if !host.webhooks_enabled
+                || host.webhooks_pending >= MAX_PENDING_WEBHOOKS
+                || event.len() > MAX_WEBHOOK_EVENT
+                || data.len() > MAX_WEBHOOK_DATA
+            {
+                return 0;
+            }
+            host.webhooks_pending += 1;
+            host.webhook_requests.push((
+                request_id,
+                String::from_utf8_lossy(&event).into_owned(),
+                String::from_utf8_lossy(&data).into_owned(),
+            ));
+            1
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_set_unlisted",
+        |mut caller: Caller<'_, HostState>, unlisted: i32| {
+            let host = caller.data_mut();
+            host.listing.unlisted = unlisted != 0;
+            host.listing_changed = true;
         },
     )?;
 
@@ -852,6 +1059,163 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
 
     linker.func_wrap(
         ENV,
+        "host_set_view_delay",
+        |mut caller: Caller<'_, HostState>, player_id: i32, delay_ms: f32| {
+            if delay_ms.is_finite() {
+                caller
+                    .data_mut()
+                    .view_delay_ms
+                    .insert(player_id, delay_ms.max(0.0));
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_rewind_record_pose",
+        |mut caller: Caller<'_, HostState>,
+         entity_id: i32,
+         x: f32,
+         y: f32,
+         z: f32,
+         qx: f32,
+         qy: f32,
+         qz: f32,
+         qw: f32| {
+            let tick = caller.data().tick.max(0) as u64;
+            let turn = Quat::from_xyzw(qx, qy, qz, qw);
+            // A zero quaternion turns nothing.
+            let turn = if turn.length_squared() > 1e-12 {
+                turn.normalize()
+            } else {
+                Quat::IDENTITY
+            };
+            if let Some(ref mut r) = caller.data_mut().rewind {
+                r.record(
+                    EntityId(entity_id as u32),
+                    TransformSnapshot::new(tick, Vec3::new(x, y, z), turn),
+                );
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_hitbox_sphere",
+        |mut caller: Caller<'_, HostState>,
+         entity_id: i32,
+         part: i32,
+         x: f32,
+         y: f32,
+         z: f32,
+         radius: f32| {
+            let shape = Shape::Sphere {
+                center: Vec3::new(x, y, z),
+                radius,
+            };
+            add_hitbox(caller.data_mut(), entity_id, part, shape);
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_hitbox_box",
+        |mut caller: Caller<'_, HostState>,
+         entity_id: i32,
+         part: i32,
+         x: f32,
+         y: f32,
+         z: f32,
+         half_x: f32,
+         half_y: f32,
+         half_z: f32| {
+            let shape = Shape::Cuboid {
+                center: Vec3::new(x, y, z),
+                half: Vec3::new(half_x, half_y, half_z),
+            };
+            add_hitbox(caller.data_mut(), entity_id, part, shape);
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_hitbox_capsule",
+        |mut caller: Caller<'_, HostState>,
+         entity_id: i32,
+         part: i32,
+         ax: f32,
+         ay: f32,
+         az: f32,
+         bx: f32,
+         by: f32,
+         bz: f32,
+         radius: f32| {
+            let shape = Shape::Capsule {
+                a: Vec3::new(ax, ay, az),
+                b: Vec3::new(bx, by, bz),
+                radius,
+            };
+            add_hitbox(caller.data_mut(), entity_id, part, shape);
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_hitbox_clear",
+        |mut caller: Caller<'_, HostState>, entity_id: i32| {
+            if let Some(ref mut r) = caller.data_mut().rewind {
+                r.clear_hitboxes(EntityId(entity_id as u32));
+            }
+        },
+    )?;
+
+    // Writes `[entity i32][part i32][distance f32][x f32][y f32][z f32]`.
+    linker.func_wrap(
+        ENV,
+        "host_rewind_raycast",
+        |mut caller: Caller<'_, HostState>,
+         shooter: i32,
+         ox: f32,
+         oy: f32,
+         oz: f32,
+         dx: f32,
+         dy: f32,
+         dz: f32,
+         max_distance: f32,
+         ignore: i32,
+         out_ptr: i32|
+         -> i32 {
+            let hit = {
+                let host = caller.data();
+                let Some(ref r) = host.rewind else {
+                    return 0;
+                };
+                r.raycast(
+                    host.seen_tick(shooter),
+                    Vec3::new(ox, oy, oz),
+                    Vec3::new(dx, dy, dz),
+                    max_distance,
+                    Some(EntityId(ignore as u32)),
+                )
+            };
+            let Some(hit) = hit else {
+                return 0;
+            };
+            let mut bytes = [0u8; 24];
+            bytes[0..4].copy_from_slice(&(hit.entity.0 as i32).to_le_bytes());
+            bytes[4..8].copy_from_slice(&hit.part.to_le_bytes());
+            for (at, value) in [hit.distance, hit.point.x, hit.point.y, hit.point.z]
+                .into_iter()
+                .enumerate()
+            {
+                bytes[8 + at * 4..12 + at * 4].copy_from_slice(&value.to_le_bytes());
+            }
+            i32::from(write_guest(&mut caller, out_ptr, &bytes))
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
         "host_rewind_record",
         |mut caller: Caller<'_, HostState>, entity_id: i32, x: f32, y: f32, z: f32| {
             let tick = caller.data().tick.max(0) as u64;
@@ -900,8 +1264,7 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
                 let Some(ref r) = host.rewind else {
                     return 0;
                 };
-                let rtt_ms = host.peer_rtt_ms.get(&player_id).copied().unwrap_or(0.0);
-                let back_ticks = (rtt_ms.max(0.0) / 1000.0) * tick_rate.max(1.0);
+                let back_ticks = (host.rewind_ms(player_id) / 1000.0) * tick_rate.max(1.0);
                 let target_tick = (host.tick as f32 - back_ticks).max(0.0);
                 r.sample(EntityId(entity_id as u32), target_tick)
             };

@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 
 use bytes::BytesMut;
-use engine_bus::{Bus, PeerId, SimCommand, Via};
+use engine_bus::{Bus, PeerId, Via};
 use engine_manager::RoomRegistry;
 use engine_net::MioUdpTransport;
 use engine_webrtc_protocol::{FrameFlags, Opcode, decode_ack, decode_frame, encode_ack};
@@ -9,10 +9,7 @@ use smallvec::SmallVec;
 use tracing::{info, trace, warn};
 
 use super::demux::PeerRoute;
-use super::state::{NetState, PeerKey, claim_token};
-
-/// Minimum spacing of RTT reports to the simulation per peer.
-const RTT_REPORT_INTERVAL_MS: u64 = 250;
+use super::state::{CLOSE_FAILED, NetState, PeerKey, claim_token};
 
 pub(crate) fn handle_udp(
     state: &mut NetState,
@@ -84,6 +81,15 @@ fn admit(
         return None;
     }
     if !state.options.require_seat_ticket {
+        // Leftovers of a connection that is gone must not seat a new player.
+        if decode_frame(pkt).is_ok_and(|(hdr, _)| {
+            matches!(
+                hdr.opcode(),
+                Ok(Opcode::Ack | Opcode::Ping | Opcode::Leave)
+            )
+        }) {
+            return None;
+        }
         info!(peer_id = %id, %remote, "Raw UDP peer connected");
         return Some(state.insert_peer(id, PeerRoute::Udp(remote), now_ms));
     }
@@ -154,22 +160,12 @@ fn handle_ack(
     let Some(rel) = state.ensure_reliable_udp(key) else {
         return;
     };
-    rel.on_ack_at(ack_seq, ack_bitfield, now_ms);
-    let rtt_ms = rel.srtt_ms() as f32;
-    let jitter_ms = rel.rttvar_ms() as f32;
+    let sample = rel.on_ack_at(ack_seq, ack_bitfield, now_ms);
     for packet in rel.release(now_ms) {
         let _ = udp.try_send_to(remote, &packet);
     }
-    if let Some(entry) = state.peers.get_mut(key)
-        && entry.bound_player.is_some()
-        && now_ms.saturating_sub(entry.last_rtt_report) >= RTT_REPORT_INTERVAL_MS
-    {
-        entry.last_rtt_report = now_ms;
-        let _ = bus.commands.tx.try_send(SimCommand::PeerRtt {
-            peer_id: entry.peer_id.clone(),
-            rtt_ms,
-            jitter_ms,
-        });
+    if let Some(sample_ms) = sample {
+        state.record_rtt(key, sample_ms as f32, bus, now_ms);
     }
 }
 
@@ -210,6 +206,7 @@ pub(crate) fn retransmit_reliable(
         }
     }
     for key in broken {
+        state.notify(key, CLOSE_FAILED);
         state.evict_peer(key, bus, None);
     }
 }

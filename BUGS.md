@@ -543,9 +543,221 @@ the `review_tests` module of the crate unless noted.
 ### Known limits
 
 - With `require_seat_ticket` off, spoofed UDP addresses can still fill rooms.
-- Reliable packets are delivered exactly once but not necessarily in send order.
+- The server receives client inputs exactly once but not necessarily in send order.
 - A raw UDP client must acknowledge reliable frames, or it is disconnected after about 6 seconds.
 - There are no per-address limits and signaling has no authentication: one host can still use up the connection limit.
 - All rooms share one simulation thread, and one guest call may run up to the watchdog budget.
-- Many configuration settings are still unused (transports, peer idle, seat TTL, quotas, drain grace, persistent rooms, patch rate, room variants).
+- Many configuration settings are still unused (transports, peer idle, seat TTL, quotas, drain grace, persistent rooms, patch rate, per-room tick rate).
 - Breaking changes: seat token format, `cyg-client` wire behaviour, voice sender id, signaling rejects foreign `from`, Rust `StateSync` trait, `join_peer` no longer consumes reservations.
+
+---
+
+## Matchmaking, auth, state and SDK features (2026-11-27)
+
+Room types with instances, `filter_by` / `sort_by`, `joinById`, CORS, join options,
+JWT with `onAuth`, nested schema / map / array sync, per-client views, web SDK
+parity, working queue and lobby, and a signed backend webhook. Usage is in the
+README. Tests: `sync_tests`, `feature_tests` and `sdk/client/web/e2e.test.mjs`.
+
+Behaviour changes:
+
+- `create` always makes a new room (was `409`); `joinOrCreate` makes another when full.
+- `join` takes a room **type**; use `joinById` for an id.
+- Synced field flags, collection operations and the `SYNC_END`, `JOINED` and `PONG`
+  messages require the new client core and SDK.
+- `asconfig.json` no longer lists `example.ts`; name the entry file when compiling.
+
+Not covered: Unity / Godot / other engine SDKs, matchmaking from the native client,
+rank-based queueing, state views for the Rust guest SDK, schema field types beyond
+32-bit numbers, and webhook retries. The web SDK rebuilds its views on every state
+packet, which will matter for very large states.
+
+## Web SDK state updates (2026-11-27)
+
+- The SDK re-read the whole state on every packet (about 15 ms per update with 8,000
+  entities in a browser). The client core now reports changes. Tests:
+  `batches_keep_a_mirror_identical_to_the_core`.
+- A listener added inside `onAdd` heard the same nested element twice. Test:
+  "listeners added inside onAdd hear each element once".
+- A reference is now reported only while its target exists, so a map has no key
+  whose value has not arrived.
+
+## Client session and matchmaking in the core (2026-11-27)
+
+- `core.rs` and `ffi.rs` of `cyg-client` are split into modules; `build.rs` reads
+  every file in `src/ffi`.
+- Join timeout, close handling, retry pauses and frames held while reconnecting
+  moved from `cyg.js` into the core's `session`; matchmaking paths and seat
+  addresses into `matchmake`. Tests: `session_tests`, `matchmake_tests`,
+  `connection.test.mjs`.
+- Calling `leave()` while reconnecting never reported `onLeave`. Tests: "leaving
+  while waiting to reconnect...", "leaving during an attempt...".
+- An `onDrop` listener that threw stopped reconnection. Test: "a listener that
+  throws does not stop reconnection".
+- `reconnect()` on a connected room now closes the old connection first.
+- Breaking: `seatWsUrl` needs `await loadCygWasm()` first.
+- The web module grew from 125 KB to 147 KB (46 KB to 55 KB gzipped).
+- Not done: the native UDP client does not use the session; C# bindings are
+  generated but untested.
+
+## Native UDP session (2026-11-27)
+
+- `join_udp` / `cyg_client_join_udp`: the session drives the UDP transport, with
+  heartbeats, reconnection from a new socket and a consented leave. Tests:
+  `udp_session_tests`.
+- Raw UDP clients were never told that they had been removed or refused. The
+  server now sends a close notice. Tests: "a_kicked_player_is_told...",
+  "a_refused_join_fails...", "a_server_shutting_down_tells_its_players".
+- Without required seat tickets, a late acknowledgement, ping or leave from a
+  closed connection created a new player. Test:
+  `leftover_packets_do_not_seat_anyone`.
+- A raw UDP peer that sends pings is dropped after 10 s of silence.
+- Matchmaking reservations include `udpPort`. Test:
+  `a_reservation_names_the_udp_port`.
+- `cyg_client_leave` after `cyg_client_join_udp` now ends the session and reports
+  `Left`.
+- Limits: UDP is unencrypted, so tokens and close notices can be read or forged on
+  the path; if no heartbeat reached the server before a loss, it takes about 6 to
+  30 s to drop the old connection; tested over loopback and a local relay on macOS
+  only; C# bindings are untested.
+
+## Native WebSocket session and idle clients (2026-11-27)
+
+- `join_ws` / `cyg_client_join_ws` (`ws` feature): the same session as over UDP.
+  Connecting runs on its own thread. Tests: `ws_session_tests`.
+- A WebSocket client that sent nothing for 30 s, such as an idle browser tab, was
+  disconnected although it was reachable. The server now pings quiet WebSocket
+  peers. Tests: "a_quiet_websocket_client_that_answers_pings_stays_connected" and
+  "a_websocket_client_that_stopped_responding_is_dropped".
+- Any single ping shortened a UDP peer's idle limit to 10 s (introduced with the
+  UDP session). Only automatic heartbeats do now. Test:
+  `a_single_ping_does_not_shorten_the_idle_limit`.
+- WebSocket peers are told `1001` when the server shuts down.
+- Limits: no `wss://`; tested over loopback and a local relay on macOS only; C#
+  bindings are untested.
+
+## Lag compensation for WebSocket clients (2026-11-27)
+
+- The round trip was measured only for raw UDP, so `sampleForClient` rewound
+  nothing for web and native WebSocket clients. The server now times a ping to
+  each WebSocket peer every second and ignores pongs it did not ask for. Tests:
+  "a_websocket_players_view_is_rewound_by_their_round_trip",
+  "unrequested_pongs_measure_nothing", and the web scenario "the room knows each
+  web client's round trip".
+- Not done: WebRTC and QUIC peers are still unmeasured; interpolation delay is
+  not added to the rewind; `netcode.rollback.enabled` is still unused.
+
+## Lag compensation on every transport (2026-11-27)
+
+- QUIC and WebRTC peers have a measured round trip. Tests:
+  `a_quic_players_round_trip_is_measured`,
+  `a_webrtc_players_round_trip_is_measured`.
+- Reliable UDP never timed a link slower than its first 50 ms timeout, so every
+  packet was sent again and the server's round trip stayed unmeasured. The
+  timeout now grows until a packet is timed, up to 1 s (was 250 ms). Test:
+  `a_slow_link_is_still_timed_despite_the_short_first_timeout`.
+- Many QUIC packets were taken for other protocols and dropped (34 of 60 inputs
+  answered), because the server let clients vary the QUIC bit. Test:
+  `quic_packets_are_not_taken_for_other_protocols`.
+- UDP clients in a quiet room are sampled with a small reliable packet each
+  second. If it is lost, later reliable data waits for its retransmission.
+- `client.rtt` is now the lowest of the last 8 samples, which ignores waiting for
+  the client's frame and short bursts of delayed replies. Tests:
+  `a_slow_frame_rate_hardly_adds_to_a_*`,
+  `late_replies_raise_the_round_trip_only_when_they_persist`.
+- View delay (`interpolation_ms`, `client.viewDelay`) and `max_rewind_ms` are
+  new; `history_ticks` defaults to 64 (was 16), so a rewind can now reach 500 ms
+  by default instead of about 266 ms. Test:
+  `the_view_delay_is_added_and_the_rewind_is_capped`.
+- Not prevented: a client that delays every reply is rewound further, up to the
+  limit. The client SDKs do not report their view delay on their own.
+
+## Server time and clock sync (2026-11-27)
+
+- New: state payloads end with a `TIME` operation (server tick and monotonic
+  milliseconds); pongs to four-byte pings carry the server clock; the client core
+  estimates it (`clock`). Exposed in the web SDK and the C interface. Tests:
+  `clock_tests`, `a_client_finds_the_server_clock_over_udp_and_websockets`,
+  `a_slow_but_even_link_does_not_skew_the_server_clock`,
+  `synced_state_says_when_it_is_from`, and the web scenario "the client follows
+  the server's clock...".
+- An older client module stops at the new operation, after applying the rest, so
+  it still works.
+- Limits: asymmetric links skew the estimate by half the difference; Rust guest
+  state is not stamped; interpolation does not use the stamps yet.
+
+## Snapshot interpolation (2026-11-27)
+
+- New: `interpolation` in the client core, over the state time stamps, for web
+  (`room.interpolate`, `room.renderTime`, `room.sample`) and native clients. Tests:
+  `interpolation_tests` and the web scenario "a smoothed field moves evenly...".
+- Clients that interpolate report their view delay in clock pings, and lag
+  compensation uses it up to `rollback.max_view_delay_ms` (default 200). Tests:
+  `what_a_udp_player_sees_is_what_the_server_rewinds_to` and the WebSocket one
+  (under 1 tick apart with the report, about 8 ticks without it).
+- A client can claim up to that limit to be rewound further, within
+  `max_rewind_ms`.
+- Limits: linear blending only; delays above the server's limit are compensated
+  only up to it; a standstill is inferred from the gap between updates, so a long
+  burst of packet loss looks like one; older `pushRemoteSnapshot` / `sampleRemote`
+  are unchanged and separate.
+
+## Input pipeline (2026-11-27)
+
+- New: numbered commands (`Command` frame, opcode 11) with repeats, a per-player
+  server queue, `onCommand` / `on_command`, and `COMMAND_ACK` after the state of
+  the tick. Web `room.sendCommand`, `pendingCommands`, `onCommandAck`; C
+  `cyg_client_command` and friends. Tests: `command_tests` (client, server queue,
+  and end to end over a lossy link), `a_command_is_compensated_for_the_time_it_waited`
+  and the web scenario "commands run once each, in order...".
+- Limits: the client is not told the server's tick rate; over WebSocket the
+  repeats only cost bandwidth; replaying pending commands for prediction is not
+  built yet; a lost last command is repeated only by a later one.
+
+## Prediction with the game's movement rule (2026-11-27)
+
+- New: `predictor` in the client core. It captures the server's values when they
+  answer all acknowledged commands, replays the pending ones through the
+  application's function and eases in corrections. Web `room.predict`; C
+  `cyg_client_predict` and friends. Tests: `predictor_tests`,
+  `a_native_prediction_holds_under_latency_and_yields_to_the_server`, and the web
+  scenario "the player's own moves show at once..." (with 160 ms added).
+- Limits: numbers only, one entity; the client's rule must match the room's;
+  no smoothing between client ticks; C hosts run the replay themselves and are
+  untested; unreliable predicted fields give wrong corrections.
+
+## Area of interest and priority (2026-11-27)
+
+- New: `this.ctx.interest` in AssemblyScript rooms: positioned objects reach only
+  nearby players, with a per-player budget for unreliable updates. Tests: the
+  interest tests in `sync_tests` and the web scenario "players receive only those
+  near them".
+- Interpolation judges each field by its own update spacing, so far objects
+  updated less often are not taken to be standing still. Test:
+  `a_field_updated_less_often_than_others_still_moves_evenly`.
+- Docs said `this.rewind` for what is `this.ctx.rewind`.
+- Measured (release build, everyone moving, 2000x2000 map, radius 200): at 1000
+  players about 22,000 bytes per player per tick without interest, 640 with it, 91
+  with a 100 byte budget; the state flush took about 4-5 ms instead of under 0.1.
+- Limits: 2D; AssemblyScript only; a view holds at most 4096 nodes and 8192 view
+  changes are applied per flush (the rest wait); `aoi.enabled` is unused.
+
+## Hitboxes and rewound rays (2026-11-27)
+
+- New: spheres, boxes and capsules on recorded entities (`engine-core::hitbox`),
+  and `raycast`, which tests a ray against every entity where the shooter saw it.
+  AssemblyScript `this.ctx.rewind` (`recordPose` / `recordYaw` / `recordAngle`,
+  `hitSphere` / `hitBox` / `hitCapsule`, `raycast`); Rust rooms have the matching
+  `RoomContext` methods. Needs `[features] rewind = true`.
+- Rewind history now treats an entity as absent before its first and after its
+  last record (2.5 ticks of slack), replaces a second record of one tick, and
+  ignores non-finite poses; it holds at most 8192 entities.
+- Tests: `hitbox_tests` (including 30,000 rays checked against marching),
+  `shots_at_what_a_player_sees_hit` (75 ms each way: at least 9 of 10 hit with
+  compensation, none without) and the web scenario "a shot at where the target is
+  drawn hits it" (no added latency).
+- Limits: rays only (no swept projectiles or area damage); walls are not
+  included; every entity with hitboxes is checked for each ray (no spatial
+  index, not measured at large counts); at most 16 hitboxes an entity; the
+  client sends the aim, so the room must validate the ray's origin and fire
+  rate; the Rust SDK calls are not tested from a Rust room.

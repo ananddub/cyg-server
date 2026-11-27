@@ -22,6 +22,12 @@ pub enum Opcode {
     Checksum = 7,
     /// First frame from a datagram client: the matchmaking seat token as UTF-8.
     Join = 8,
+    /// The client leaves on purpose.
+    Leave = 9,
+    /// Latency probe; the payload comes back in a pong.
+    Ping = 10,
+    /// Numbered player commands (see the `command` module).
+    Command = 11,
 }
 
 impl TryFrom<u8> for Opcode {
@@ -38,6 +44,9 @@ impl TryFrom<u8> for Opcode {
             6 => Ok(Self::Ack),
             7 => Ok(Self::Checksum),
             8 => Ok(Self::Join),
+            9 => Ok(Self::Leave),
+            10 => Ok(Self::Ping),
+            11 => Ok(Self::Command),
             other => Err(ProtocolError::InvalidOpcode(other)),
         }
     }

@@ -13,6 +13,8 @@ use crate::frames::{AckFrame, FrameHeader, Opcode, decode_frame, encode_frame, i
 pub const SEND_WINDOW: u16 = 32;
 /// Packets allowed to wait for window space before the link is declared broken.
 pub const MAX_BACKLOG: usize = 1024;
+/// Least time allowed for an acknowledgement beyond the smoothed round trip.
+const TIMER_GRANULARITY_MS: f64 = 10.0;
 /// Ceiling for the exponential retransmission backoff.
 pub const MAX_BACKOFF_MS: u64 = 1_000;
 
@@ -31,6 +33,36 @@ pub fn decode_ack(packet: &[u8]) -> Option<AckFrame> {
         return None;
     }
     AckFrame::from_bytes(body).ok()
+}
+
+/// Ping nonce of automatic heartbeats. A server treats a client that sends them
+/// as gone once they stop; other pings carry no such promise.
+pub const HEARTBEAT_NONCE: u32 = u32::MAX;
+
+/// Ping nonces `CLOCK_NONCE..CLOCK_NONCE + 0x100_0000` are a client following
+/// the server's clock. Their pong carries the server time, and two further bytes
+/// in the ping say how many milliseconds behind the client draws.
+pub const CLOCK_NONCE: u32 = 0xC100_0000;
+
+/// Whether a ping nonce is one of [`CLOCK_NONCE`]'s.
+pub fn is_clock_nonce(nonce: u32) -> bool {
+    nonce & 0xFF00_0000 == CLOCK_NONCE
+}
+
+/// The server's notice that it dropped a datagram peer, which has no connection
+/// whose close could say so: `[FrameHeader(Leave)][code u16]`. The codes are
+/// WebSocket close codes.
+pub fn encode_close(code: u16, scratch: &mut BytesMut) -> Bytes {
+    encode_frame(Opcode::Leave, 0, 0, 0, &code.to_le_bytes(), scratch)
+}
+
+/// Decode a packet produced by [`encode_close`].
+pub fn decode_close(packet: &[u8]) -> Option<u16> {
+    let (hdr, body) = decode_frame(packet).ok()?;
+    if hdr.opcode != Opcode::Leave as u8 {
+        return None;
+    }
+    Some(u16::from_le_bytes(body.get(..2)?.try_into().ok()?))
 }
 
 #[derive(Debug, Clone)]
@@ -54,6 +86,8 @@ pub struct ReliableUdpState {
     rttvar_ms: f64,
     has_rtt: bool,
     rto_ms: u64,
+    /// When the timeout was last raised after one expired.
+    rto_raised_ms: u64,
 }
 
 impl Default for ReliableUdpState {
@@ -76,10 +110,11 @@ impl ReliableUdpState {
             rttvar_ms: 25.0,
             has_rtt: false,
             rto_ms: 50,
+            rto_raised_ms: 0,
         }
     }
 
-    /// Current adaptive RTO in milliseconds (clamped to 20..=250 ms).
+    /// Current adaptive RTO in milliseconds (20 ms to [`MAX_BACKOFF_MS`]).
     #[inline]
     pub fn rto_ms(&self) -> u64 {
         self.rto_ms
@@ -114,8 +149,10 @@ impl ReliableUdpState {
             self.rttvar_ms = 0.75 * self.rttvar_ms + 0.25 * err;
             self.srtt_ms = 0.875 * self.srtt_ms + 0.125 * sample_ms;
         }
-        let rto = (self.srtt_ms + 4.0 * self.rttvar_ms).round() as u64;
-        self.rto_ms = rto.clamp(20, 250);
+        // The margin covers timer steps, so a steady link is not retransmitted to.
+        let margin = (4.0 * self.rttvar_ms).max(TIMER_GRANULARITY_MS);
+        let rto = (self.srtt_ms + margin).round() as u64;
+        self.rto_ms = rto.clamp(20, MAX_BACKOFF_MS);
     }
 
     /// Allocate the next outbound reliable sequence number.
@@ -182,7 +219,8 @@ impl ReliableUdpState {
     }
 
     /// Process an incoming [`AckFrame`] at `now_ms`, updating adaptive SRTT/RTO from first-transmission ACKs.
-    pub fn on_ack_at(&mut self, ack_seq: u16, ack_bitfield: u32, now_ms: u64) {
+    /// Returns the round trip in milliseconds if this acknowledgement timed one.
+    pub fn on_ack_at(&mut self, ack_seq: u16, ack_bitfield: u32, now_ms: u64) -> Option<f64> {
         let mut rtt_sample = None;
         self.in_flight.retain(|pkt| {
             if is_acked(pkt.seq, ack_seq, ack_bitfield) {
@@ -194,9 +232,12 @@ impl ReliableUdpState {
                 true
             }
         });
-        if let Some(sample) = rtt_sample {
-            self.update_rtt(sample.max(1.0));
+        // The clock has millisecond steps.
+        let sample = rtt_sample.map(|sample| sample.max(1.0));
+        if let Some(sample) = sample {
+            self.update_rtt(sample);
         }
+        sample
     }
 
     /// Collect packets whose fixed timeout (`rto_ms`) elapsed without an ACK. A
@@ -207,12 +248,25 @@ impl ReliableUdpState {
 
     /// Like [`Self::collect_retransmits`] using the adaptive RTO, doubling the
     /// timeout with every retry up to [`MAX_BACKOFF_MS`].
+    ///
+    /// A retransmitted packet cannot be timed, so if the timeout is shorter than
+    /// the round trip no packet ever would be. When one sent since the last raise
+    /// times out, the timeout for later packets is doubled until a round trip is
+    /// measured again (RFC 6298, section 5).
     pub fn retransmit_due(&mut self, now_ms: u64) -> Vec<Bytes> {
         let rto = self.rto_ms;
         let ceiling = MAX_BACKOFF_MS.max(rto);
-        self.retransmit(now_ms, DEFAULT_MAX_RETRIES, |retries| {
-            rto.saturating_mul(1u64 << retries.min(16)).min(ceiling)
-        })
+        let timeout = |retries: u8| rto.saturating_mul(1u64 << retries.min(16)).min(ceiling);
+        let too_short = self.in_flight.iter().any(|pkt| {
+            pkt.retries == 0
+                && pkt.last_sent_ms >= self.rto_raised_ms
+                && now_ms.saturating_sub(pkt.last_sent_ms) >= timeout(0)
+        });
+        if too_short {
+            self.rto_ms = rto.saturating_mul(2).min(ceiling);
+            self.rto_raised_ms = now_ms;
+        }
+        self.retransmit(now_ms, DEFAULT_MAX_RETRIES, timeout)
     }
 
     fn retransmit(

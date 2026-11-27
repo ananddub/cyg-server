@@ -18,7 +18,7 @@ use crate::GameHost;
 use crate::net::{PumpOptions, WebRtcControl, run_mio_udp_pump_with_options};
 
 /// Broadcasts every input back to the room, reliably.
-const ECHO_WAT: &str = r#"
+pub(crate) const ECHO_WAT: &str = r#"
     (module
       (import "env" "host_broadcast" (func $bcast (param i32 i32 i32)))
       (memory (export "memory") 2)
@@ -28,15 +28,15 @@ const ECHO_WAT: &str = r#"
     )
 "#;
 
-struct Server {
-    host: GameHost,
-    udp: SocketAddr,
-    ws: SocketAddr,
-    webrtc: std::sync::mpsc::Sender<WebRtcControl>,
+pub(crate) struct Server {
+    pub(crate) host: GameHost,
+    pub(crate) udp: SocketAddr,
+    pub(crate) ws: SocketAddr,
+    pub(crate) webrtc: std::sync::mpsc::Sender<WebRtcControl>,
 }
 
 impl Server {
-    fn start(cfg: GameConfig, wat: Option<&str>, options: PumpOptions) -> Self {
+    pub(crate) fn start(cfg: GameConfig, wat: Option<&str>, options: PumpOptions) -> Self {
         let server = Self::start_network(cfg, options);
         let key = wat.map(|wat| {
             server
@@ -83,12 +83,12 @@ impl Server {
         }
     }
 
-    fn connected(&self, room: &str) -> u32 {
+    pub(crate) fn connected(&self, room: &str) -> u32 {
         self.host.rooms.get(room).map_or(0, |m| m.connected)
     }
 
     /// Create `room` and reserve a seat in it, as `/matchmake` does.
-    fn ticket(&self, room: &str) -> String {
+    pub(crate) fn ticket(&self, room: &str) -> String {
         let now = engine_bus::clock::mono_ns() / 1_000_000;
         let _ = self.host.rooms.create_room(room, "default", 4, true, now);
         self.host
@@ -106,7 +106,7 @@ impl Drop for Server {
     }
 }
 
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+pub(crate) fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !done() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
@@ -597,12 +597,13 @@ fn input(server: &Server, player_id: i64, payload: &'static [u8]) {
         payload: bytes::Bytes::from_static(payload),
         arrival_ns: 0,
         via: Via::NativeUdp,
+        command: false,
     });
 }
 
 /// Input `[1, pid]` kicks `pid`; `[2, pid]` sends two bytes to `pid`; any drop
 /// asks to hold the seat.
-const CONTROL_WAT: &str = r#"
+pub(crate) const CONTROL_WAT: &str = r#"
     (module
       (import "env" "host_kick_player" (func $kick (param i32)))
       (import "env" "host_send_to" (func $send (param i32 i32 i32 i32)))
@@ -690,6 +691,15 @@ fn kicked_players_are_disconnected_by_the_network() {
     wait_until("seat freed", || server.connected("room_a") == 1);
 }
 
+/// A state payload holding `CONTROL_WAT`'s value, followed by when it is from:
+/// `[time op][tick][server ms]`.
+fn sends_the_value(frame: &Vec<u8>) -> bool {
+    frame.first() == Some(&1)
+        && frame.len() > 13
+        && frame[..frame.len() - 9].ends_with(&42i32.to_le_bytes())
+        && frame[frame.len() - 9] == 11
+}
+
 #[test]
 fn seat_token_resumes_a_held_seat_from_a_new_connection() {
     let server = sim_only(CONTROL_WAT);
@@ -709,9 +719,7 @@ fn seat_token_resumes_a_held_seat_from_a_new_connection() {
     assert_eq!(server.connected("arena"), 1);
     let frames = frames_for(&server, "ws_2", Duration::from_millis(100));
     assert!(
-        frames
-            .iter()
-            .any(|f| f.first() == Some(&1) && f.ends_with(&42i32.to_le_bytes())),
+        frames.iter().any(sends_the_value),
         "reconnect must resend state: {frames:?}"
     );
 }
@@ -738,7 +746,7 @@ fn late_joiner_receives_current_state() {
     bind(&server, "late", "room_a", SeatClaim::Open);
     let frames = frames_for(&server, "late", Duration::from_millis(100));
     assert!(
-        frames.iter().any(|f| f.ends_with(&42i32.to_le_bytes())),
+        frames.iter().any(sends_the_value),
         "no snapshot for the late joiner: {frames:?}"
     );
 }

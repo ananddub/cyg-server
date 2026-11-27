@@ -26,6 +26,18 @@ pub fn is_valid_room_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
 }
 
+/// A fresh room instance id for type `kind`.
+pub fn random_room_id(kind: &str) -> Result<RoomId, ManagerError> {
+    let mut bytes = [0u8; 4];
+    getrandom::fill(&mut bytes).map_err(|_| ManagerError::EntropyUnavailable)?;
+    // Room types are ASCII (see `is_valid_room_name`), so byte slicing is safe.
+    let stem = &kind[..kind.len().min(MAX_ROOM_NAME_LEN - 9)];
+    Ok(RoomId::from(format!(
+        "{stem}.{:08x}",
+        u32::from_le_bytes(bytes)
+    )))
+}
+
 fn random_seat_token() -> Result<SmolStr, ManagerError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| ManagerError::EntropyUnavailable)?;
@@ -47,6 +59,19 @@ pub struct SeatTicket {
     pub token: SmolStr,
     pub room_id: RoomId,
     pub expires_ms: u64,
+    /// Opaque join data (options and identity) handed to the room when seating.
+    pub data: Option<Arc<str>>,
+}
+
+/// Matchmaking visibility and description of a room.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RoomListingMeta {
+    /// JSON published with the room listing.
+    pub metadata: Option<Arc<str>>,
+    /// Hidden from listings and skipped by matchmaking; joinable by id.
+    pub private: bool,
+    /// Hidden from listings but still matched.
+    pub unlisted: bool,
 }
 
 pub type RoomEventListener = Arc<dyn Fn(RoomEvent) + Send + Sync>;
@@ -58,6 +83,15 @@ pub struct RoomSummary {
     pub connected: u32,
     pub max_clients: u32,
     pub locked: bool,
+    pub created_ms: u64,
+    pub listing: RoomListingMeta,
+}
+
+impl RoomSummary {
+    /// Whether the room may appear in public listings.
+    pub fn is_listed(&self) -> bool {
+        !self.listing.private && !self.listing.unlisted
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -73,9 +107,23 @@ pub struct RoomMeta {
     pub persistent: bool,
     pub locked: bool,
     pub hibernated_snapshot: Option<Vec<u8>>,
+    pub listing: RoomListingMeta,
+    /// Creation options (JSON object) for the room's `on_create`.
+    pub options: Option<Arc<str>>,
+    /// Values of the type's `filter_by` keys, matched against join requests.
+    pub filter: Vec<(String, String)>,
 }
 
 impl RoomMeta {
+    /// The room type. Rooms created without one are their own type.
+    pub fn kind(&self) -> &str {
+        if self.variant == "default" {
+            &self.id
+        } else {
+            &self.variant
+        }
+    }
+
     pub fn has_capacity(&self) -> bool {
         !self.locked && self.connected.saturating_add(self.reserved_seats) < self.max_clients
     }
@@ -87,6 +135,8 @@ impl RoomMeta {
             connected: self.connected,
             max_clients: self.max_clients,
             locked: self.locked,
+            created_ms: self.created_ms,
+            listing: self.listing.clone(),
         }
     }
 }
@@ -96,6 +146,8 @@ pub struct RoomRegistry {
     seats: scc::HashMap<SmolStr, SeatTicket, FxBuildHasher>,
     /// Seat tokens of disconnected players inside their reconnection window.
     held: scc::HashMap<SmolStr, SeatTicket, FxBuildHasher>,
+    /// Join data of claimed tickets until the simulation seats the player.
+    claimed: scc::HashMap<SmolStr, SeatTicket, FxBuildHasher>,
     listeners: Mutex<Vec<RoomEventListener>>,
     max_rooms: u32,
     count: AtomicUsize,
@@ -107,6 +159,7 @@ impl RoomRegistry {
             rooms: scc::HashMap::with_hasher(FxBuildHasher),
             seats: scc::HashMap::with_hasher(FxBuildHasher),
             held: scc::HashMap::with_hasher(FxBuildHasher),
+            claimed: scc::HashMap::with_hasher(FxBuildHasher),
             listeners: Mutex::new(Vec::new()),
             max_rooms: max_rooms.max(1),
             count: AtomicUsize::new(0),
@@ -155,6 +208,9 @@ impl RoomRegistry {
             persistent,
             locked: false,
             hibernated_snapshot: None,
+            listing: RoomListingMeta::default(),
+            options: None,
+            filter: Vec::new(),
         };
         let summary = meta.summary();
         if self.rooms.insert_sync(id.clone(), meta).is_err() {
@@ -178,11 +234,64 @@ impl RoomRegistry {
         Ok(())
     }
 
+    /// Record the options a room was created with.
+    pub fn set_creation_options(
+        &self,
+        room_id: &str,
+        options: Option<Arc<str>>,
+        filter: Vec<(String, String)>,
+    ) {
+        if let Some(mut entry) = self.rooms.get_sync(room_id) {
+            entry.options = options;
+            entry.filter = filter;
+        }
+    }
+
+    /// Change how a room appears to matchmaking.
+    pub fn set_listing(&self, room_id: &str, listing: RoomListingMeta) {
+        let summary = {
+            let Some(mut entry) = self.rooms.get_sync(room_id) else {
+                return;
+            };
+            entry.listing = listing;
+            entry.summary()
+        };
+        self.emit(RoomEvent::Updated(summary));
+    }
+
+    /// Rooms of type `kind` that matchmaking may put another player into: public,
+    /// unlocked, with a free seat, and agreeing with every `filter` value.
+    pub fn matchable_rooms(&self, kind: &str, filter: &[(String, String)]) -> Vec<RoomMeta> {
+        let mut out = Vec::new();
+        self.rooms.iter_sync(|_, room| {
+            if room.kind() == kind
+                && !room.listing.private
+                && room.has_capacity()
+                && filter.iter().all(|wanted| room.filter.contains(wanted))
+            {
+                out.push(room.clone());
+            }
+            true
+        });
+        out
+    }
+
     pub fn reserve_seat_ticket(
         &self,
         room_id: &str,
         now_ms: u64,
         ttl_ms: u64,
+    ) -> Result<SeatTicket, ManagerError> {
+        self.reserve_seat_ticket_with(room_id, now_ms, ttl_ms, None)
+    }
+
+    /// Like [`Self::reserve_seat_ticket`], attaching join data to the seat.
+    pub fn reserve_seat_ticket_with(
+        &self,
+        room_id: &str,
+        now_ms: u64,
+        ttl_ms: u64,
+        data: Option<Arc<str>>,
     ) -> Result<SeatTicket, ManagerError> {
         let token = random_seat_token()?;
         self.reserve_seat(room_id, now_ms)?;
@@ -190,6 +299,7 @@ impl RoomRegistry {
             token: token.clone(),
             room_id: RoomId::from(room_id),
             expires_ms: now_ms.saturating_add(ttl_ms.max(1_000)),
+            data,
         };
         let _ = self.seats.insert_sync(token, ticket.clone());
         Ok(ticket)
@@ -223,7 +333,16 @@ impl RoomRegistry {
             self.release_reservation(&ticket.room_id);
             return Err(ManagerError::InvalidSeatToken);
         }
-        Ok(ticket.room_id)
+        let room_id = ticket.room_id.clone();
+        if ticket.data.is_some() {
+            let _ = self.claimed.upsert_sync(ticket.token.clone(), ticket);
+        }
+        Ok(room_id)
+    }
+
+    /// The join data of a claimed ticket (once).
+    pub fn take_join_data(&self, token: &str) -> Option<Arc<str>> {
+        self.claimed.remove_sync(token)?.1.data
     }
 
     pub fn release_reservation(&self, room_id: &str) {
@@ -260,6 +379,7 @@ impl RoomRegistry {
             token: token.clone(),
             room_id: RoomId::from(room_id),
             expires_ms,
+            data: None,
         };
         let _ = self.held.upsert_sync(token, ticket);
     }
@@ -285,6 +405,9 @@ impl RoomRegistry {
     }
 
     pub fn reap_expired_seats(&self, now_ms: u64) -> usize {
+        // Claimed data normally leaves at seating time; this catches vanished peers.
+        self.claimed
+            .retain_sync(|_, ticket| now_ms <= ticket.expires_ms.saturating_add(60_000));
         let mut expired: SmallVec<[SmolStr; 16]> = SmallVec::new();
         self.seats.iter_sync(|k, t| {
             if now_ms > t.expires_ms {
@@ -417,13 +540,7 @@ impl RoomRegistry {
     pub fn list_rooms(&self) -> Vec<RoomSummary> {
         let mut out = Vec::new();
         self.rooms.iter_sync(|_, r| {
-            out.push(RoomSummary {
-                id: r.id.clone(),
-                variant: r.variant.clone(),
-                connected: r.connected,
-                max_clients: r.max_clients,
-                locked: r.locked,
-            });
+            out.push(r.summary());
             true
         });
         out

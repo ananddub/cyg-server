@@ -18,6 +18,131 @@ namespace Cyg.Native
 
 
 
+        /// <summary>
+        ///  Discard all synced state before receiving it again over a new connection; the
+        ///  change batches then report only what differs.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_begin_resync", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_begin_resync(ClientState* ptr);
+
+        /// <summary>
+        ///  Start recording state changes for `cyg_client_take_changes`.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_track_changes", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_track_changes(ClientState* ptr);
+
+        /// <summary>
+        ///  Copy the next change batch (format: see the `changes` module) into `out_ptr`.
+        ///  Returns its length, `0` if there is nothing new, or `-length` if the buffer is
+        ///  too small, in which case the batch is kept for the next call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_take_changes", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_take_changes(ClientState* ptr, byte* out_ptr, int out_cap);
+
+        /// <summary>
+        ///  Report the local time before `cyg_client_feed_packet`.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_set_time", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_set_time(ClientState* ptr, double now_ms);
+
+        /// <summary>
+        ///  Write a clock ping into `out_ptr` if one is due. Returns its length, `0` if
+        ///  none is due, or `-length` if the buffer is too small.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_clock_ping", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_clock_ping(ClientState* ptr, double now_ms, byte* out_ptr, int out_cap);
+
+        /// <summary>
+        ///  The server's clock at local time `now_ms`, or `-1` if not yet known.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_server_time", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern double cyg_client_server_time(ClientState* ptr, double now_ms);
+
+        /// <summary>
+        ///  The server's clock now, on the clock of `cyg_client_poll`; `-1` if unknown.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_server_time_now", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern double cyg_client_server_time_now(ClientState* ptr);
+
+        /// <summary>
+        ///  The round trip behind the clock estimate, or `-1` if not yet known.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_clock_round_trip", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern double cyg_client_clock_round_trip(ClientState* ptr);
+
+        /// <summary>
+        ///  Server tick and time of the newest synced state; `0` if none carried them.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_state_time", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_state_time(ClientState* ptr, uint* out_tick, double* out_server_ms);
+
+        /// <summary>
+        ///  Add the next command and write the frame to send. Returns its length, `0` if
+        ///  the command is too long, or `-length` if the buffer is too small (nothing is
+        ///  recorded then).
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_command", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_command(ClientState* ptr, byte* data_ptr, int data_len, byte* out_ptr, int out_cap);
+
+        /// <summary>
+        ///  Add the next command and send it; returns its number, `0` if it was not sent.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_send_command", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern uint cyg_client_send_command(ClientState* ptr, byte* data_ptr, int data_len);
+
+        /// <summary>
+        ///  How many commands each frame repeats.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_set_command_redundancy", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_set_command_redundancy(ClientState* ptr, uint count);
+
+        /// <summary>
+        ///  The number of the latest command.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_last_command", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern uint cyg_client_last_command(ClientState* ptr);
+
+        /// <summary>
+        ///  The latest acknowledgement; `0` if none has arrived.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_command_ack", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_command_ack(ClientState* ptr, uint* out_number, uint* out_tick);
+
+        /// <summary>
+        ///  How many commands await acknowledgement.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_pending_command_count", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_pending_command_count(ClientState* ptr);
+
+        /// <summary>
+        ///  The unacknowledged command at `index`, oldest first. Returns its length and
+        ///  writes `out_number`, `-length` if the buffer is too small, or `-1000` if there
+        ///  is no such command.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_pending_command", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_pending_command(ClientState* ptr, int index, uint* out_number, byte* out_ptr, int out_cap);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_encode_input", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_encode_input(ClientState* ptr, int reliable, uint tick, byte* in_ptr, int in_len, byte* out_ptr, int out_cap);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_encode_msg", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_encode_msg(ClientState* ptr, byte* kind_ptr, int kind_len, byte* in_ptr, int in_len, byte* out_ptr, int out_cap);
+
+        /// <summary>
+        ///  Encode a latency probe into `out_ptr`.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_encode_ping", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_encode_ping(ClientState* ptr, uint nonce, byte* out_ptr, int out_cap);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_feed_packet", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_feed_packet(ClientState* ptr, byte* in_ptr, int in_len);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_pending_events", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_pending_events(ClientState* ptr);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_pop_event", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_pop_event(ClientState* ptr, uint* out_a, uint* out_b, byte* out_name_ptr, int out_name_cap, int* out_name_len, byte* out_data_ptr, int out_data_cap, int* out_data_len);
+
         [DllImport(__DllName, EntryPoint = "cyg_client_alloc", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern byte* cyg_client_alloc(int len);
 
@@ -30,53 +155,20 @@ namespace Cyg.Native
         [DllImport(__DllName, EntryPoint = "cyg_client_free", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern void cyg_client_free(ClientState* ptr);
 
-        [DllImport(__DllName, EntryPoint = "cyg_client_encode_input", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int cyg_client_encode_input(ClientState* ptr, int reliable, uint tick, byte* in_ptr, int in_len, byte* out_ptr, int out_cap);
+        [DllImport(__DllName, EntryPoint = "cyg_client_matchmake_path", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_matchmake_path(byte* method_ptr, int method_len, byte* name_ptr, int name_len, byte* out_ptr, int out_cap);
 
-        [DllImport(__DllName, EntryPoint = "cyg_client_encode_msg", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int cyg_client_encode_msg(ClientState* ptr, byte* kind_ptr, int kind_len, byte* in_ptr, int in_len, byte* out_ptr, int out_cap);
+        [DllImport(__DllName, EntryPoint = "cyg_client_rooms_path", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_rooms_path(byte* type_ptr, int type_len, byte* out_ptr, int out_cap);
 
-        [DllImport(__DllName, EntryPoint = "cyg_client_feed_packet", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern void cyg_client_feed_packet(ClientState* ptr, byte* in_ptr, int in_len);
+        /// <summary>
+        ///  A `port` of `0` and empty strings leave the corresponding part of `base`.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_seat_url", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_seat_url(byte* base_ptr, int base_len, uint port, byte* path_ptr, int path_len, byte* token_ptr, int token_len, byte* out_ptr, int out_cap);
 
-        [DllImport(__DllName, EntryPoint = "cyg_client_pending_events", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int cyg_client_pending_events(ClientState* ptr);
-
-        [DllImport(__DllName, EntryPoint = "cyg_client_pop_event", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int cyg_client_pop_event(ClientState* ptr, uint* out_a, uint* out_b, byte* out_name_ptr, int out_name_cap, int* out_name_len, byte* out_data_ptr, int out_data_cap, int* out_data_len);
-
-        [DllImport(__DllName, EntryPoint = "cyg_client_get_f32", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int cyg_client_get_f32(ClientState* ptr, int entity_id, byte* name_ptr, int name_len, float* out_val);
-
-        [DllImport(__DllName, EntryPoint = "cyg_client_get_i32", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int cyg_client_get_i32(ClientState* ptr, int entity_id, byte* name_ptr, int name_len, int* out_val);
-
-        [DllImport(__DllName, EntryPoint = "cyg_client_get_bool", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int cyg_client_get_bool(ClientState* ptr, int entity_id, byte* name_ptr, int name_len, int* out_val);
-
-        [DllImport(__DllName, EntryPoint = "cyg_client_get_str", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int cyg_client_get_str(ClientState* ptr, int entity_id, byte* name_ptr, int name_len, byte* out_ptr, int out_cap);
-
-        [DllImport(__DllName, EntryPoint = "cyg_client_entity_ids", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int cyg_client_entity_ids(ClientState* ptr, int* out_ptr, int out_cap);
-
-        [DllImport(__DllName, EntryPoint = "cyg_client_schema_desc", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int cyg_client_schema_desc(ClientState* ptr, byte* out_ptr, int out_cap);
-
-        [DllImport(__DllName, EntryPoint = "cyg_client_predict_input", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern void cyg_client_predict_input(ClientState* ptr, uint seq, float dx, float dy, float dz, float dt);
-
-        [DllImport(__DllName, EntryPoint = "cyg_client_reconcile", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern void cyg_client_reconcile(ClientState* ptr, uint ack_seq, float server_x, float server_y, float server_z);
-
-        [DllImport(__DllName, EntryPoint = "cyg_client_step_visual", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern void cyg_client_step_visual(ClientState* ptr, float dt, float decay_rate, float* out_xyz);
-
-        [DllImport(__DllName, EntryPoint = "cyg_client_interp_push", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern void cyg_client_interp_push(ClientState* ptr, int entity_id, uint server_ms, float x, float y, float z);
-
-        [DllImport(__DllName, EntryPoint = "cyg_client_interp_sample", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int cyg_client_interp_sample(ClientState* ptr, int entity_id, float render_ms, float* out_xyz);
+        [DllImport(__DllName, EntryPoint = "cyg_client_reconnect_room_id", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_reconnect_room_id(byte* token_ptr, int token_len, byte* out_ptr, int out_cap);
 
         [DllImport(__DllName, EntryPoint = "cyg_client_connect_udp", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int cyg_client_connect_udp(ClientState* ptr, byte* addr_ptr, int addr_len);
@@ -100,10 +192,204 @@ namespace Cyg.Native
         internal static extern int cyg_client_join(ClientState* ptr, byte* token_ptr, int token_len);
 
         /// <summary>
+        ///  Leave the room on purpose over the connected UDP socket.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_leave", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_leave(ClientState* ptr);
+
+        /// <summary>
+        ///  Join a room over UDP with a matchmaking seat token and keep the seat:
+        ///  `cyg_client_poll` then pings, reconnects and reports `EVENT_*` connection
+        ///  events. A heartbeat value of `0` selects the default. Returns `1` if the
+        ///  attempt started.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_join_udp", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_join_udp(ClientState* ptr, byte* addr_ptr, int addr_len, byte* token_ptr, int token_len, int reconnect, uint max_retries, uint min_delay_ms, uint max_delay_ms, uint ping_interval_ms, uint ping_timeout_ms);
+
+        /// <summary>
+        ///  Like `cyg_client_join_udp` over a WebSocket: `url` is a `ws://` seat address
+        ///  with its token (see `cyg_client_seat_url`). Returns `1` if the attempt
+        ///  started, without waiting for the connection.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_join_ws", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_join_ws(ClientState* ptr, byte* url_ptr, int url_len, int reconnect, uint max_retries, uint min_delay_ms, uint max_delay_ms, uint ping_interval_ms, uint ping_timeout_ms);
+
+        /// <summary>
+        ///  Predict `entity_id`; name its fields with `cyg_client_predict_field`.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_predict", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_predict(ClientState* ptr, int entity_id);
+
+        /// <summary>
+        ///  Add a field to the prediction; `angle_turn` and `snap` as in
+        ///  `cyg_client_interpolate`.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_predict_field", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_predict_field(ClientState* ptr, byte* name_ptr, int name_len, float angle_turn, float snap);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_stop_predicting", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_stop_predicting(ClientState* ptr);
+
+        /// <summary>
+        ///  The server's values and their revision. Returns their number, `0` until known.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_prediction_server", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_prediction_server(ClientState* ptr, float* out_ptr, int out_cap, uint* out_revision);
+
+        /// <summary>
+        ///  The exact prediction. Returns the number of values, `0` until known.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_predicted", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_predicted(ClientState* ptr, float* out_ptr, int out_cap);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_set_predicted", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_set_predicted(ClientState* ptr, float* values_ptr, int count);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_correct_prediction", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_correct_prediction(ClientState* ptr, float* values_ptr, int count);
+
+        /// <summary>
+        ///  What to draw after `dt` more seconds, corrections fading at `rate` per second.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_prediction_view", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_prediction_view(ClientState* ptr, float dt, float rate, float* out_ptr, int out_cap);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_predict_input", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_predict_input(ClientState* ptr, uint seq, float dx, float dy, float dz, float dt);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_reconcile", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_reconcile(ClientState* ptr, uint ack_seq, float server_x, float server_y, float server_z);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_step_visual", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_step_visual(ClientState* ptr, float dt, float decay_rate, float* out_xyz);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_interp_push", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_interp_push(ClientState* ptr, int entity_id, uint server_ms, float x, float y, float z);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_interp_sample", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_interp_sample(ClientState* ptr, int entity_id, float render_ms, float* out_xyz);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_get_f32", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_get_f32(ClientState* ptr, int entity_id, byte* name_ptr, int name_len, float* out_val);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_get_i32", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_get_i32(ClientState* ptr, int entity_id, byte* name_ptr, int name_len, int* out_val);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_get_bool", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_get_bool(ClientState* ptr, int entity_id, byte* name_ptr, int name_len, int* out_val);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_get_str", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_get_str(ClientState* ptr, int entity_id, byte* name_ptr, int name_len, byte* out_ptr, int out_cap);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_entity_ids", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_entity_ids(ClientState* ptr, int* out_ptr, int out_cap);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_schema_desc", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_schema_desc(ClientState* ptr, byte* out_ptr, int out_cap);
+
+        /// <summary>
         ///  `1` while every reliable packet is deliverable, `0` once the link is broken.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "cyg_client_link_ok", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int cyg_client_link_ok(ClientState* ptr);
+
+        /// <summary>
+        ///  Entity id of the root state object, or `0` if the room has none.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_root", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_root(ClientState* ptr);
+
+        /// <summary>
+        ///  Ids of all synced collections; with a null buffer, only their number.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_collection_ids", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_collection_ids(ClientState* ptr, int* out_ptr, int out_cap);
+
+        /// <summary>
+        ///  See `ClientState::dump_entity`. Returns the length, `-length` if the buffer is
+        ///  too small, or `0` if the entity does not exist.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_dump_entity", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_dump_entity(ClientState* ptr, int entity_id, byte* out_ptr, int out_cap);
+
+        /// <summary>
+        ///  See `ClientState::dump_collection`; return values as `cyg_client_dump_entity`.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_dump_collection", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_dump_collection(ClientState* ptr, int id, byte* out_ptr, int out_cap);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_session_start", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_session_start(ClientState* ptr, int reconnect, uint max_retries, uint min_delay_ms, uint max_delay_ms, int resumable, double now_ms);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_session_closed", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_session_closed(ClientState* ptr, uint code, double now_ms);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_session_tick", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_session_tick(ClientState* ptr, double now_ms);
+
+        /// <summary>
+        ///  `1` if an attempt started, `0` if there is nothing to resume.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_session_reconnect", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_session_reconnect(ClientState* ptr, double now_ms);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_session_leave", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_session_leave(ClientState* ptr, int consented);
+
+        /// <summary>
+        ///  `1` while outgoing frames must go to `cyg_client_session_hold`.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_session_holding", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_session_holding(ClientState* ptr);
+
+        /// <summary>
+        ///  Keep a frame while reconnecting; `0` if it should be sent right away instead.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_session_hold", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_session_hold(ClientState* ptr, byte* frame_ptr, int frame_len);
+
+        /// <summary>
+        ///  When to call `cyg_client_session_tick`, or `-1` if there is nothing pending.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_session_deadline", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern double cyg_client_session_deadline(ClientState* ptr);
+
+        /// <summary>
+        ///  The next action, as an `ACTION_*` code. If the buffer is too small for a
+        ///  frame, returns `-2`, stores the negated size in `out_len` and keeps the action.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_session_poll", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_session_poll(ClientState* ptr, uint* out_a, byte* out_ptr, int out_cap, int* out_len);
+
+        /// <summary>
+        ///  Smooth every numeric field called `name`. `angle_turn` is the size of a full
+        ///  turn for an angle (360 for degrees), or `0` for a plain number; a change
+        ///  above `snap` is shown at once, `0` for no limit. Returns `1` on success.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_interpolate", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_interpolate(ClientState* ptr, byte* name_ptr, int name_len, float angle_turn, float snap);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_set_interpolation", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_set_interpolation(ClientState* ptr, double delay_ms, double max_extrapolation_ms);
+
+        /// <summary>
+        ///  The server time to draw at local time `now_ms`, or `-1` if not yet known.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_render_time", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern double cyg_client_render_time(ClientState* ptr, double now_ms);
+
+        /// <summary>
+        ///  [`cyg_client_render_time`] for now, on the clock of `cyg_client_poll`.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_render_time_now", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern double cyg_client_render_time_now(ClientState* ptr);
+
+        /// <summary>
+        ///  A numeric field at server time `time_ms`. Returns `1` and writes `out_value`,
+        ///  or `0` if the entity has no such number.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_sample", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_sample(ClientState* ptr, int entity_id, byte* name_ptr, int name_len, double time_ms, float* out_value);
 
 
     }

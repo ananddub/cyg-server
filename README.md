@@ -105,7 +105,7 @@ flowchart TD
 | **`engine-voice`** | 3D spatial proximity Opus voice routing | `engine-spatial` |
 | **`engine-signaling`** | HTTP WebRTC SDP/ICE signaling router | None |
 | **`engine-sdk`** | Rust guest WASM SDK (`GameRoom`, `PluginSet`, `RoomPlugin`, `RelayRoom`, `QueueRoom`, `LobbyRoom`) | None (guest-side) |
-| **`cyg-client`** | Shared client core (`.so` C-ABI + `.wasm`): UDP ARQ, schema decode, prediction, interpolation | None (client-side) |
+| **`cyg-client`** | Shared client core (`.so` C-ABI + `.wasm`): UDP ARQ, schema decode, join/reconnect session, matchmaking addresses, prediction, interpolation | None (client-side) |
 
 ## How It Works (End-to-End Request & Tick Flow)
 
@@ -156,6 +156,18 @@ cargo run --release -- \
 ```
 
 > **Optional Subsystems (`FeaturesConfig`)**: Expensive host subsystems (`spatial_2d`, `spatial_3d`, `physics_2d`, `physics_3d`, `nav_2d`, `rewind`) are **disabled (`false`) by default** so rooms pay zero memory/CPU cost unless enabled in `GameConfig.features`.
+
+> **Lag compensation** needs `[features] rewind = true`. The room records positions every tick (`this.ctx.rewind.record`) and asks what a shooter's ray hit (`this.ctx.rewind.raycast`, see Shooting under Client SDKs) or where a target was for them (`this.ctx.rewind.sampleForClient`). The server goes back by the shooter's round trip plus their view delay:
+>
+> ```toml
+> [netcode.rollback]
+> history_ticks = 64      # about 1 s at 60 Hz, 0.5 s at 128 Hz
+> interpolation_ms = 0    # view delay of clients that do not report one
+> max_view_delay_ms = 200 # largest delay believed from a client; 0 ignores reports
+> max_rewind_ms = 500     # never rewind further; lower it for competitive games
+> ```
+>
+> A client that interpolates reports its view delay; a room can override it with `client.viewDelay = ms` (Rust: `ctx.set_view_delay`). The round trip (`client.rtt`) is the lowest of the last 8 samples, taken about once a second: WebSocket from ping replies, raw UDP from acknowledgements, QUIC from the QUIC stack and WebRTC from ICE checks. So a late reply now and then, or waiting for the client's next frame, hardly counts, and a link that became slower takes a few seconds to show. A client that delays every reply is still rewound further, up to `max_rewind_ms`; a server cannot tell that from a slow link.
 
 ---
 
@@ -229,7 +241,7 @@ npm install
 npx asc example.ts --outFile build/example.wasm --runtime incremental --optimize --transform ./transform.mjs
 
 # Or without transform (re-export entrypoints from cyg.ts):
-# export { alloc, on_create, on_dispose, on_drop, on_input, on_join, on_leave, on_reconnect, on_tick } from "./cyg";
+# export { alloc, on_command, on_create, on_dispose, on_drop, on_input, on_join, on_leave, on_reconnect, on_tick } from "./cyg";
 npx asc game.ts --outFile build/game.wasm --runtime incremental --optimize
 ```
 
@@ -278,26 +290,52 @@ export_game_room!(Matchmaker);
 
 ### 4. Built-in Native Rooms (No WASM Required)
 
-Even without loading any `.wasm` file, `engine-server` provides three zero-WASM built-in rooms by name ([rooms.rs](crates/engine-server/src/rooms.rs)):
+Even without loading any `.wasm` file, `engine-server` provides three rooms by type ([rooms.rs](crates/engine-server/src/rooms.rs)):
 - **`relay`**: Forwards inputs/messages between connected peers.
-- **`queue`**: Groups waiting players by batch size (`max_players`) or wait timeout (`max_wait_ticks`).
-- **`lobby`**: Sends live room counts from `RoomRegistry`.
+- **`queue`**: Groups waiting players, creates a room for each group and sends every member a `match_ready` message with a seat reservation (`roomId`, `roomType`, `wsPath`, `seatToken`).
+- **`lobby`**: Sends the public room list (`rooms`), then `+` (a listing) and `-` (a room id) as rooms change.
+
+```toml
+[rooms.queue]
+max_clients = 2                 # group size
+
+[rooms.queue.options]
+match_room = "game"             # room type to create
+max_wait_ticks = 1280           # then start with whoever is waiting
+```
 
 ---
 
-### 5. HTTP Matchmaking & Lobby API
+### 5. Rooms and Matchmaking
 
-| Method & Path | Purpose | Response |
-|---|---|---|
-| `POST /matchmake/joinOrCreate/{room}` | Join existing room or create it, reserving a 15s seat ticket | `{ room, wsPort, reserved, seatToken, expiresMs }` |
-| `POST /matchmake/create/{room}` | Create a new room (409 if exists) + reserve seat ticket | `{ room, wsPort, reserved, seatToken, expiresMs }` |
-| `POST /matchmake/join/{room}` | Reserve seat ticket in existing room (404 if missing) | `{ room, wsPort, reserved, seatToken, expiresMs }` |
-| `POST /matchmake/consume/{token}` | Claim & validate a seat ticket before TTL expiry. The token is spent: do not also connect with it | `{ room, wsPort, ok }` |
-| `GET /matchmake/rooms` | Snapshot list of active rooms (`id`, `variant`, `clients`, `maxClients`, `locked`) | JSON array |
-| `GET /matchmake/lobby/events?since={seq}` | Long-poll (25s) for `created` / `updated` / `removed` room events. Pass the last `seq` seen so none are missed | `{ seq, kind, roomId, room }` or `204` |
-| `GET /metrics` | Room, client and tick latency metrics (Prometheus text) | text |
+A **room type** (`game`) has any number of **room instances** (`game`, `game.1f3a9c04`, ...). Settings per type:
 
-Room names are 1-64 characters of `A-Z a-z 0-9 _ . : -`. Room creation is rate limited by `control.rate_limit_rps` and `control.rate_limit_burst` (`429` when exceeded).
+```toml
+[rooms.game]
+max_clients = 4
+filter_by = ["mode"]            # join requests only match rooms with the same value
+sort_by = ["clients:desc"]      # or "<metadata key>:asc"; oldest first by default
+
+[rooms.game.options]            # override whatever the client asks for
+ranked = true
+```
+
+| Method & Path | Purpose |
+|---|---|
+| `POST /matchmake/joinOrCreate/{type}` | Seat in a matching room, creating one if none has space |
+| `POST /matchmake/create/{type}` | Always create a new room |
+| `POST /matchmake/join/{type}` | Existing matching room only (`404` if none) |
+| `POST /matchmake/joinById/{roomId}` | A specific room, including private ones (`404` / `409`) |
+| `POST /matchmake/consume/{token}` | Spend a seat ticket without connecting (do not also connect with it) |
+| `GET /matchmake/rooms?type={type}` | Public rooms: `id`, `variant` (type), `clients`, `maxClients`, `locked`, `metadata` |
+| `GET /matchmake/lobby/events?since={seq}` | Long-poll (25s) for `created` / `updated` / `removed` events |
+| `GET /metrics` | Room, client and tick latency metrics (Prometheus text) |
+
+The body of a matchmake request is a JSON object of **join options** (at most 4 KiB). The response is `{ roomId, roomType, wsPort, udpPort, wsPath, seatToken, expiresMs }`.
+
+Names are 1-64 characters of `A-Z a-z 0-9 _ . : -`. Room creation is rate limited by `control.rate_limit_rps` and `control.rate_limit_burst` (`429`). Browser origins are set with `control.cors_origins` (default `["*"]`).
+
+In a room: `roomType`, `option(key)`, `setMetadata(json)`, `setPrivate()` (joinable by id only), `setUnlisted()` (matched but not listed). A room is public until its `onCreate` has run, so its id may appear once in lobby events.
 
 ### Seat tickets
 
@@ -306,13 +344,243 @@ A seat token places a client in the matched room:
 - **WebSocket**: connect to `ws://host:{wsPort}{wsPath}?seatToken={token}`.
 - **UDP, QUIC, WebRTC**: send a `Join` frame (opcode 8, reliable, body = token) first. `cyg-client` does this with `cyg_client_join`.
 
+**Native clients over UDP** connect to `{server host}:{udpPort}` with `ClientState::join_udp` (C: `cyg_client_join_udp`) and call `poll_net` (`cyg_client_poll`) every frame. The client pings every second, treats 5 s of silence as a lost connection, resumes the seat from a new socket and reports `Joined`, `Dropped`, `Reconnected`, `AttemptFailed` and `Left` events. Reliable inputs sent meanwhile are delivered afterwards; unreliable ones are discarded.
+
+**Native clients over WebSocket** pass the seat address with its token (`ws://{host}:{wsPort}{wsPath}?seatToken={token}`, as `matchmake::seat_url` builds it) to `ClientState::join_ws` (C: `cyg_client_join_ws`), then poll and receive events in the same way. Connecting happens in the background. Only `ws://` is supported, not `wss://`. The transport is the `ws` Cargo feature of `cyg-client`, on by default.
+
+The server drops a peer after 30 s of silence. It pings every WebSocket peer once a second, so an idle but reachable client stays seated, and the pongs measure its round trip. A peer that sends automatic heartbeats (a ping with nonce `0xFFFFFFFF`, as the native client does) is dropped after 10 s.
+
+UDP has no connection to close, so the server says why it drops a peer: a `Leave` frame carrying a close code (`4001` removed, `1008` join refused, `1001` idle or shutting down, `1011` undeliverable). Because the server first has to notice the silence, resuming can take 10-15 s after a loss. UDP is not encrypted: the seat token can be read, and a close notice forged, by anyone on the path.
+
 By default a ticket is **optional**, so anyone can join. Set `require_seat_ticket = true` (or `CYG_REQUIRE_SEAT_TICKET=true`) to refuse peers without one. Use it on any public server: without it, spoofed UDP addresses can fill rooms.
 
-A room that calls `allowReconnection` holds the seat; the player resumes it by connecting again with the same token.
+A room that calls `allowReconnection` in `onDrop` holds the seat; the player resumes it by connecting again with the same token. A deliberate leave (WebSocket close code 4000, or a `Leave` frame) frees the seat at once.
 
 ---
 
-### 6. Client SDKs
+### 6. Authentication
+
+```toml
+[auth]
+jwt_secret = "at-least-16-characters-shared-with-your-login-service"
+required = true                 # refuse matchmaking without a token; implies seat tickets
+```
+
+Clients send `Authorization: Bearer <HS256 JWT>` to `/matchmake` (`client.auth.token` in the web SDK). The server checks the signature and `exp` (required) and `nbf`. The room then decides:
+
+```ts
+onAuth(client: Client): bool {
+  return client.auth("sub") != "" && client.option("mode") != "banned";
+}
+```
+
+Returning `false` frees the seat and closes the connection. Without a ticket there are no claims and no options. The CYG server does not issue tokens or store users.
+
+---
+
+### 7. Synced State
+
+```ts
+const Card = schema({ value: t.int32() });
+const Player = schema({
+  name: t.string(),
+  hand: t.array(Card).view(),   // only for clients whose view contains this player
+  tags: t.map(t.string()),
+});
+const State = schema({ players: t.map(Player), turn: t.int32() });
+
+class GameRoom extends Room {
+  state: State = new State();
+  onJoin(client: Client): void {
+    const player = new Player();
+    this.state.players.set(client.sessionId, player);
+    client.view.add(player);
+  }
+}
+```
+
+- Field types: numbers (`i32` / `f32`), `bool`, `string`, nested schemas, `t.map(...)`, `t.array(...)`.
+- Arrays: `push`, `pop`, `removeAt`, `clear`, `[]`. Maps: `set`, `get`, `delete`, `clear`.
+- Each object has one parent. Removing it from its parent removes it from clients.
+- Fill a private object in the same tick in which you attach it; values set on a detached object in an earlier tick have already been broadcast.
+- Late and reconnecting players receive the state they are allowed to see.
+
+---
+
+### 8. Database Webhook
+
+Rooms store and load data through **your** backend:
+
+```toml
+[webhook]
+url = "https://api.example.com/cyg"
+secret = "at-least-16-characters"
+timeout_ms = 5000
+```
+
+```ts
+this.save("score:" + client.sessionId, "42");
+this.load("config", (room: Room, status: i32, body: string): void => { /* ... */ });
+this.request("match_result", `{"winner":${jsonString(client.sessionId)}}`);
+```
+
+Each request is a `POST` of `{ event, room, roomType, requestId, data }` with headers `x-cyg-timestamp` and `x-cyg-signature: sha256=<hex HMAC-SHA256(secret, timestamp + "." + body)>`. Verify the signature and reject old timestamps. `status` is `0` when no response arrived. Requests are not retried; a room may have 32 in progress. Requests made in `onDispose` are sent during shutdown, but their replies are not delivered. In Rust use `ctx.webhook(...)` and `on_webhook`.
+
+---
+
+### 9. Client SDKs
+
+```js
+import { Client } from "./cyg.js";
+
+const client = new Client("http://localhost:3000");
+client.auth.token = jwtFromYourLogin;
+const room = await client.joinOrCreate("game", { mode: "ranked" });
+
+room.state.root.players.onAdd((player, sessionId) => {
+  player.listen("name", (name) => console.log(sessionId, name));
+});
+room.onDrop(() => console.log("reconnecting..."));
+room.onReconnect(() => console.log("back"));
+room.ping((ms) => console.log(ms));
+room.send("turn");
+room.leave();
+```
+
+The client core reports only what changed (`cyg_client_track_changes`, `cyg_client_take_changes`; format in [changes.rs](crates/cyg-client/src/changes.rs)), so applying an update costs as much as the update, not the whole state.
+
+**Server time.** Every synced state payload ends with the server tick and clock it is from, and the core estimates the server clock from pings that the server answers with its time ([clock.rs](crates/cyg-client/src/clock.rs)). In the web SDK read `room.serverTime`, `room.clockRoundTrip` and `room.stateTime` (`{ tick, serverTime }`), all in milliseconds; `room.serverTime - room.stateTime.serverTime` is the age of the newest state. The native transports do the same inside `poll_net` (`server_time_now`, C: `cyg_client_server_time_now`, `cyg_client_state_time`); an SDK with its own transport calls `cyg_client_set_time` before feeding packets and sends the frames of `cyg_client_clock_ping`. The clock counts from server start, is sampled in a short burst after joining and then every 2 s, never runs backwards for small corrections, and is off by half of any difference between the two directions of the link. A quiet room sends no state, so `stateTime` stands still; state sent by a Rust guest's own `define_state!` is not stamped. Ping nonces `0xC1000000`-`0xC1FFFFFF` are reserved for the clock.
+
+**Interpolation.** Ask for the numbers to smooth once, then sample them every frame:
+
+```js
+room.interpolate({ x: true, y: true, angle: { angle: "degrees" } }, { delay: 100, extrapolate: 100 });
+// each frame
+const time = room.renderTime;
+for (const player of room.state.root.players.values()) {
+  draw(room.sample(player, "x", time), room.sample(player, "y", time), room.sample(player, "angle", time));
+}
+```
+
+`renderTime` is the server time of the newest state that should have arrived, less `delay`. A value is blended between the two updates around that time. A field the server left out of newer state is at rest; one whose update is merely late carries on for up to `extrapolate` ms and then returns. `snap` shows a jump larger than it at once. The state itself (`player.x`) stays exact. Only numeric schema fields are smoothed, not numbers held directly in a map or array, or custom timed payloads. Smooth remote objects; the player's own character belongs to prediction. The client reports `delay` to the server, which adds it to that player's lag compensation. Native: `interpolate`, `set_interpolation`, `render_time_now`, `sample_f32` (C: `cyg_client_interpolate`, `cyg_client_sample`, ...).
+
+**Player commands.** For movement and shooting, send numbered commands, one per client tick at the server's tick rate (`tick_rate`, 60 by default), also while the player does nothing:
+
+```js
+// client, 60 times a second
+room.sendCommand(new Uint8Array([buttons, aim]));   // at most 128 bytes
+room.onCommandAck((number, tick) => {});            // reflected in the state you have
+```
+
+```ts
+// room: runs before onTick; move the player by one tick's worth
+onCommand(client: Client, command: Reader, number: u32): void {
+  this.state.players.get(client.sessionId).x += <f32>command.bytes()[0] / 60.0;
+}
+```
+
+Each frame repeats up to 6 unacknowledged commands, so losing 5 frames in a row costs nothing. The server queues each player's commands (a 32-command jitter buffer), runs them in order and once each, normally one a tick and up to 4 to catch up; over time a player never runs more than one a tick, however fast they send, so excess commands are dropped. After the state of a tick it tells the player the last number processed; `room.pendingCommands` are those not yet reflected. Inside `onCommand`, lag compensation also goes back over the time the command waited in the queue. `sendCommand` returns `undefined` while reconnecting. A command is repeated only along with later ones, so keep sending. Rust rooms implement `on_command` (default: `on_input`). Native: `send_command_net` (C: `cyg_client_send_command`). Keep fields used for prediction reliable (the default). Command frames have their own limit of `2 × tick_rate + 60` a second, outside `max_messages_per_second`.
+
+**Prediction.** Give the room's movement rule to the client, so the player's own entity moves at once:
+
+```js
+const me = room.state.root.players.get(room.sessionId);
+const self = room.predict(me, { x: { snap: 100 }, y: { snap: 100 } }, (state, command) => {
+  state.x += command[0] / 60;          // the same as onCommand in the room
+}, { smoothing: 12 });
+
+// each client tick
+self.command(new Uint8Array([buttons, aim]));   // instead of room.sendCommand
+// each frame
+const { x, y } = self.view();                   // self.state is the exact value
+```
+
+When the server acknowledges commands, the client takes its values, applies the unacknowledged commands again and eases in any difference at `smoothing` per second (a difference above `snap` shows at once). `step` must depend only on the listed fields and the command, as the room does: anything else that affects movement (velocity, a jump timer) has to be a synced field in the list, and the fields must be reliable (the default). Up to 32 numbers of one entity. The view changes once per client tick, so at higher frame rates interpolate between ticks yourself. Native Rust: `predict`, `send_predicted_command_net`, `predicted_view`; C: `cyg_client_predict` and the replay steps described in [ffi/predict.rs](crates/cyg-client/src/ffi/predict.rs). The older `predictInput` / `stepVisual` linear prediction is separate.
+
+**Shooting (lag-compensated hits).** With `[features] rewind = true`, give each target hit shapes, record where it is every tick, and cast the shooter's ray inside `onCommand`. The server tests it against every target where that shooter saw it:
+
+```ts
+class Fighter {
+  id: i32 = 0;
+  x: f32 = 0;
+  y: f32 = 0;
+  z: f32 = 0;
+  yaw: f32 = 0;
+}
+
+class ArenaRoom extends Room {
+  fighters: Map<i32, Fighter> = new Map<i32, Fighter>();
+
+  onJoin(client: Client): void {
+    const fighter = new Fighter();
+    fighter.id = client.id;
+    this.fighters.set(client.id, fighter);
+    // part 1 = body, 2 = head, placed from the entity's origin (here its feet)
+    this.ctx.rewind.hitCapsule(client.id, 1, 0.0, 0.3, 0.0, 0.0, 1.4, 0.0, 0.35);
+    this.ctx.rewind.hitSphere(client.id, 2, 0.22, 0.0, 1.75, 0.0);
+  }
+
+  onTick(tick: i32, dt: f32): void {
+    const all = this.fighters.values();
+    for (let i = 0; i < all.length; i++) {
+      const f = all[i];
+      this.ctx.rewind.recordYaw(f.id, f.x, f.y, f.z, f.yaw);
+    }
+  }
+
+  onCommand(client: Client, command: Reader, number: u32): void {
+    // The command carries the aim; the origin is the server's own position.
+    const dx = command.f32();
+    const dy = command.f32();
+    const dz = command.f32();
+    const me = this.fighters.get(client.id);
+    // 200: the weapon's range, or the distance to the nearest wall
+    const hit = this.ctx.rewind.raycast(client, me.x, me.y + 1.6, me.z, dx, dy, dz, 200.0);
+    if (hit.found) client.send("hit", hit.entityId.toString() + ":" + hit.part.toString());
+  }
+
+  onLeave(client: Client): void {
+    this.fighters.delete(client.id);
+    this.ctx.rewind.remove(client);
+  }
+}
+```
+
+On the web client, draw others with `room.interpolate(...)` (which reports the view delay) and send each shot with `room.sendCommand` (so the time it waits in the server's queue is counted). The rewind is the shooter's round trip, view delay and queue wait, at most `max_rewind_ms`.
+
+- Shapes: `hitSphere`, `hitBox` (turns with the entity), `hitCapsule`; up to 16 per entity, 8192 entities per room. Add them once; `clearHitboxes` removes them.
+- Pose: `recordYaw` (3D, about +Y), `recordAngle` (2D in x-y), `recordPose` (quaternion). `record` / `recordId` store a position with no rotation.
+- Record every tick: an entity with no record within 2.5 ticks of the rewound moment cannot be hit.
+- Players are recorded under `client.id` (numbered from 1), and the shooter's own entity is passed through. Give other entities ids that cannot collide, for instance from 1000000000.
+- Only hitboxes block a ray. Pass the distance to the nearest wall as `maxDistance`, and validate the ray's origin against where the shooter really is: the server casts whatever ray the room gives it.
+
+Rust rooms: `ctx.rewind_record_pose`, `add_hitbox` (`HitShape`), `clear_hitboxes`, `rewind_raycast` (shooter `0` casts at the present; name the entity to `ignore`), from `on_command`.
+
+**Area of interest (AssemblyScript rooms).** By default every player receives the whole state. Place objects, and say where each player looks from, and a player receives only the placed objects near them:
+
+```ts
+onJoin(client: Client): void {
+  const player = new Player();
+  this.state.players.set(client.sessionId, player);
+  this.move(client, player, 0.0, 0.0);
+}
+
+move(client: Client, player: Player, x: f32, y: f32): void {
+  player.x = x;
+  player.y = y;
+  this.ctx.interest.add(player, x, y);              // again whenever it moves
+  this.ctx.interest.observe(client, x, y, 200.0);   // 0: netcode.aoi.view_radius
+}
+```
+
+An object arriving or leaving shows as `onAdd` / `onRemove` on the client. It leaves only 15% beyond the radius, so one on the edge does not flicker. A player with no `observe` sees no placed object; objects never placed (scores, the map entries themselves) are public, and being near reveals nothing behind `.view()`. Place `Schema` objects held in a map or array; positions are 2D.
+
+`this.ctx.interest.budget = 600;` limits the **unreliable** fields of placed objects to about 600 bytes per player per tick: nearer objects are updated more often and none is left out for good (about one extra repeat in sixty ticks comes on top). Reliable fields are always sent, so declare positions `.unreliable()` for the budget to act on them, but keep fields you predict reliable. A far object updated less often than the interpolation delay plus extrapolation may move in steps. `netcode.aoi.cell_size` and `view_radius` set the defaults (`aoi.enabled` is not used). Rust rooms do not have this.
+
+The core also decides when a join has timed out, which closes are retried, how long to pause between attempts and which frames wait for the next connection ([session.rs](crates/cyg-client/src/session.rs), `cyg_client_session_*`), and it builds matchmaking paths and seat addresses ([matchmake.rs](crates/cyg-client/src/matchmake.rs)). It performs no I/O: an SDK reports what happened and carries out the actions it gets back. The web SDK does this over WebSocket, and the core's native UDP and WebSocket clients do it by themselves (see Seat tickets). `seatWsUrl` needs `await loadCygWasm()` first.
+
+Also: `create`, `join`, `joinById`, `getAvailableRooms`, `consumeSeatReservation`, `reconnect(room.reconnectionToken)`.
+
 
 - **Web / Browser**: Use [sdk/client/web/cyg.js](sdk/client/web/cyg.js) + `cyg_client.wasm` (TypeScript types in [cyg.d.ts](sdk/client/web/cyg.d.ts)).
 - **C# (Unity / Godot)**: Use [sdk/client/csharp/NativeMethods.g.cs](sdk/client/csharp/NativeMethods.g.cs) paired with the compiled `cyg-client` native shared library (`.so` / `.dll`).
@@ -329,7 +597,14 @@ cargo test -p cyg-client -p engine-manager -p engine-sdk -p engine-wasm -p engin
 (cd sdk/server/assemblyscript && npm install)
 
 # Web SDK tests (set CYG_URL=http://127.0.0.1:3000 to include a live server test)
-node --test sdk/client/web/cyg.test.mjs
+node --test sdk/client/web/cyg.test.mjs sdk/client/web/connection.test.mjs
+# End-to-end: real server, AssemblyScript room and web SDK
+cargo build -p cyg-server && node --test --test-force-exit sdk/client/web/e2e.test.mjs
+# The same scenarios in a real browser: open the printed URL (add ?bench to measure)
+node sdk/client/web/testing/serve.mjs
+# After changing cyg-client, rebuild the browser module
+cargo build -p cyg-client --release --target wasm32-unknown-unknown
+cp target/wasm32-unknown-unknown/release/cyg_client.wasm sdk/client/web/
 
 # The Rust guest test also needs the wasm target
 rustup target add wasm32-unknown-unknown

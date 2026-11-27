@@ -17,6 +17,7 @@ fn bench_bus(c: &mut Criterion) {
                 payload: bytes::Bytes::from_static(&[0; 20]),
                 arrival_ns: mono_ns(),
                 via: Via::NativeUdp,
+                command: false,
             });
             black_box(bus.inputs.rx.try_recv().ok());
         });

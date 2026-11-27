@@ -9,7 +9,8 @@ use mio::Token;
 use mio::net::{TcpListener, TcpStream};
 use tungstenite::handshake::MidHandshake;
 use tungstenite::handshake::server::{Callback, ErrorResponse, Request, Response, ServerHandshake};
-use tungstenite::protocol::WebSocketConfig;
+use tungstenite::protocol::frame::coding::CloseCode;
+use tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tungstenite::{Error as WsError, HandshakeError, Message, WebSocket};
 
 use crate::error::NetError;
@@ -106,6 +107,12 @@ pub struct MioWsConn {
     phase: WsPhase,
     meta: Arc<Mutex<(String, Option<String>)>>,
     pending_write: bool,
+    peer_close_code: Option<u16>,
+    /// A frame of any kind arrived since [`Self::take_activity`].
+    activity: bool,
+    /// The ping awaiting its pong, and whether that pong has arrived.
+    probe: Option<u64>,
+    probe_answered: bool,
 }
 
 impl MioWsConn {
@@ -118,16 +125,28 @@ impl MioWsConn {
                 phase: WsPhase::Ready(Box::new(ws)),
                 meta,
                 pending_write: false,
+                peer_close_code: None,
+                activity: false,
+                probe: None,
+                probe_answered: false,
             },
             Err(HandshakeError::Interrupted(mid)) => Self {
                 phase: WsPhase::Handshaking(Some(mid)),
                 meta,
                 pending_write: false,
+                peer_close_code: None,
+                activity: false,
+                probe: None,
+                probe_answered: false,
             },
             Err(HandshakeError::Failure(_)) => Self {
                 phase: WsPhase::Closed,
                 meta,
                 pending_write: false,
+                peer_close_code: None,
+                activity: false,
+                probe: None,
+                probe_answered: false,
             },
         }
     }
@@ -189,11 +208,27 @@ impl MioWsConn {
             return;
         };
         loop {
-            match ws.read() {
+            let message = ws.read();
+            self.activity |= message.is_ok();
+            match message {
                 Ok(Message::Binary(b)) => on_msg(&b),
                 Ok(Message::Text(t)) => on_msg(t.as_bytes()),
-                Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => {}
-                Ok(Message::Close(_)) | Err(WsError::ConnectionClosed | WsError::AlreadyClosed) => {
+                Ok(Message::Pong(payload)) => {
+                    // Unrequested and outdated pongs measure nothing.
+                    if self.probe.is_some_and(|n| payload[..] == n.to_le_bytes()) {
+                        self.probe = None;
+                        self.probe_answered = true;
+                    }
+                }
+                Ok(Message::Ping(_) | Message::Frame(_)) => {}
+                Ok(Message::Close(frame)) => {
+                    self.peer_close_code = frame.map(|f| u16::from(f.code));
+                    // Answer the close so the client sees a clean shutdown.
+                    let _ = ws.flush();
+                    self.phase = WsPhase::Closed;
+                    break;
+                }
+                Err(WsError::ConnectionClosed | WsError::AlreadyClosed) => {
                     self.phase = WsPhase::Closed;
                     break;
                 }
@@ -233,6 +268,54 @@ impl MioWsConn {
                 self.phase = WsPhase::Closed;
                 false
             }
+        }
+    }
+
+    /// Whether any frame, pings and pongs included, arrived since the last call.
+    pub fn take_activity(&mut self) -> bool {
+        std::mem::take(&mut self.activity)
+    }
+
+    /// Ping the client with `nonce`. Its pong proves it is still there and times
+    /// the round trip; browsers answer on their own and send nothing otherwise.
+    /// Replaces any earlier ping still unanswered.
+    pub fn probe(&mut self, nonce: u64) {
+        let WsPhase::Ready(ref mut ws) = self.phase else {
+            return;
+        };
+        self.probe = Some(nonce);
+        match ws.send(Message::Ping(Bytes::copy_from_slice(&nonce.to_le_bytes()))) {
+            Ok(()) => self.pending_write = false,
+            Err(WsError::Io(ref e)) if e.kind() == ErrorKind::WouldBlock => {
+                self.pending_write = true;
+            }
+            Err(_) => self.phase = WsPhase::Closed,
+        }
+    }
+
+    /// Whether a ping is still unanswered.
+    pub fn is_probing(&self) -> bool {
+        self.probe.is_some()
+    }
+
+    /// Whether the latest ping was answered since the last call.
+    pub fn take_probe_reply(&mut self) -> bool {
+        std::mem::take(&mut self.probe_answered)
+    }
+
+    /// The close code the client sent, if it closed the connection.
+    pub fn peer_close_code(&self) -> Option<u16> {
+        self.peer_close_code
+    }
+
+    /// Tell the client why it is being disconnected (best effort).
+    pub fn close(&mut self, code: u16) {
+        if let WsPhase::Ready(ref mut ws) = self.phase {
+            let _ = ws.close(Some(CloseFrame {
+                code: CloseCode::from(code),
+                reason: Default::default(),
+            }));
+            let _ = ws.flush();
         }
     }
 

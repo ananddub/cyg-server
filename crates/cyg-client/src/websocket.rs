@@ -1,10 +1,11 @@
-//! Non-blocking native WebSocket (`ws://`) client for Godot/Unity/Unreal/C++.
+//! Non-blocking native WebSocket (`ws://`, and `wss://` with the `tls` feature)
+//! client for Godot/Unity/Unreal/C++.
 //!
 //! Connecting and the handshake run on a short-lived thread, so no call here waits
-//! for the network. TLS (`wss://`) is not supported.
+//! for the network.
 
 use std::collections::VecDeque;
-use std::io::{Error, ErrorKind};
+use std::io::{Error, ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
@@ -14,7 +15,7 @@ use tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tungstenite::{Message, WebSocket};
 
 use crate::core::ClientState;
-use crate::matchmake::ws_endpoint;
+use crate::matchmake::{WsEndpoint, ws_endpoint};
 
 /// Longest wait for the TCP connection, and for each step of the handshake.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -26,7 +27,52 @@ const MAX_WRITE_BUFFER: usize = 1 << 20;
 const NO_STATUS: u16 = 1005;
 const ABNORMAL: u16 = 1006;
 
-type Socket = Box<WebSocket<TcpStream>>;
+type Socket = Box<WebSocket<Stream>>;
+
+/// The connection under the WebSocket.
+enum Stream {
+    Plain(TcpStream),
+    #[cfg(feature = "tls")]
+    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+}
+
+impl Stream {
+    fn socket(&self) -> &TcpStream {
+        match self {
+            Self::Plain(socket) => socket,
+            #[cfg(feature = "tls")]
+            Self::Tls(stream) => &stream.sock,
+        }
+    }
+}
+
+impl Read for Stream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(socket) => socket.read(buf),
+            #[cfg(feature = "tls")]
+            Self::Tls(stream) => stream.read(buf),
+        }
+    }
+}
+
+impl Write for Stream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(socket) => socket.write(buf),
+            #[cfg(feature = "tls")]
+            Self::Tls(stream) => stream.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Plain(socket) => socket.flush(),
+            #[cfg(feature = "tls")]
+            Self::Tls(stream) => stream.flush(),
+        }
+    }
+}
 
 enum Link {
     Opening {
@@ -46,18 +92,31 @@ pub struct WsTransport {
 }
 
 impl WsTransport {
-    /// Start connecting to a `ws://` URL. Failures are reported by
+    /// Start connecting to a `ws://` or `wss://` URL. Failures are reported by
     /// [`Self::take_close_notice`] after a [`Self::poll`].
     pub fn connect(url: &str) -> Result<Self, Error> {
-        let (host, port) = ws_endpoint(url)
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "expected a ws:// URL"))?;
+        Self::connect_trusting(url, &[])
+    }
+
+    /// [`Self::connect`], also accepting servers certified by `roots` (DER), such
+    /// as a private authority or a self-signed certificate.
+    pub fn connect_trusting(url: &str, roots: &[Vec<u8>]) -> Result<Self, Error> {
+        let endpoint = ws_endpoint(url)
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "expected a ws:// or wss:// URL"))?;
+        if endpoint.secure && !cfg!(feature = "tls") {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "wss:// needs the tls feature",
+            ));
+        }
         let url = url.to_owned();
+        let roots = roots.to_vec();
         let (sender, result) = channel();
         std::thread::Builder::new()
             .name("cyg-ws-connect".into())
             .spawn(move || {
                 // Nobody listens any more if the transport was dropped.
-                let _ = sender.send(open(&host, port, &url));
+                let _ = sender.send(open(&endpoint, &url, &roots));
             })?;
         Ok(Self {
             link: Link::Opening {
@@ -191,16 +250,51 @@ fn would_block(error: &tungstenite::Error) -> bool {
 }
 
 /// Connect and shake hands, blocking; the socket is non-blocking afterwards.
-fn open(host: &str, port: u16, url: &str) -> Option<Socket> {
-    let stream = (host, port)
+fn open(endpoint: &WsEndpoint, url: &str, roots: &[Vec<u8>]) -> Option<Socket> {
+    let stream = (endpoint.host.as_str(), endpoint.port)
         .to_socket_addrs()
         .ok()?
         .find_map(|address| TcpStream::connect_timeout(&address, CONNECT_TIMEOUT).ok())?;
     stream.set_nodelay(true).ok()?;
     stream.set_read_timeout(Some(CONNECT_TIMEOUT)).ok()?;
     stream.set_write_timeout(Some(CONNECT_TIMEOUT)).ok()?;
+    let stream = if endpoint.secure {
+        secure(stream, &endpoint.host, roots)?
+    } else {
+        Stream::Plain(stream)
+    };
     let config = WebSocketConfig::default().max_write_buffer_size(MAX_WRITE_BUFFER);
     let (socket, _) = tungstenite::client::client_with_config(url, stream, Some(config)).ok()?;
-    socket.get_ref().set_nonblocking(true).ok()?;
+    socket.get_ref().socket().set_nonblocking(true).ok()?;
     Some(Box::new(socket))
+}
+
+/// TLS to `host`, whose certificate must be issued by a public authority or by
+/// one of `roots`.
+#[cfg(feature = "tls")]
+fn secure(socket: TcpStream, host: &str, roots: &[Vec<u8>]) -> Option<Stream> {
+    use rustls::pki_types::{CertificateDer, ServerName};
+    use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+    use std::sync::Arc;
+
+    let mut trusted = RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    for root in roots {
+        trusted.add(CertificateDer::from(root.clone())).ok()?;
+    }
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .ok()?
+        .with_root_certificates(trusted)
+        .with_no_client_auth();
+    let name = ServerName::try_from(host.to_owned()).ok()?;
+    let session = ClientConnection::new(Arc::new(config), name).ok()?;
+    Some(Stream::Tls(Box::new(StreamOwned::new(session, socket))))
+}
+
+#[cfg(not(feature = "tls"))]
+fn secure(_socket: TcpStream, _host: &str, _roots: &[Vec<u8>]) -> Option<Stream> {
+    None
 }

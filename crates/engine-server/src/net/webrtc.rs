@@ -37,10 +37,12 @@ pub(crate) fn spawn_signaling_bridge(
             match msg {
                 SignalMsg::Offer { from, sdp, .. } => {
                     let (reply_tx, reply_rx) = oneshot::channel();
+                    let address = signaling.address_of(from.as_str()).await;
                     if webrtc_tx
                         .send(WebRtcControl::Offer {
                             peer_id: from.clone(),
                             sdp,
+                            address,
                             reply: reply_tx,
                         })
                         .is_ok()
@@ -86,13 +88,14 @@ pub(crate) fn drain_webrtc_controls(
             WebRtcControl::Offer {
                 peer_id,
                 sdp,
+                address,
                 reply,
             } => {
                 // One live session per signaling identity.
                 if let Some(old) = state.rtc_signals.get(&peer_id).copied() {
                     state.evict_peer(old, bus, None);
                 }
-                if state.is_full() {
+                if state.is_full() || address.is_some_and(|ip| !state.may_connect(ip)) {
                     let _ = reply.send(Err("connection limit reached".into()));
                     continue;
                 }
@@ -106,6 +109,9 @@ pub(crate) fn drain_webrtc_controls(
                             peer_id
                         ));
                         let key = state.insert_peer(id, PeerRoute::WebRtc, now_ms);
+                        if let Some(ip) = address {
+                            state.count_address(key, ip);
+                        }
                         state.rtc_signals.insert(peer_id, key);
                         if let Some(entry) = state.peers.get_mut(key) {
                             state.webrtc_count += 1;

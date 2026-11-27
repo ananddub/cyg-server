@@ -262,8 +262,16 @@ fn rust_guest_builds_and_can_hold_a_seat() {
     );
     let wasm = std::fs::read(target.join("wasm32-unknown-unknown/release/rust_guest.wasm"))
         .expect("guest wasm");
-    let mut room = room_from(&plain_config(), &wasm);
+    let mut config = plain_config();
+    config.features.rewind = true;
+    let mut room = room_from(&config, &wasm);
     room.call_on_create().unwrap();
+    // Hit queries through the Rust SDK.
+    room.call_on_input(1, b"range").unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&room.take_outbound()[0].data),
+        "10:7@4.0 10:7@3.5 wall@1.4/-1.4 10@4.0 11@2.0,10@4.0 ray=false cleared=11:7@2.0"
+    );
     room.call_on_input(1, b"hello").unwrap();
     assert_eq!(room.take_outbound()[0].data, b"hello");
     room.call_on_drop(1).unwrap();

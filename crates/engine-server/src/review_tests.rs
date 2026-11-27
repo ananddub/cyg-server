@@ -57,7 +57,10 @@ impl Server {
         let udp = MioUdpTransport::bind("127.0.0.1:0".parse().unwrap(), 1 << 20, 1 << 20, false)
             .unwrap();
         let udp_addr = udp.local_addr();
-        let ws = MioWsListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let mut ws = MioWsListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        if let Some(tls) = &host.tls {
+            ws = ws.with_tls(tls.clone());
+        }
         let ws_addr = ws.local_addr();
         let (webrtc, webrtc_rx) = std::sync::mpsc::channel();
         let bus = host.bus.clone();
@@ -478,6 +481,7 @@ fn webrtc_offer_cannot_take_over_another_transport_peer() {
     tx.send(WebRtcControl::Offer {
         peer_id: udp_id.clone(),
         sdp: offer,
+        address: None,
         reply,
     })
     .unwrap();

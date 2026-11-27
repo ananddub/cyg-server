@@ -10,9 +10,11 @@ use strum::{AsRefStr, Display, EnumString};
 use crate::auth::AuthConfig;
 use crate::control::ControlConfig;
 use crate::lifecycle::LifecycleConfig;
+use crate::limits::LimitsConfig;
 use crate::maps::BootMaps;
 use crate::netcode::NetcodeConfig;
 use crate::security::Rotation;
+use crate::tls::TlsConfig;
 use crate::transports::TransportsConfig;
 use crate::watchdog::WatchdogConfig;
 use crate::webhook::WebhookConfig;
@@ -132,6 +134,12 @@ pub struct GameConfig {
     /// (`CYG_REQUIRE_SEAT_TICKET=true`).
     #[default = false]
     pub require_seat_ticket: bool,
+    /// Ignore raw UDP that is not encrypted. Clients get their keys from
+    /// matchmaking, so serve that over TLS.
+    #[default = false]
+    pub require_udp_encryption: bool,
+    pub limits: LimitsConfig,
+    pub tls: TlsConfig,
     pub auth: AuthConfig,
     pub webhook: WebhookConfig,
 

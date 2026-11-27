@@ -94,15 +94,14 @@ fn a_reconnection_token_names_its_room() {
 }
 
 #[test]
-fn only_plain_websocket_addresses_can_be_connected_to() {
-    let at = |url| ws_endpoint(url);
-    assert_eq!(
-        at("ws://h.test:81/ws/r?seatToken=t"),
-        Some(("h.test".into(), 81))
-    );
-    assert_eq!(at("ws://h.test/ws/r"), Some(("h.test".into(), 80)));
-    assert_eq!(at("ws://[::1]:9"), Some(("::1".into(), 9)));
-    for url in ["wss://h.test", "http://h.test", "h.test:81", ""] {
+fn only_websocket_addresses_can_be_connected_to() {
+    let at = |url| ws_endpoint(url).map(|e| (e.secure, e.host, e.port));
+    let plain = |host: &str, port| Some((false, host.to_owned(), port));
+    assert_eq!(at("ws://h.test:81/ws/r?seatToken=t"), plain("h.test", 81));
+    assert_eq!(at("ws://h.test/ws/r"), plain("h.test", 80));
+    assert_eq!(at("ws://[::1]:9"), plain("::1", 9));
+    assert_eq!(at("wss://h.test/ws/r"), Some((true, "h.test".into(), 443)));
+    for url in ["http://h.test", "https://h.test", "h.test:81", ""] {
         assert_eq!(at(url), None, "{url:?}");
     }
 }

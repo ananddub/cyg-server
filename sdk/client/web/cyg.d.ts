@@ -91,6 +91,8 @@ export class Room {
   readonly state: RoomState;
   /** The server's clock in milliseconds, once estimated. */
   readonly serverTime: number | undefined;
+  /** The server's ticks a second, once seated. */
+  readonly tickRate: number | undefined;
   /** The round trip behind the clock estimate, in milliseconds. */
   readonly clockRoundTrip: number | undefined;
   /** Server tick and time of the newest synced state received. */
@@ -100,12 +102,14 @@ export class Room {
     entity: EntityView | number,
     fields: string | string[] | Record<string, InterpolationRule | true>,
     step: (state: Record<string, number>, command: Uint8Array) => Record<string, number> | void,
-    options?: { smoothing?: number },
+    /** `betweenTicks`: draw smoothly between commands, up to a tick later. */
+    options?: { smoothing?: number; betweenTicks?: boolean },
   ): Prediction;
   /** Smooth synced numbers; the view delay is reported to the server. */
   interpolate(
     fields: string | string[] | Record<string, InterpolationRule | true>,
-    options?: { delay?: number; extrapolate?: number },
+    /** `curved`: follow curves between updates instead of straight lines. */
+    options?: { delay?: number; extrapolate?: number; curved?: boolean },
   ): void;
   /** The server time to draw this frame, once the server's clock is known. */
   readonly renderTime: number | undefined;

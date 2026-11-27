@@ -84,6 +84,8 @@ pub struct Interpolator {
     pub delay_ms: f64,
     /// How far past the newest value to keep a late field moving; `0` to stop.
     pub max_extrapolation_ms: f64,
+    /// Follow curves between values instead of straight lines.
+    pub curved: bool,
     gaps: VecDeque<f64>,
     /// Time of the newest state seen.
     newest: Option<f64>,
@@ -98,6 +100,7 @@ impl Default for Interpolator {
             pending: Vec::new(),
             delay_ms: DEFAULT_DELAY_MS,
             max_extrapolation_ms: DEFAULT_EXTRAPOLATION_MS,
+            curved: false,
             gaps: VecDeque::new(),
             newest: None,
             last_render: None,
@@ -210,7 +213,12 @@ impl Interpolator {
             return Some(a.value);
         }
         let part = ((time - a.time) / (b.time - a.time)) as f32;
-        Some(a.value + track.delta(a.value, b.value) * part)
+        if !self.curved || b.time - a.time > standstill_after(track.spacing(self.spacing())) {
+            return Some(a.value + track.delta(a.value, b.value) * part);
+        }
+        let earlier = after.checked_sub(2).map(|i| track.samples[i]);
+        let later = track.samples.get(after + 1).copied();
+        Some(a.value + curve(track, earlier, a, b, later, part))
     }
 
     /// Past the newest sample: carry on for a moment if the update is late.
@@ -270,6 +278,44 @@ impl Interpolator {
         self.newest = None;
         self.last_render = None;
     }
+}
+
+/// The change from `a` after `part` of the way to `b`, along a cubic whose slopes
+/// match the neighbouring values. Slopes are limited so that the value never
+/// leaves the range from `a` to `b`: a curve must not overshoot a wall.
+fn curve(
+    track: &Track,
+    earlier: Option<Sample>,
+    a: Sample,
+    b: Sample,
+    later: Option<Sample>,
+    part: f32,
+) -> f32 {
+    let span = (b.time - a.time) as f32;
+    let step = track.delta(a.value, b.value);
+    // The slope at an end, as the change it would make over the span: that of
+    // the line across both neighbours, or of this segment where one is missing.
+    // Level where the direction turns; at most three times the straight line.
+    let slope = |across: Option<(f32, f64)>| {
+        let slope = across.map_or(step, |(change, time)| change / time as f32 * span);
+        if slope * step <= 0.0 {
+            0.0
+        } else {
+            slope.abs().min(3.0 * step.abs()).copysign(step)
+        }
+    };
+    let start = slope(
+        earlier
+            .filter(|e| !track.teleports(e.value, a.value))
+            .map(|e| (track.delta(e.value, a.value) + step, b.time - e.time)),
+    );
+    let end = slope(
+        later
+            .filter(|l| !track.teleports(b.value, l.value))
+            .map(|l| (step + track.delta(b.value, l.value), l.time - a.time)),
+    );
+    let (t2, t3) = (part * part, part * part * part);
+    (t3 - 2.0 * t2 + part) * start + (3.0 * t2 - 2.0 * t3) * step + (t3 - t2) * end
 }
 
 fn standstill_after(spacing: f64) -> f64 {

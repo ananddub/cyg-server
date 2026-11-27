@@ -217,6 +217,7 @@ export function createScenarios(env) {
 
   test("commands run once each, in order, and are acknowledged", async () => {
     const room = await enter("create", "game", { mode: "commands" });
+    await until("the tick rate", () => room.tickRate === 60);
     const acks = [];
     room.onCommandAck((number, tick) =>
       acks.push({ number, tick, moved: room.state.root.moved, seen: room.stateTime.tick })
@@ -297,6 +298,26 @@ export function createScenarios(env) {
     assert(Math.max(...back) < 4, `jumped back ${Math.max(...back)}`);
     prediction.stop();
     assert.equal(prediction.state, undefined);
+
+    // Drawn between ticks: just after a command the view is still behind it.
+    const smooth = room.predict(
+      me(room),
+      ["x"],
+      (state, command) => {
+        state.x += command[0];
+      },
+      { betweenTicks: true }
+    );
+    await until("the state again", () => smooth.state?.x === 30);
+    const start = smooth.view().x;
+    smooth.command(new Uint8Array([0]));
+    smooth.command(new Uint8Array([2]));
+    const early = smooth.view().x;
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(start, 30);
+    assert(early < 31.9, `not between ticks: ${early}`);
+    assert.equal(smooth.state.x <= 32, true);
+    smooth.stop();
   });
 
   test("players receive only those near them", async () => {
@@ -364,6 +385,18 @@ export function createScenarios(env) {
     new DataView(bytes.buffer).setFloat32(0, room.sample(room.state.root, "pos") + 60, true);
     room.sendCommand(bytes);
     await until("a miss", () => verdicts[10] === "miss");
+  });
+
+  test("walls stop shots and blasts, and projectiles touch what is near", async () => {
+    const room = await enter("create", "game", { mode: "blast" });
+    let answer;
+    room.onMessage("probe", (text) => (answer = text));
+    // Long enough for a few ticks of positions to be recorded.
+    await new Promise((r) => setTimeout(r, 400));
+    room.send("probe", "");
+    await until("the answer", () => answer !== undefined);
+    // A shielded blast, an unshielded one, a ball each way, a short step and a ray.
+    assert.equal(answer, "5, 2 5:1 wall miss wall");
   });
 
   test("the room and the token checks can refuse a player", async () => {

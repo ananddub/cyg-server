@@ -395,6 +395,7 @@ fn a_webrtc_players_round_trip_is_measured() {
         .send(WebRtcControl::Offer {
             peer_id: "player".into(),
             sdp: offer.to_sdp_string(),
+            address: None,
             reply,
         })
         .unwrap();

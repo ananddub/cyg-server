@@ -31,6 +31,8 @@ mod review_tests;
 #[cfg(test)]
 mod rtt_tests;
 #[cfg(test)]
+mod security_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod udp_session_tests;

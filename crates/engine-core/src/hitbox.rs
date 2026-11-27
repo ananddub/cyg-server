@@ -1,5 +1,6 @@
-//! Hit shapes fixed to an entity, and where a ray enters them. Shapes are given in
-//! the entity's own space; rays are brought into that space.
+//! Hit shapes fixed to an entity or standing in the world, where a ray or a moving
+//! ball meets them, and how near they are to a point. Shapes are given in their
+//! owner's own space; rays and points are brought into that space.
 
 use glam::Vec3;
 
@@ -43,10 +44,40 @@ impl Shape {
     /// How far along the ray the shape begins: `0` if it starts inside. The
     /// direction must have length one.
     pub fn ray(&self, origin: Vec3, direction: Vec3) -> Option<f32> {
+        self.sweep(origin, direction, 0.0)
+    }
+
+    /// [`Self::ray`] for a ball of radius `ball` travelling along it: how far its
+    /// centre gets before it touches the shape.
+    pub fn sweep(&self, origin: Vec3, direction: Vec3, ball: f32) -> Option<f32> {
         match *self {
-            Self::Sphere { center, radius } => ray_sphere(origin - center, direction, radius),
+            Self::Sphere { center, radius } => {
+                ray_sphere(origin - center, direction, radius + ball)
+            }
+            Self::Cuboid { center, half } if ball > 0.0 => {
+                ray_rounded_cuboid(origin - center, direction, half, ball)
+            }
             Self::Cuboid { center, half } => ray_cuboid(origin - center, direction, half),
-            Self::Capsule { a, b, radius } => ray_capsule(origin, direction, a, b, radius),
+            Self::Capsule { a, b, radius } => {
+                ray_capsule(origin, direction, a, b, radius + ball)
+            }
+        }
+    }
+
+    /// The point of the shape nearest to `point`: `point` itself if it is inside.
+    pub fn nearest(&self, point: Vec3) -> Vec3 {
+        // Towards `point` from a centre, no further than the surface.
+        let within = |center: Vec3, radius: f32| {
+            center + (point - center).clamp_length_max(radius)
+        };
+        match *self {
+            Self::Sphere { center, radius } => within(center, radius),
+            Self::Cuboid { center, half } => point.clamp(center - half, center + half),
+            Self::Capsule { a, b, radius } => {
+                let axis = b - a;
+                let along = (point - a).dot(axis) / axis.length_squared().max(1e-12);
+                within(a + axis * along.clamp(0.0, 1.0), radius)
+            }
         }
     }
 }
@@ -88,6 +119,29 @@ fn ray_cuboid(origin: Vec3, direction: Vec3, half: Vec3) -> Option<f32> {
         leave = leave.min(near.max(far));
     }
     (enter <= leave).then_some(enter)
+}
+
+/// A box at the origin grown by `ball` on all sides with rounded edges: three
+/// boxes, each grown along one axis, and a capsule along each of the twelve edges.
+fn ray_rounded_cuboid(origin: Vec3, direction: Vec3, half: Vec3, ball: f32) -> Option<f32> {
+    let slabs = [Vec3::X, Vec3::Y, Vec3::Z]
+        .into_iter()
+        .filter_map(|axis| ray_cuboid(origin, direction, half + axis * ball));
+    let edges = (0..3).flat_map(|axis| {
+        [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)]
+            .into_iter()
+            .filter_map(move |(first, second)| {
+                let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+                let mut from = Vec3::ZERO;
+                from[u] = half[u] * first;
+                from[v] = half[v] * second;
+                let mut to = from;
+                from[axis] = -half[axis];
+                to[axis] = half[axis];
+                ray_capsule(origin, direction, from, to, ball)
+            })
+    });
+    slabs.chain(edges).reduce(f32::min)
 }
 
 fn ray_capsule(origin: Vec3, direction: Vec3, a: Vec3, b: Vec3, radius: f32) -> Option<f32> {

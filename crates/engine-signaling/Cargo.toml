@@ -7,12 +7,14 @@ description = "WebRTC signaling hub (SDP/ICE) with scc concurrent maps and Axum 
 
 [dependencies]
 axum = { version = "0.8", features = ["ws", "json"] }
+engine-config = { path = "../engine-config" }
 scc = "3.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 smol_str = { version = "0.3", features = ["serde"] }
 thiserror = "2"
-tokio = { version = "1", features = ["sync", "macros", "rt"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio = { version = "1", features = ["sync", "macros", "rt", "net", "time"] }
 tracing = "0.1"
 
 [dev-dependencies]

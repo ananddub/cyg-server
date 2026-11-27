@@ -198,3 +198,86 @@ fn a_field_updated_less_often_than_others_still_moves_evenly() {
     // Past the newest one it carries on, though newer state has arrived.
     assert_eq!(smooth.sample(1, 0, 1_850.0), Some(185.0));
 }
+
+fn curved() -> Interpolator {
+    let mut smooth = Interpolator::default();
+    smooth.curved = true;
+    smooth
+}
+
+#[test]
+fn curves_follow_bends_more_closely_than_straight_lines() {
+    // A thrown object: height over time.
+    let height = |t: f64| (-((t - 100.0) / 20.0).powi(2) + 25.0) as f32;
+    let samples: Vec<_> = (0..=10)
+        .map(|i| f64::from(i) * 20.0)
+        .map(|t| (t, height(t)))
+        .collect();
+    let mut straight = Interpolator::default();
+    let mut smooth = curved();
+    feed(&mut straight, PLAIN, &samples);
+    feed(&mut smooth, PLAIN, &samples);
+    let (mut line, mut curve) = (0.0f32, 0.0f32);
+    for step in 30..170 {
+        let time = f64::from(step);
+        // Away from the top, where the curve is kept level.
+        if (80.0..120.0).contains(&time) {
+            continue;
+        }
+        line += (at(&straight, time) - height(time)).abs();
+        curve += (at(&smooth, time) - height(time)).abs();
+    }
+    assert!(curve < line * 0.5, "curve {curve}, line {line}");
+    for &(time, value) in &samples {
+        assert_eq!(at(&smooth, time), value);
+    }
+}
+
+#[test]
+fn curves_never_leave_the_range_of_their_ends() {
+    let mut seed = 7u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let mut time = 0.0;
+    let samples: Vec<_> = (0..60)
+        .map(|_| {
+            time += f64::from(next() % 30 + 5);
+            (time, (next() % 200) as f32 - 100.0)
+        })
+        .collect();
+    let mut smooth = curved();
+    feed(&mut smooth, PLAIN, &samples);
+    for pair in samples.windows(2) {
+        let ((from, a), (to, b)) = (pair[0], pair[1]);
+        let mut time = from;
+        while time < to {
+            let value = at(&smooth, time);
+            assert!(
+                value >= a.min(b) - 1e-3 && value <= a.max(b) + 1e-3,
+                "{value} between {a} and {b}"
+            );
+            time += 0.5;
+        }
+    }
+}
+
+#[test]
+fn curved_angles_take_the_short_way_and_teleports_stay_jumps() {
+    let rule = FieldRule {
+        blend: Blend::Angle { turn: 360.0 },
+        snap: 100.0,
+    };
+    let mut smooth = curved();
+    feed(
+        &mut smooth,
+        rule,
+        &[(0.0, 340.0), (10.0, 350.0), (20.0, 0.0), (30.0, 10.0)],
+    );
+    assert!((at(&smooth, 15.0) - 355.0).abs() < 1e-3);
+    feed(&mut smooth, rule, &[(40.0, 200.0)]);
+    assert_eq!(at(&smooth, 35.0), 10.0);
+}

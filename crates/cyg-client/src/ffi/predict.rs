@@ -140,3 +140,27 @@ pub unsafe extern "C" fn cyg_client_prediction_view(
     }
     unsafe { write_values(&values, out_ptr, out_cap) }
 }
+
+/// `cyg_client_prediction_view`, drawn `part` (`0` to `1`) of a client tick after
+/// the last command, between the prediction before it and after it.
+///
+/// # Safety
+/// `ptr` must come from `cyg_client_new` and `out_ptr` hold `out_cap` floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_prediction_view_between(
+    ptr: *mut ClientState,
+    dt: f32,
+    rate: f32,
+    part: f32,
+    out_ptr: *mut f32,
+    out_cap: i32,
+) -> i32 {
+    let Some(st) = (unsafe { ptr.as_mut() }) else {
+        return 0;
+    };
+    let mut values = Vec::new();
+    if !st.prediction_view_between(dt, rate, part, &mut values) {
+        return 0;
+    }
+    unsafe { write_values(&values, out_ptr, out_cap) }
+}

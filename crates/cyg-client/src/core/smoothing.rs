@@ -31,6 +31,12 @@ impl ClientState {
         self.clock.ping_soon();
     }
 
+    /// Follow curves between values instead of straight lines: smoother where
+    /// motion bends, and never beyond the values on either side.
+    pub fn set_curved_interpolation(&mut self, curved: bool) {
+        self.smooth.curved = curved;
+    }
+
     /// The server time to draw at local time `now_ms`: where the newest state
     /// should be by now, less the delay. Unknown until the clock is.
     pub fn render_time(&mut self, now_ms: f64) -> Option<f64> {

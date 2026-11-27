@@ -261,3 +261,247 @@ fn recording_a_tick_twice_does_not_shorten_the_history() {
     }
     assert_eq!(shot(&rewind, 1.0, 1.0), Some((1, 1)), "the later record");
 }
+
+/// A shape of the `round`th kind, somewhere near the origin.
+fn some_shape(random: &mut Numbers, round: u32) -> Shape {
+    let size = random.next().abs() * 1.5 + 0.2;
+    match round % 3 {
+        0 => Shape::Sphere {
+            center: random.point(1.0),
+            radius: size,
+        },
+        1 => Shape::Cuboid {
+            center: random.point(1.0),
+            half: random.point(1.0).abs() + Vec3::splat(0.2),
+        },
+        _ => Shape::Capsule {
+            a: random.point(1.5),
+            b: random.point(1.5),
+            radius: size * 0.6,
+        },
+    }
+}
+
+#[test]
+fn balls_touch_shapes_where_walking_along_them_does() {
+    let mut random = Numbers(0x1234_5678);
+    let (mut hits, mut misses) = (0, 0);
+    for round in 0..30_000 {
+        let shape = some_shape(&mut random, round);
+        let ball = random.next().abs() + 0.05;
+        let origin = random.point(6.0);
+        let Some(direction) = (random.point(2.5) - origin).try_normalize() else {
+            continue;
+        };
+        let gap = |t: f32| distance(&shape, origin + direction * t) - ball;
+        let mut walked = None;
+        let mut t = 0.0;
+        while t < 100.0 {
+            let d = gap(t);
+            if d < 1e-4 {
+                walked = Some(t);
+                break;
+            }
+            t += d.max(1e-4);
+        }
+        match (shape.sweep(origin, direction, ball), walked) {
+            (Some(a), Some(b)) => {
+                hits += 1;
+                assert!((a - b).abs() < 0.03, "{shape:?} {ball} from {origin}: {a} vs {b}");
+            }
+            (None, None) => misses += 1,
+            (Some(a), None) | (None, Some(a)) => {
+                let closest = (0..2_000)
+                    .map(|i| gap(i as f32 * 0.01))
+                    .fold(f32::MAX, f32::min);
+                assert!(
+                    closest.abs() < 0.01,
+                    "{shape:?} {ball} from {origin}: {a}, closest {closest}"
+                );
+            }
+        }
+    }
+    assert!(hits > 5_000 && misses > 500, "{hits} hits, {misses} misses");
+}
+
+#[test]
+fn the_nearest_point_is_as_far_as_the_shape() {
+    let mut random = Numbers(0x0BAD_5EED);
+    for round in 0..30_000 {
+        let shape = some_shape(&mut random, round);
+        let point = random.point(5.0);
+        let nearest = shape.nearest(point);
+        let expected = distance(&shape, point).max(0.0);
+        assert!(
+            (point.distance(nearest) - expected).abs() < 1e-3,
+            "{shape:?} from {point}: {nearest}"
+        );
+        assert!(distance(&shape, nearest) < 1e-3, "not part of {shape:?}");
+    }
+}
+
+/// A unit ball as entity `id`'s hitbox at `x`, for ticks 1 to 3.
+fn target(rewind: &mut RewindManager, id: u32, x: f32) {
+    let ball = Shape::Sphere {
+        center: Vec3::ZERO,
+        radius: 1.0,
+    };
+    rewind.add_hitbox(EntityId(id), Hitbox { part: 1, shape: ball });
+    for tick in 1..=3 {
+        rewind.record(EntityId(id), at(tick, x, Quat::IDENTITY));
+    }
+}
+
+/// A thin wall across the x axis at `x`, `half` high.
+fn wall(rewind: &mut RewindManager, x: f32, half: f32, turn: Quat) {
+    let slab = Shape::Cuboid {
+        center: Vec3::ZERO,
+        half: Vec3::new(0.1, half, half),
+    };
+    rewind.add_wall(slab, Vec3::new(x, 0.0, 0.0), turn);
+}
+
+#[test]
+fn walls_stop_rays_and_balls() {
+    let mut rewind = RewindManager::new(8);
+    target(&mut rewind, 1, 10.0);
+    let shoot = |rewind: &RewindManager, from: Vec3, ball: f32| {
+        rewind
+            .sweep(2.0, from, Vec3::X, 100.0, ball, None)
+            .map(|hit| hit.entity.0)
+    };
+    assert_eq!(shoot(&rewind, Vec3::ZERO, 0.0), Some(1));
+    wall(&mut rewind, 5.0, 1.0, Quat::IDENTITY);
+    assert_eq!(shoot(&rewind, Vec3::ZERO, 0.0), None);
+    let stopped = rewind.wall_distance(Vec3::ZERO, Vec3::X, 100.0, 0.0);
+    assert!((stopped.unwrap() - 4.9).abs() < 1e-4, "{stopped:?}");
+    assert_eq!(rewind.wall_distance(Vec3::ZERO, Vec3::X, 4.0, 0.0), None);
+
+    // A ray passes just over the wall; a ball with any size does not.
+    let over = Vec3::new(0.0, 1.05, 0.0);
+    assert_eq!(rewind.wall_distance(over, Vec3::X, 100.0, 0.0), None);
+    assert_eq!(shoot(&rewind, over, 0.0), None, "over the target too");
+    assert!(rewind.wall_distance(over, Vec3::X, 100.0, 0.2).is_some());
+    assert_eq!(shoot(&rewind, over, 0.2), None);
+    let high = Vec3::new(0.0, 1.4, 0.0);
+    assert_eq!(rewind.wall_distance(high, Vec3::X, 100.0, 0.2), None);
+    assert!(rewind.wall_distance(high, Vec3::X, 100.0, 0.5).is_some());
+
+    // A target in front of the wall is still hit.
+    target(&mut rewind, 2, 3.0);
+    assert_eq!(shoot(&rewind, Vec3::ZERO, 0.0), Some(2));
+
+    // Turned a quarter about y, the slab lies along the line instead.
+    rewind.clear_walls();
+    wall(&mut rewind, 5.0, 1.0, Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+    let stopped = rewind.wall_distance(Vec3::ZERO, Vec3::X, 100.0, 0.0);
+    assert!((stopped.unwrap() - 4.0).abs() < 1e-3, "{stopped:?}");
+}
+
+#[test]
+fn a_blast_reaches_what_is_near_and_not_behind_walls() {
+    let mut rewind = RewindManager::new(8);
+    target(&mut rewind, 1, 4.0);
+    target(&mut rewind, 2, -2.0);
+    target(&mut rewind, 3, 30.0);
+    // A second, nearer part counts instead of the first.
+    let near = Shape::Sphere {
+        center: Vec3::new(-1.5, 0.0, 0.0),
+        radius: 0.5,
+    };
+    rewind.add_hitbox(EntityId(1), Hitbox { part: 2, shape: near });
+    let reached = |rewind: &RewindManager, radius, shield| -> Vec<(u32, i32, f32)> {
+        rewind
+            .overlap(2.0, Vec3::ZERO, radius, None, shield)
+            .iter()
+            .map(|hit| (hit.entity.0, hit.part, (hit.distance * 100.0).round() / 100.0))
+            .collect()
+    };
+    assert_eq!(reached(&rewind, 5.0, true), [(2, 1, 1.0), (1, 2, 2.0)]);
+    assert_eq!(reached(&rewind, 1.5, true), [(2, 1, 1.0)]);
+    assert!(reached(&rewind, 0.5, true).is_empty());
+
+    wall(&mut rewind, 1.0, 5.0, Quat::IDENTITY);
+    assert_eq!(reached(&rewind, 5.0, true), [(2, 1, 1.0)]);
+    assert_eq!(reached(&rewind, 5.0, false).len(), 2);
+
+    let ignored = rewind.overlap(2.0, Vec3::ZERO, 5.0, Some(EntityId(2)), true);
+    assert!(ignored.is_empty());
+    // Entities that were not there, and nonsense, reach nothing.
+    assert!(rewind.overlap(20.0, Vec3::ZERO, 50.0, None, false).is_empty());
+    assert!(rewind.overlap(2.0, Vec3::NAN, 5.0, None, false).is_empty());
+    assert!(rewind.overlap(2.0, Vec3::ZERO, f32::NAN, None, false).is_empty());
+    assert!(
+        rewind
+            .sweep(2.0, Vec3::ZERO, Vec3::X, 9.0, f32::INFINITY, None)
+            .is_none()
+    );
+}
+
+#[test]
+fn blasts_and_sweeps_look_at_the_past() {
+    let mut rewind = RewindManager::new(16);
+    let ball = Shape::Sphere {
+        center: Vec3::ZERO,
+        radius: 1.0,
+    };
+    rewind.add_hitbox(EntityId(1), Hitbox { part: 1, shape: ball });
+    for tick in 1..=10 {
+        rewind.record(EntityId(1), at(tick, tick as f32 * 10.0, Quat::IDENTITY));
+    }
+    let at_x = |tick, x: f32| {
+        rewind
+            .overlap(tick, Vec3::new(x, 0.0, 0.0), 0.5, None, true)
+            .len()
+    };
+    assert_eq!((at_x(3.0, 30.0), at_x(10.0, 30.0)), (1, 0));
+}
+
+/// Run with `cargo test -p engine-core --release -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn measure_queries_among_many_entities() {
+    let mut random = Numbers(42);
+    for count in [64u32, 256, 1_024] {
+        let mut rewind = RewindManager::new(64);
+        for id in 0..count {
+            let body = Shape::Capsule {
+                a: Vec3::ZERO,
+                b: Vec3::Y * 1.5,
+                radius: 0.4,
+            };
+            rewind.add_hitbox(EntityId(id), Hitbox { part: 1, shape: body });
+            let head = Shape::Sphere {
+                center: Vec3::Y * 1.8,
+                radius: 0.25,
+            };
+            rewind.add_hitbox(EntityId(id), Hitbox { part: 2, shape: head });
+            let place = random.point(200.0) * Vec3::new(1.0, 0.0, 1.0);
+            for tick in 1..=64 {
+                rewind.record(EntityId(id), TransformSnapshot::new(tick, place, Quat::IDENTITY));
+            }
+        }
+        for _ in 0..200 {
+            let place = random.point(200.0) * Vec3::new(1.0, 0.0, 1.0);
+            wall(&mut rewind, place.x, 2.0, Quat::IDENTITY);
+        }
+        let rounds = 2_000;
+        let started = std::time::Instant::now();
+        for _ in 0..rounds {
+            std::hint::black_box(rewind.raycast(
+                40.5,
+                Vec3::Y,
+                random.point(1.0) * Vec3::new(1.0, 0.0, 1.0),
+                400.0,
+                None,
+            ));
+        }
+        let ray = started.elapsed() / rounds;
+        let started = std::time::Instant::now();
+        for _ in 0..rounds {
+            std::hint::black_box(rewind.overlap(40.5, random.point(200.0), 10.0, None, true));
+        }
+        let blast = started.elapsed() / rounds;
+        println!("{count} entities, 200 walls: ray {ray:?}, blast {blast:?}");
+    }
+}

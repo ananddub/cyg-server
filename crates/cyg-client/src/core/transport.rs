@@ -93,7 +93,10 @@ enum Target {
     Udp {
         /// Already resolved: a lookup inside `poll_net` could stall the caller.
         address: SocketAddr,
+        /// Empty when encrypted: the credential holds the seat.
         token: String,
+        /// The credential of an encrypted connection.
+        credential: Option<String>,
     },
     /// The URL carries the seat token.
     #[cfg(feature = "ws")]
@@ -130,14 +133,40 @@ impl ClientState {
         heartbeat: Heartbeat,
     ) -> Result<(), io::Error> {
         let udp = UdpTransport::connect(addr)?;
+        self.join_over(udp, seat_token, None, policy, heartbeat);
+        Ok(())
+    }
+
+    /// [`Self::join_udp`], encrypted: `credential` is the reservation's
+    /// `udpCredential`, which should have been fetched over HTTPS.
+    pub fn join_udp_secure(
+        &mut self,
+        addr: &str,
+        credential: &str,
+        policy: ReconnectPolicy,
+        heartbeat: Heartbeat,
+    ) -> Result<(), io::Error> {
+        let udp = UdpTransport::connect_secure(addr, credential)?;
+        self.join_over(udp, "", Some(credential.to_owned()), policy, heartbeat);
+        Ok(())
+    }
+
+    fn join_over(
+        &mut self,
+        udp: UdpTransport,
+        token: &str,
+        credential: Option<String>,
+        policy: ReconnectPolicy,
+        heartbeat: Heartbeat,
+    ) {
         let target = Target::Udp {
             address: udp.remote_addr(),
-            token: seat_token.to_owned(),
+            token: token.to_owned(),
+            credential,
         };
         self.start_over(Socket::udp(udp));
         self.start_session(target, policy, heartbeat);
-        self.join_net(seat_token);
-        Ok(())
+        self.join_net(token);
     }
 
     /// Like [`Self::join_udp`] over a WebSocket. `url` is the seat's address with
@@ -150,13 +179,44 @@ impl ClientState {
         policy: ReconnectPolicy,
         heartbeat: Heartbeat,
     ) -> Result<(), io::Error> {
-        let socket = Socket::Ws(Box::new(WsTransport::connect(url)?));
+        let socket = Socket::Ws(Box::new(WsTransport::connect_trusting(
+            url,
+            self.trusted_roots(),
+        )?));
         self.start_over(socket);
         let target = Target::Ws {
             url: url.to_owned(),
         };
         self.start_session(target, policy, heartbeat);
         Ok(())
+    }
+
+    /// Also accept `wss://` servers certified by the PEM certificates in `pem`,
+    /// such as a private authority or a self-signed certificate. Returns `false`
+    /// if it holds no usable certificate.
+    #[cfg(feature = "tls")]
+    pub fn trust_certificate(&mut self, pem: &[u8]) -> bool {
+        use rustls::pki_types::CertificateDer;
+        use rustls::pki_types::pem::PemObject;
+        let Ok(certificates) = CertificateDer::pem_slice_iter(pem).collect::<Result<Vec<_>, _>>()
+        else {
+            return false;
+        };
+        let mut check = rustls::RootCertStore::empty();
+        if certificates.is_empty() || certificates.iter().any(|c| check.add(c.clone()).is_err()) {
+            return false;
+        }
+        self.trusted
+            .extend(certificates.iter().map(|c| c.as_ref().to_vec()));
+        true
+    }
+
+    #[cfg(feature = "ws")]
+    fn trusted_roots(&self) -> &[Vec<u8>] {
+        #[cfg(feature = "tls")]
+        return &self.trusted;
+        #[cfg(not(feature = "tls"))]
+        &[]
     }
 
     /// Close the connection at once, telling nobody.
@@ -254,6 +314,12 @@ impl ClientState {
             && let Some(ping) = self.clock_ping(self.clock_now())
         {
             self.send_net(&ping);
+        }
+        if self.session.is_seated()
+            && self.socket.is_some()
+            && let Some(frame) = self.resend_commands(self.clock_now())
+        {
+            self.send_net(&frame);
         }
         applied
     }
@@ -459,17 +525,28 @@ impl ClientState {
 
     /// A fresh connection for a reconnection attempt.
     fn reopen(&mut self, now: u64) {
+        #[cfg(feature = "ws")]
+        let roots = self.trusted_roots().to_vec();
         let Some(remote) = self.remote.as_mut() else {
             return;
         };
         remote.ask_at = now.saturating_add(remote.ask_every);
         let opened = match &remote.target {
-            Target::Udp { address, token } => UdpTransport::connect(&address.to_string())
-                .map(|udp| (Socket::udp(udp), Some(token.clone()))),
-            #[cfg(feature = "ws")]
-            Target::Ws { url } => {
-                WsTransport::connect(url).map(|ws| (Socket::Ws(Box::new(ws)), None))
+            Target::Udp {
+                address,
+                token,
+                credential,
+            } => {
+                let address = address.to_string();
+                match credential {
+                    Some(credential) => UdpTransport::connect_secure(&address, credential),
+                    None => UdpTransport::connect(&address),
+                }
+                .map(|udp| (Socket::udp(udp), Some(token.clone())))
             }
+            #[cfg(feature = "ws")]
+            Target::Ws { url } => WsTransport::connect_trusting(url, &roots)
+                .map(|ws| (Socket::Ws(Box::new(ws)), None)),
         };
         match opened {
             Ok((socket, token)) => {

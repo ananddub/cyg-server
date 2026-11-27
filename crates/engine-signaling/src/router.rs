@@ -1,17 +1,20 @@
 //! Axum HTTP health & WebSocket signaling router.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use axum::extract::ws::{Message, WebSocket};
-use axum::extract::{Path, State, WebSocketUpgrade};
-use axum::response::IntoResponse;
+use axum::extract::{ConnectInfo, Path, Query, State, WebSocketUpgrade};
+use axum::http::{Extensions, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use serde::Deserialize;
 use serde_json::json;
 use tracing::{debug, warn};
 
 use crate::hub::SignalHub;
-use crate::types::{MAX_SIGNAL_BYTES, PeerId, RoomId, SignalMsg};
+use crate::types::{ClientAddr, MAX_SIGNAL_BYTES, PeerId, RoomId, SignalMsg};
 
 pub fn signaling_router(hub: Arc<SignalHub>) -> Router {
     Router::new()
@@ -27,14 +30,29 @@ async fn health_handler(State(hub): State<Arc<SignalHub>>) -> impl IntoResponse 
     }))
 }
 
+#[derive(Deserialize)]
+struct Credentials {
+    /// A seat token or an identity token; browsers cannot send headers here.
+    token: Option<String>,
+}
+
 async fn ws_handler(
     ws: WebSocketUpgrade,
     Path((room, peer_id)): Path<(RoomId, PeerId)>,
     State(hub): State<Arc<SignalHub>>,
-) -> impl IntoResponse {
+    Query(credentials): Query<Credentials>,
+    extensions: Extensions,
+) -> Response {
+    if !hub.admits(&room, credentials.token.as_deref()) {
+        return (StatusCode::UNAUTHORIZED, "a valid token is required").into_response();
+    }
+    let address = extensions
+        .get::<ConnectInfo<ClientAddr>>()
+        .map(|ConnectInfo(ClientAddr(addr))| addr.ip());
     ws.max_message_size(MAX_SIGNAL_BYTES)
         .max_frame_size(MAX_SIGNAL_BYTES)
-        .on_upgrade(move |socket| handle_socket(socket, room, peer_id, hub))
+        .on_upgrade(move |socket| handle_socket(socket, room, peer_id, hub, address))
+        .into_response()
 }
 
 async fn handle_socket(
@@ -42,8 +60,12 @@ async fn handle_socket(
     room: RoomId,
     peer_id: PeerId,
     hub: Arc<SignalHub>,
+    address: Option<IpAddr>,
 ) {
-    let mut rx = match hub.register(peer_id.clone(), room.clone(), 64).await {
+    let registered = hub
+        .register_from(peer_id.clone(), room.clone(), 64, address)
+        .await;
+    let mut rx = match registered {
         Ok(rx) => rx,
         Err(err) => {
             let _ = socket

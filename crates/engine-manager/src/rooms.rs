@@ -340,6 +340,18 @@ impl RoomRegistry {
         Ok(room_id)
     }
 
+    /// The room a seat token still leads to, as a fresh ticket or a seat held for
+    /// reconnection, without using it up.
+    pub fn seat_room(&self, token: &str, now_ms: u64) -> Option<RoomId> {
+        let live = |_: &SmolStr, ticket: &SeatTicket| {
+            (now_ms <= ticket.expires_ms).then(|| ticket.room_id.clone())
+        };
+        self.seats
+            .read_sync(token, live)
+            .flatten()
+            .or_else(|| self.held.read_sync(token, live).flatten())
+    }
+
     /// The join data of a claimed ticket (once).
     pub fn take_join_data(&self, token: &str) -> Option<Arc<str>> {
         self.claimed.remove_sync(token)?.1.data

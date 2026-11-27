@@ -1,6 +1,6 @@
 //! Core WASM (`env`) host function bindings for AssemblyScript, Rust, C/C++, and other guests.
 
-use engine_core::{EntityId, Hitbox, Shape, TransformSnapshot};
+use engine_core::{EntityId, Hitbox, RayHit, Shape, TransformSnapshot};
 use engine_physics::{BodyKind, ColliderShape2D, ColliderShape3D};
 use engine_webrtc_protocol::state::{kind, op, tag};
 use glam::{Quat, Vec2, Vec3};
@@ -141,6 +141,26 @@ fn add_hitbox(host: &mut HostState, entity_id: i32, part: i32, shape: Shape) {
     if let Some(ref mut r) = host.rewind {
         r.add_hitbox(EntityId(entity_id as u32), Hitbox { part, shape });
     }
+}
+
+fn add_wall(host: &mut HostState, shape: Shape, position: Vec3, rotation: Quat) {
+    if let Some(ref mut r) = host.rewind {
+        r.add_wall(shape, position, rotation);
+    }
+}
+
+/// `[entity i32][part i32][distance f32][x f32][y f32][z f32]`.
+fn hit_record(hit: &RayHit) -> [u8; 24] {
+    let mut bytes = [0u8; 24];
+    bytes[0..4].copy_from_slice(&(hit.entity.0 as i32).to_le_bytes());
+    bytes[4..8].copy_from_slice(&hit.part.to_le_bytes());
+    for (at, value) in [hit.distance, hit.point.x, hit.point.y, hit.point.z]
+        .into_iter()
+        .enumerate()
+    {
+        bytes[8 + at * 4..12 + at * 4].copy_from_slice(&value.to_le_bytes());
+    }
+    bytes
 }
 
 fn set_entity_field(host: &mut HostState, entity_id: i32, field_id: u8, flags: i32, val: EntityVal) {
@@ -1201,16 +1221,174 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
             let Some(hit) = hit else {
                 return 0;
             };
-            let mut bytes = [0u8; 24];
-            bytes[0..4].copy_from_slice(&(hit.entity.0 as i32).to_le_bytes());
-            bytes[4..8].copy_from_slice(&hit.part.to_le_bytes());
-            for (at, value) in [hit.distance, hit.point.x, hit.point.y, hit.point.z]
-                .into_iter()
-                .enumerate()
-            {
-                bytes[8 + at * 4..12 + at * 4].copy_from_slice(&value.to_le_bytes());
-            }
+            let bytes = hit_record(&hit);
             i32::from(write_guest(&mut caller, out_ptr, &bytes))
+        },
+    )?;
+
+    // A ray, or a ball of `radius` along it. Writes `[kind i32]` and, for an
+    // entity (kind 1), a hit record; for a wall (kind 2) the record has only the
+    // distance and the point. Returns the kind, `0` for nothing.
+    linker.func_wrap(
+        ENV,
+        "host_rewind_sweep",
+        |mut caller: Caller<'_, HostState>,
+         shooter: i32,
+         ox: f32,
+         oy: f32,
+         oz: f32,
+         dx: f32,
+         dy: f32,
+         dz: f32,
+         max_distance: f32,
+         radius: f32,
+         ignore: i32,
+         out_ptr: i32|
+         -> i32 {
+            let found = {
+                let host = caller.data();
+                let Some(ref r) = host.rewind else {
+                    return 0;
+                };
+                let origin = Vec3::new(ox, oy, oz);
+                let direction = Vec3::new(dx, dy, dz);
+                let hit = r.sweep(
+                    host.seen_tick(shooter),
+                    origin,
+                    direction,
+                    max_distance,
+                    radius,
+                    Some(EntityId(ignore as u32)),
+                );
+                match hit {
+                    Some(hit) => Some((1, hit)),
+                    None => r
+                        .wall_distance(origin, direction, max_distance, radius.max(0.0))
+                        .map(|distance| {
+                            let wall = RayHit {
+                                entity: EntityId(0),
+                                part: 0,
+                                distance,
+                                point: origin + direction.normalize_or_zero() * distance,
+                            };
+                            (2, wall)
+                        }),
+                }
+            };
+            let Some((kind, hit)) = found else {
+                return 0;
+            };
+            let mut bytes = [0u8; 28];
+            bytes[0..4].copy_from_slice(&i32::to_le_bytes(kind));
+            bytes[4..].copy_from_slice(&hit_record(&hit));
+            if write_guest(&mut caller, out_ptr, &bytes) {
+                kind
+            } else {
+                0
+            }
+        },
+    )?;
+
+    // Writes up to `max_hits` hit records, nearest first; returns how many.
+    linker.func_wrap(
+        ENV,
+        "host_rewind_blast",
+        |mut caller: Caller<'_, HostState>,
+         shooter: i32,
+         x: f32,
+         y: f32,
+         z: f32,
+         radius: f32,
+         ignore: i32,
+         walls_shield: i32,
+         out_ptr: i32,
+         max_hits: i32|
+         -> i32 {
+            let hits = {
+                let host = caller.data();
+                let Some(ref r) = host.rewind else {
+                    return 0;
+                };
+                r.overlap(
+                    host.seen_tick(shooter),
+                    Vec3::new(x, y, z),
+                    radius,
+                    Some(EntityId(ignore as u32)),
+                    walls_shield != 0,
+                )
+            };
+            let count = hits.len().min(max_hits.max(0) as usize);
+            let bytes: Vec<u8> = hits[..count].iter().flat_map(hit_record).collect();
+            if write_guest(&mut caller, out_ptr, &bytes) {
+                count as i32
+            } else {
+                0
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_wall_box",
+        |mut caller: Caller<'_, HostState>,
+         x: f32,
+         y: f32,
+         z: f32,
+         half_x: f32,
+         half_y: f32,
+         half_z: f32,
+         qx: f32,
+         qy: f32,
+         qz: f32,
+         qw: f32| {
+            let shape = Shape::Cuboid {
+                center: Vec3::ZERO,
+                half: Vec3::new(half_x, half_y, half_z),
+            };
+            let turn = Quat::from_xyzw(qx, qy, qz, qw);
+            add_wall(caller.data_mut(), shape, Vec3::new(x, y, z), turn);
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_wall_sphere",
+        |mut caller: Caller<'_, HostState>, x: f32, y: f32, z: f32, radius: f32| {
+            let shape = Shape::Sphere {
+                center: Vec3::ZERO,
+                radius,
+            };
+            add_wall(caller.data_mut(), shape, Vec3::new(x, y, z), Quat::IDENTITY);
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_wall_capsule",
+        |mut caller: Caller<'_, HostState>,
+         ax: f32,
+         ay: f32,
+         az: f32,
+         bx: f32,
+         by: f32,
+         bz: f32,
+         radius: f32| {
+            let shape = Shape::Capsule {
+                a: Vec3::new(ax, ay, az),
+                b: Vec3::new(bx, by, bz),
+                radius,
+            };
+            add_wall(caller.data_mut(), shape, Vec3::ZERO, Quat::IDENTITY);
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_wall_clear",
+        |mut caller: Caller<'_, HostState>| {
+            if let Some(ref mut r) = caller.data_mut().rewind {
+                r.clear_walls();
+            }
         },
     )?;
 

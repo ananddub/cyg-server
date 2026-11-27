@@ -9,7 +9,7 @@ pub mod room;
 pub mod state;
 
 pub use abi::{
-    HitShape, RewindHit,
+    HitShape, Impact, MAX_BLAST_HITS, RewindHit,
     RayHit, broadcast, finish_match, host_random_u32, host_send_delta, kick_player, nav_find_path,
     physics_raycast, physics_spawn_body, physics_step, physics3d_raycast, physics3d_spawn_body,
     physics3d_step, room_id, send_to, spatial_nearest_count, spatial_remove, spatial_upsert,

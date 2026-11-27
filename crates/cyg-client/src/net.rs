@@ -3,18 +3,33 @@
 //! Reliability, acknowledgements and fragmentation use the same
 //! `engine-webrtc-protocol` code as the server.
 
-use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::Instant;
 
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
+use engine_webrtc_protocol::secure::{ClientHandshake, Credential, SECURE_WELCOME, SecureLink};
 use engine_webrtc_protocol::{
-    FrameFlags, MAX_FRAME, SEND_WINDOW, decode_ack, decode_close, decode_frame, encode_ack,
+    FrameFlags, MAX_FRAME, ReorderBuffer, decode_ack, decode_close, decode_frame, encode_ack,
     fragment_frames,
 };
 
 use crate::core::ClientState;
+
+/// How often an unanswered encrypted handshake is sent again.
+const HELLO_INTERVAL_MS: u64 = 250;
+/// Frames kept while the handshake is unanswered.
+const MAX_QUEUED: usize = 256;
+
+/// How far an encrypted connection has come.
+enum Encryption {
+    Greeting {
+        handshake: ClientHandshake,
+        sent_ms: u64,
+        queued: Vec<Vec<u8>>,
+    },
+    Established(Box<SecureLink>),
+}
 
 pub struct UdpTransport {
     socket: UdpSocket,
@@ -23,14 +38,14 @@ pub struct UdpTransport {
     msg_id: u16,
     scratch: BytesMut,
     recv_buf: [u8; 2048],
-    /// Reliable packets that arrived ahead of a missing one.
-    held_back: BTreeMap<u16, Vec<u8>>,
-    /// Next reliable sequence to deliver.
-    expected: u16,
+    /// State operations must apply in the order they were sent.
+    reorder: ReorderBuffer,
     /// Something arrived since [`Self::take_received`].
     received: bool,
     /// The code of a close notice from the server.
     close_notice: Option<u16>,
+    /// `None` on a plain connection.
+    encryption: Option<Encryption>,
 }
 
 impl UdpTransport {
@@ -54,11 +69,91 @@ impl UdpTransport {
             msg_id: 0,
             scratch: BytesMut::with_capacity(MAX_FRAME),
             recv_buf: [0u8; 2048],
-            held_back: BTreeMap::new(),
-            expected: 1,
+            reorder: ReorderBuffer::default(),
             received: false,
             close_notice: None,
+            encryption: None,
         })
+    }
+
+    /// [`Self::connect`], encrypted with a matchmaking `udpCredential`. Frames
+    /// are held until the server has answered, so call [`Self::poll`] to get
+    /// there.
+    pub fn connect_secure(addr: &str, credential: &str) -> Result<Self, std::io::Error> {
+        let handshake = Credential::parse(credential)
+            .and_then(|c| ClientHandshake::new(&c))
+            .ok_or_else(|| std::io::Error::new(ErrorKind::InvalidInput, "invalid credential"))?;
+        let mut transport = Self::connect(addr)?;
+        // Not an error: it is sent again until answered.
+        let _ = transport.socket.send(handshake.hello());
+        transport.encryption = Some(Encryption::Greeting {
+            handshake,
+            sent_ms: 0,
+            queued: Vec::new(),
+        });
+        Ok(transport)
+    }
+
+    /// Put one datagram on the wire, sealed if the connection is encrypted.
+    fn transmit(&mut self, frame: &[u8]) -> Result<(), std::io::Error> {
+        match &mut self.encryption {
+            None => {
+                self.socket.send(frame)?;
+            }
+            Some(Encryption::Greeting { queued, .. }) => {
+                if queued.len() >= MAX_QUEUED {
+                    return Err(ErrorKind::WouldBlock.into());
+                }
+                queued.push(frame.to_vec());
+            }
+            Some(Encryption::Established(link)) => {
+                let packet = link
+                    .seal(frame)
+                    .ok_or_else(|| std::io::Error::other("connection used up"))?;
+                self.socket.send(&packet)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn is_greeting(&self) -> bool {
+        matches!(self.encryption, Some(Encryption::Greeting { .. }))
+    }
+
+    /// The frame inside a received datagram; `None` if there is none for the
+    /// caller. An encrypted connection believes only what it can authenticate.
+    fn unwrap(&mut self, packet: &[u8]) -> Option<Vec<u8>> {
+        match &mut self.encryption {
+            None => Some(packet.to_vec()),
+            Some(Encryption::Established(link)) => link.open(packet),
+            Some(Encryption::Greeting {
+                handshake, queued, ..
+            }) => {
+                if packet.first() != Some(&SECURE_WELCOME) {
+                    return None;
+                }
+                let link = handshake.finish(packet)?;
+                let queued = std::mem::take(queued);
+                self.encryption = Some(Encryption::Established(Box::new(link)));
+                self.received = true;
+                for frame in queued {
+                    let _ = self.transmit(&frame);
+                }
+                None
+            }
+        }
+    }
+
+    /// Send the hello again if it is still unanswered.
+    fn greet(&mut self, now: u64) {
+        if let Some(Encryption::Greeting {
+            handshake, sent_ms, ..
+        }) = &mut self.encryption
+            && now.saturating_sub(*sent_ms) >= HELLO_INTERVAL_MS
+        {
+            *sent_ms = now;
+            let _ = self.socket.send(handshake.hello());
+        }
     }
 
     #[inline]
@@ -87,18 +182,21 @@ impl UdpTransport {
                 // Queued behind the send window; `poll` releases it.
                 return Ok(());
             }
-            self.socket.send(pkt)?;
+            self.transmit(pkt)?;
             return Ok(());
         }
 
         self.msg_id = self.msg_id.wrapping_add(1);
+        // The first fragment takes the message's own number: the receiver hands
+        // reliable packets on in order and would wait for a number never sent.
+        let mut own = Some(hdr.seq);
         let frames = fragment_frames(
             self.msg_id,
             reliable,
             pkt,
             || {
                 if reliable {
-                    state.link.next_tx_seq()
+                    own.take().unwrap_or_else(|| state.link.next_tx_seq())
                 } else {
                     state.next_seq()
                 }
@@ -108,7 +206,7 @@ impl UdpTransport {
         .map_err(|e| std::io::Error::new(ErrorKind::InvalidInput, e.to_string()))?;
         for (seq, frame) in frames {
             if !reliable || state.link.submit(seq, frame.clone(), now) {
-                self.socket.send(&frame)?;
+                self.transmit(&frame)?;
             }
         }
         Ok(())
@@ -121,7 +219,11 @@ impl UdpTransport {
         loop {
             match self.socket.recv(&mut self.recv_buf) {
                 Ok(n) if n > 0 => {
-                    let pkt = &self.recv_buf[..n];
+                    let packet = self.recv_buf;
+                    let Some(frame) = self.unwrap(&packet[..n]) else {
+                        continue;
+                    };
+                    let pkt = &frame[..];
                     self.received = true;
                     if let Some(code) = decode_close(pkt) {
                         self.close_notice = Some(code);
@@ -137,20 +239,11 @@ impl UdpTransport {
                     if hdr.frame_flags().contains(FrameFlags::RELIABLE) {
                         let (is_new, ack) = state.link.on_receive(hdr.seq);
                         let ack_pkt = encode_ack(&ack, &mut self.scratch);
-                        let _ = self.socket.send(&ack_pkt);
+                        let _ = self.transmit(&ack_pkt);
                         if !is_new {
                             continue;
                         }
-                        // State operations must apply in the order they were sent.
-                        let ahead = hdr.seq.wrapping_sub(self.expected);
-                        if ahead >= SEND_WINDOW * 2 && ahead < u16::MAX / 2 {
-                            // The server started a new sequence space.
-                            self.held_back.clear();
-                            self.expected = hdr.seq;
-                        }
-                        self.held_back.insert(hdr.seq, pkt.to_vec());
-                        while let Some(next) = self.held_back.remove(&self.expected) {
-                            self.expected = self.expected.wrapping_add(1);
+                        for next in self.reorder.push(hdr.seq, Bytes::copy_from_slice(pkt), now) {
                             state.feed_datagram(&next, now);
                             count += 1;
                         }
@@ -165,11 +258,15 @@ impl UdpTransport {
             }
         }
 
-        for packet in state.link.release(now) {
-            let _ = self.socket.send(&packet);
-        }
-        for packet in state.link.retransmit_due(now) {
-            let _ = self.socket.send(&packet);
+        self.greet(now);
+        // Nothing has been sent while greeting, so nothing is overdue.
+        if !self.is_greeting() {
+            for packet in state.link.release(now) {
+                let _ = self.transmit(&packet);
+            }
+            for packet in state.link.retransmit_due(now) {
+                let _ = self.transmit(&packet);
+            }
         }
 
         count

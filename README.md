@@ -331,7 +331,7 @@ ranked = true
 | `GET /matchmake/lobby/events?since={seq}` | Long-poll (25s) for `created` / `updated` / `removed` events |
 | `GET /metrics` | Room, client and tick latency metrics (Prometheus text) |
 
-The body of a matchmake request is a JSON object of **join options** (at most 4 KiB). The response is `{ roomId, roomType, wsPort, udpPort, wsPath, seatToken, expiresMs }`.
+The body of a matchmake request is a JSON object of **join options** (at most 4 KiB). The response is `{ roomId, roomType, wsPort, udpPort, wsPath, seatToken, udpCredential, expiresMs }`.
 
 Names are 1-64 characters of `A-Z a-z 0-9 _ . : -`. Room creation is rate limited by `control.rate_limit_rps` and `control.rate_limit_burst` (`429`). Browser origins are set with `control.cors_origins` (default `["*"]`).
 
@@ -346,13 +346,15 @@ A seat token places a client in the matched room:
 
 **Native clients over UDP** connect to `{server host}:{udpPort}` with `ClientState::join_udp` (C: `cyg_client_join_udp`) and call `poll_net` (`cyg_client_poll`) every frame. The client pings every second, treats 5 s of silence as a lost connection, resumes the seat from a new socket and reports `Joined`, `Dropped`, `Reconnected`, `AttemptFailed` and `Left` events. Reliable inputs sent meanwhile are delivered afterwards; unreliable ones are discarded.
 
-**Native clients over WebSocket** pass the seat address with its token (`ws://{host}:{wsPort}{wsPath}?seatToken={token}`, as `matchmake::seat_url` builds it) to `ClientState::join_ws` (C: `cyg_client_join_ws`), then poll and receive events in the same way. Connecting happens in the background. Only `ws://` is supported, not `wss://`. The transport is the `ws` Cargo feature of `cyg-client`, on by default.
+**Native clients over WebSocket** pass the seat address with its token (`ws://{host}:{wsPort}{wsPath}?seatToken={token}`, as `matchmake::seat_url` builds it) to `ClientState::join_ws` (C: `cyg_client_join_ws`), then poll and receive events in the same way. Connecting happens in the background. `wss://` works too (see Securing a public server). These are the `ws` and `tls` Cargo features of `cyg-client`, on by default.
 
 The server drops a peer after 30 s of silence. It pings every WebSocket peer once a second, so an idle but reachable client stays seated, and the pongs measure its round trip. A peer that sends automatic heartbeats (a ping with nonce `0xFFFFFFFF`, as the native client does) is dropped after 10 s.
 
-UDP has no connection to close, so the server says why it drops a peer: a `Leave` frame carrying a close code (`4001` removed, `1008` join refused, `1001` idle or shutting down, `1011` undeliverable). Because the server first has to notice the silence, resuming can take 10-15 s after a loss. UDP is not encrypted: the seat token can be read, and a close notice forged, by anyone on the path.
+UDP has no connection to close, so the server says why it drops a peer: a `Leave` frame carrying a close code (`4001` removed, `1008` join refused, `1001` idle or shutting down, `1011` undeliverable). Because the server first has to notice the silence, resuming can take 10-15 s after a loss. A connection made with `join_udp` is not encrypted: the seat token can be read, and a close notice forged, by anyone on the path. Use `join_udp_secure` on public networks.
 
 By default a ticket is **optional**, so anyone can join. Set `require_seat_ticket = true` (or `CYG_REQUIRE_SEAT_TICKET=true`) to refuse peers without one. Use it on any public server: without it, spoofed UDP addresses can fill rooms.
+
+Over raw UDP, reliable messages reach the room in the order they were sent: a later one waits for a lost earlier one (head-of-line blocking), so send what may be skipped unreliably. A client of your own must number its reliable frames without gaps. QUIC and unordered WebRTC channels do not guarantee order.
 
 A room that calls `allowReconnection` in `onDrop` holds the seat; the player resumes it by connecting again with the same token. A deliberate leave (WebSocket close code 4000, or a `Leave` frame) frees the seat at once.
 
@@ -375,6 +377,31 @@ onAuth(client: Client): bool {
 ```
 
 Returning `false` frees the seat and closes the connection. Without a ticket there are no claims and no options. The CYG server does not issue tokens or store users.
+
+#### Securing a public server
+
+```toml
+require_seat_ticket = true      # only matchmade players
+require_udp_encryption = true   # ignore plain raw UDP
+
+[tls]
+cert_file = "/etc/cyg/fullchain.pem"
+key_file = "/etc/cyg/privkey.pem"
+
+[limits]
+connections_per_ip = 64              # game connections, and signaling sockets; 0 = off
+matchmake_per_ip_per_second = 20     # 0 = off
+matchmake_burst_per_ip = 40
+exempt_loopback = true
+```
+
+**TLS.** With `[tls]` set, the HTTP API, signaling and game WebSockets answer only as `https://` and `wss://`. The web SDK needs no change beyond an `https://` address. Native clients accept certificates of public authorities; for a private or self-signed one call `trust_certificate(pem)` (C: `cyg_client_trust_certificate`) before joining. The certificate is read at start, so restart to renew it. QUIC still uses a throwaway self-signed certificate. Without `[tls]`, put a TLS proxy in front of both the HTTP and the WebSocket port.
+
+**Encrypted UDP.** Each seat reservation (and queue `match_ready`) carries a `udpCredential`. Pass it to `ClientState::join_udp_secure` (C: `cyg_client_join_udp_secure`) in place of the seat token; events and reconnection work as with `join_udp`. Every datagram is then encrypted and authenticated (ChaCha20-Poly1305, new keys per connection, replays refused), including the server's close notices. The credential is a secret: it is only safe if matchmaking was fetched over HTTPS. A server restart invalidates credentials. A client that changes address (switching networks) reconnects. The protocol is this project's own and has not had an independent security review ([secure.rs](crates/engine-webrtc-protocol/src/secure.rs)).
+
+**Signaling.** When seat tickets or authentication are required, `/ws/{room}/{peerId}` needs `?token=`: a seat token for the room of that name, or a valid JWT.
+
+**Limits.** Counted per IPv4 address or IPv6 /64. Players behind one router or carrier NAT share an address, so raise the numbers if that is normal for you. Clients on this machine are exempt by default; behind a reverse proxy every client has the proxy's address, so limit them at the proxy (and set the limits to `0` if the proxy is on another machine). These limits do not stop floods of packets from many or forged addresses; that needs protection in front of the server.
 
 ---
 
@@ -462,7 +489,7 @@ for (const player of room.state.root.players.values()) {
 }
 ```
 
-`renderTime` is the server time of the newest state that should have arrived, less `delay`. A value is blended between the two updates around that time. A field the server left out of newer state is at rest; one whose update is merely late carries on for up to `extrapolate` ms and then returns. `snap` shows a jump larger than it at once. The state itself (`player.x`) stays exact. Only numeric schema fields are smoothed, not numbers held directly in a map or array, or custom timed payloads. Smooth remote objects; the player's own character belongs to prediction. The client reports `delay` to the server, which adds it to that player's lag compensation. Native: `interpolate`, `set_interpolation`, `render_time_now`, `sample_f32` (C: `cyg_client_interpolate`, `cyg_client_sample`, ...).
+`renderTime` is the server time of the newest state that should have arrived, less `delay`. A value is blended between the two updates around that time, in a straight line, or with `{ curved: true }` along a curve that stays between them (C: `cyg_client_set_interpolation_curve`). A field the server left out of newer state is at rest; one whose update is merely late carries on for up to `extrapolate` ms and then returns. `snap` shows a jump larger than it at once. The state itself (`player.x`) stays exact. Only numeric schema fields are smoothed, not numbers held directly in a map or array, or custom timed payloads. Smooth remote objects; the player's own character belongs to prediction. The client reports `delay` to the server, which adds it to that player's lag compensation. Native: `interpolate`, `set_interpolation`, `render_time_now`, `sample_f32` (C: `cyg_client_interpolate`, `cyg_client_sample`, ...).
 
 **Player commands.** For movement and shooting, send numbered commands, one per client tick at the server's tick rate (`tick_rate`, 60 by default), also while the player does nothing:
 
@@ -479,7 +506,7 @@ onCommand(client: Client, command: Reader, number: u32): void {
 }
 ```
 
-Each frame repeats up to 6 unacknowledged commands, so losing 5 frames in a row costs nothing. The server queues each player's commands (a 32-command jitter buffer), runs them in order and once each, normally one a tick and up to 4 to catch up; over time a player never runs more than one a tick, however fast they send, so excess commands are dropped. After the state of a tick it tells the player the last number processed; `room.pendingCommands` are those not yet reflected. Inside `onCommand`, lag compensation also goes back over the time the command waited in the queue. `sendCommand` returns `undefined` while reconnecting. A command is repeated only along with later ones, so keep sending. Rust rooms implement `on_command` (default: `on_input`). Native: `send_command_net` (C: `cyg_client_send_command`). Keep fields used for prediction reliable (the default). Command frames have their own limit of `2 × tick_rate + 60` a second, outside `max_messages_per_second`.
+Each frame repeats up to 6 unacknowledged commands, so losing 5 frames in a row costs nothing. The server queues each player's commands (a 32-command jitter buffer), runs them in order and once each, normally one a tick and up to 4 to catch up; over time a player never runs more than one a tick, however fast they send, so excess commands are dropped. After the state of a tick it tells the player the last number processed; `room.pendingCommands` are those not yet reflected. Inside `onCommand`, lag compensation also goes back over the time the command waited in the queue. `sendCommand` returns `undefined` while reconnecting. If no later command goes out to repeat them, unanswered commands are sent again after 100 ms or 1.25 round trips (C hosts with their own transport: `cyg_client_resend_commands`). `room.tickRate` is the server's rate, once seated (native: `tick_rate`). Rust rooms implement `on_command` (default: `on_input`). Native: `send_command_net` (C: `cyg_client_send_command`). Keep fields used for prediction reliable (the default). Command frames have their own limit of `2 × tick_rate + 60` a second, outside `max_messages_per_second`.
 
 **Prediction.** Give the room's movement rule to the client, so the player's own entity moves at once:
 
@@ -495,7 +522,7 @@ self.command(new Uint8Array([buttons, aim]));   // instead of room.sendCommand
 const { x, y } = self.view();                   // self.state is the exact value
 ```
 
-When the server acknowledges commands, the client takes its values, applies the unacknowledged commands again and eases in any difference at `smoothing` per second (a difference above `snap` shows at once). `step` must depend only on the listed fields and the command, as the room does: anything else that affects movement (velocity, a jump timer) has to be a synced field in the list, and the fields must be reliable (the default). Up to 32 numbers of one entity. The view changes once per client tick, so at higher frame rates interpolate between ticks yourself. Native Rust: `predict`, `send_predicted_command_net`, `predicted_view`; C: `cyg_client_predict` and the replay steps described in [ffi/predict.rs](crates/cyg-client/src/ffi/predict.rs). The older `predictInput` / `stepVisual` linear prediction is separate.
+When the server acknowledges commands, the client takes its values, applies the unacknowledged commands again and eases in any difference at `smoothing` per second (a difference above `snap` shows at once). `step` must depend only on the listed fields and the command, as the room does: anything else that affects movement (velocity, a jump timer) has to be a synced field in the list, and the fields must be reliable (the default). Up to 32 numbers of one entity. The view changes once per client tick; at higher frame rates pass `betweenTicks: true` to draw the way from the last prediction to the new one, up to a tick later (native: `prediction_view_between`). Native Rust: `predict`, `send_predicted_command_net`, `predicted_view`; C: `cyg_client_predict` and the replay steps described in [ffi/predict.rs](crates/cyg-client/src/ffi/predict.rs). The older `predictInput` / `stepVisual` linear prediction is separate.
 
 **Shooting (lag-compensated hits).** With `[features] rewind = true`, give each target hit shapes, record where it is every tick, and cast the shooter's ray inside `onCommand`. The server tests it against every target where that shooter saw it:
 
@@ -552,9 +579,25 @@ On the web client, draw others with `room.interpolate(...)` (which reports the v
 - Pose: `recordYaw` (3D, about +Y), `recordAngle` (2D in x-y), `recordPose` (quaternion). `record` / `recordId` store a position with no rotation.
 - Record every tick: an entity with no record within 2.5 ticks of the rewound moment cannot be hit.
 - Players are recorded under `client.id` (numbered from 1), and the shooter's own entity is passed through. Give other entities ids that cannot collide, for instance from 1000000000.
-- Only hitboxes block a ray. Pass the distance to the nearest wall as `maxDistance`, and validate the ray's origin against where the shooter really is: the server casts whatever ray the room gives it.
+- Walls stop rays, projectiles and blasts: `wallBox` (turned about +Y; `wallBoxTurned` takes a quaternion), `wallSphere`, `wallCapsule`, `clearWalls`; up to 4096, and they do not move. A shot a wall stops has `hit.blocked` and the point of impact.
+- Validate the ray's origin against where the shooter really is, and limit the fire rate: the server casts whatever ray the room gives it.
 
-Rust rooms: `ctx.rewind_record_pose`, `add_hitbox` (`HitShape`), `clear_hitboxes`, `rewind_raycast` (shooter `0` casts at the present; name the entity to `ignore`), from `on_command`.
+**Projectiles and explosions.** Move a projectile yourself and test each tick's step, against everything as it is now:
+
+```ts
+const step = this.ctx.rewind.sweep(r.x, r.y, r.z, nextX, nextY, nextZ, 0.2, r.owner);
+if (step.found || step.blocked) {
+  // step.x, step.y, step.z: where the ball's centre is on contact
+  const reached = this.ctx.rewind.blast(step.x, step.y, step.z, 5.0);
+  for (let i = 0; i < reached.length; i++) {
+    this.damage(reached[i].entityId, 100.0 * (1.0 - reached[i].distance / 5.0));
+  }
+}
+```
+
+`blast` lists each entity once, nearest first (at most 128), with the distance to its nearest part; parts behind a wall are spared unless `wallsShield` is `false`. Pass the shooter to judge it against what they saw. With 200 walls on an Apple Silicon Mac, a ray took about 14 µs among 64 two-part entities and 57 µs among 1024.
+
+Rust rooms: `ctx.rewind_record_pose`, `add_hitbox` (`HitShape`), `clear_hitboxes`, `rewind_raycast`, `rewind_sweep` (also reports walls), `rewind_blast`, `add_wall`, `clear_walls` (shooter `0` is the present; name the entity to `ignore`).
 
 **Area of interest (AssemblyScript rooms).** By default every player receives the whole state. Place objects, and say where each player looks from, and a player receives only the placed objects near them:
 

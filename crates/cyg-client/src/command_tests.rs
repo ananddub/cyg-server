@@ -86,3 +86,44 @@ fn a_new_connection_drops_the_backlog_but_keeps_counting() {
     assert_eq!(client.command_ack(), None);
     assert_eq!(numbers(&client.command(b"c").unwrap()), [3]);
 }
+
+#[test]
+fn unanswered_commands_are_sent_again_until_acknowledged() {
+    let mut client = ClientState::new();
+    assert_eq!(client.resend_commands(0.0), None);
+    client.command(b"a");
+    client.command(b"b");
+    assert_eq!(client.resend_commands(1_000.0), None, "only just noticed");
+    assert_eq!(client.resend_commands(1_099.0), None);
+    let again = client.resend_commands(1_100.0).unwrap();
+    assert_eq!(numbers(&again), [1, 2]);
+    assert_eq!(client.resend_commands(1_150.0), None);
+    assert!(client.resend_commands(1_200.0).is_some());
+    assert_eq!(client.last_command(), 2, "nothing new was recorded");
+
+    // A newer command repeats the older ones itself.
+    client.command(b"c");
+    assert_eq!(client.resend_commands(1_300.0), None);
+    assert!(client.resend_commands(1_350.0).is_none());
+    assert_eq!(
+        numbers(&client.resend_commands(1_400.0).unwrap()),
+        [1, 2, 3]
+    );
+
+    ack(&mut client, 3, 9);
+    assert_eq!(client.resend_commands(5_000.0), None);
+}
+
+#[test]
+fn the_join_reply_says_the_tick_rate() {
+    use crate::core::TAG_JOINED;
+    let mut client = ClientState::new();
+    assert_eq!(client.tick_rate(), None);
+    client.feed_packet(&[TAG_JOINED, 1, 0, 0, 0, 128, 0]);
+    assert_eq!(client.tick_rate(), Some(128));
+    // An older server says nothing, as does one that does not know.
+    client.feed_packet(&[TAG_JOINED, 1, 0, 0, 0]);
+    assert_eq!(client.tick_rate(), None);
+    client.feed_packet(&[TAG_JOINED, 1, 0, 0, 0, 0, 0]);
+    assert_eq!(client.tick_rate(), None);
+}

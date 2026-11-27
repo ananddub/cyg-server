@@ -52,15 +52,31 @@ pub fn reconnect_room_id(token: &str) -> Option<String> {
     decode(url.path.strip_prefix("/ws/").unwrap_or(&url.path))
 }
 
-/// The host and port a `ws://` URL connects to; `None` for anything else.
+/// Where a WebSocket URL leads.
 #[cfg(any(all(not(target_arch = "wasm32"), feature = "ws"), test))]
-pub(crate) fn ws_endpoint(url: &str) -> Option<(String, u16)> {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct WsEndpoint {
+    /// `wss://`.
+    pub secure: bool,
+    pub host: String,
+    pub port: u16,
+}
+
+/// The endpoint of a `ws://` or `wss://` URL; `None` for anything else.
+#[cfg(any(all(not(target_arch = "wasm32"), feature = "ws"), test))]
+pub(crate) fn ws_endpoint(url: &str) -> Option<WsEndpoint> {
     let url = Url::parse(url)?;
-    if url.scheme != "ws" {
-        return None;
-    }
+    let secure = match url.scheme.as_str() {
+        "ws" => false,
+        "wss" => true,
+        _ => return None,
+    };
     let host = url.host.trim_start_matches('[').trim_end_matches(']');
-    Some((host.to_owned(), url.port.unwrap_or(80)))
+    Some(WsEndpoint {
+        secure,
+        host: host.to_owned(),
+        port: url.port.unwrap_or(if secure { 443 } else { 80 }),
+    })
 }
 
 /// Bytes `encodeURIComponent` leaves alone.

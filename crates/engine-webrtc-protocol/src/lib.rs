@@ -6,6 +6,8 @@ pub mod fragment;
 pub mod frames;
 pub mod quantize;
 pub mod reliable;
+#[cfg(feature = "secure")]
+pub mod secure;
 pub mod state;
 
 #[cfg(feature = "schema")]
@@ -23,12 +25,14 @@ pub use frames::{
     encode_frame, is_newer_seq,
 };
 pub use reliable::{
-    CLOCK_NONCE, DEFAULT_MAX_RETRIES, HEARTBEAT_NONCE, ReliableUdpState, SEND_WINDOW, decode_ack,
-    decode_close, encode_ack, encode_close, is_clock_nonce,
+    CLOCK_NONCE, DEFAULT_MAX_RETRIES, HEARTBEAT_NONCE, ReliableUdpState, ReorderBuffer,
+    SEND_WINDOW, decode_ack, decode_close, encode_ack, encode_close, is_clock_nonce,
 };
 pub use quantize::{
     ANGLE_SCALE, LEN_SCALE, dequantize_angle, dequantize_len, quantize_angle, quantize_len,
 };
 
+#[cfg(all(test, feature = "secure"))]
+mod secure_tests;
 #[cfg(test)]
 mod tests;

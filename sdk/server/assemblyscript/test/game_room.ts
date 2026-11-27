@@ -1,7 +1,13 @@
 // @ts-nocheck — room used by the end-to-end tests in sdk/client/web/e2e.test.mjs
 import {
-  ArraySchema, Client, MapSchema, Reader, Room, Schema, defineRoom, jsonString, schema, t,
+  ArraySchema, Client, MapSchema, RayHit, Reader, Room, Schema, defineRoom, jsonString, schema, t,
 } from "../cyg";
+
+/** What a sweep met, as text: an entity and part, a wall, or nothing. */
+function met(hit: RayHit): string {
+  if (hit.found) return hit.entityId.toString() + ":" + hit.part.toString();
+  return hit.blocked ? "wall" : "miss";
+}
 
 /** The entity id of the shooting range's target. */
 const TARGET: i32 = 1000;
@@ -33,6 +39,12 @@ class GameRoom extends Room {
     if (this.option("mode", "none") == "range") {
       this.ctx.rewind.hitSphere(TARGET, 7, 1.5);
     }
+    if (this.option("mode", "none") == "blast") {
+      // Targets at x = 5 and -3, and a wall in front of the left one.
+      this.ctx.rewind.hitSphere(5, 1, 1.0);
+      this.ctx.rewind.hitSphere(6, 2, 1.0);
+      this.ctx.rewind.wallBox(-1.5, 0.0, 0.0, 0.1, 2.0, 2.0);
+    }
     this.setMetadata(`{"mode":${jsonString(this.option("mode", "none"))}}`);
     if (this.option("hidden") == "true") this.setPrivate();
 
@@ -58,6 +70,18 @@ class GameRoom extends Room {
     this.onMessage("go", (client: Client, msg: Reader, room: Room): void => {
       const game = room as GameRoom;
       game.place(client, game.state.players.get(client.sessionId), <f32>msg.bytes()[0] * 10.0);
+    });
+    this.onMessage("probe", (client: Client, msg: Reader, room: Room): void => {
+      const rewind = room.ctx.rewind;
+      let near = "";
+      const hits = rewind.blast(0.0, 0.0, 0.0, 10.0);
+      for (let i = 0; i < hits.length; i++) near += hits[i].entityId.toString() + ",";
+      const all = rewind.blast(0.0, 0.0, 0.0, 10.0, null, i32.MIN_VALUE, false).length;
+      const right = met(rewind.sweep(0.0, 0.0, 0.0, 20.0, 0.0, 0.0, 0.5, -1));
+      const left = met(rewind.sweep(0.0, 0.0, 0.0, -20.0, 0.0, 0.0, 0.5, -1));
+      const short = met(rewind.sweep(0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.5, -1));
+      const aimed = met(rewind.raycast(client, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0));
+      client.send("probe", [near, all.toString(), right, left, short, aimed].join(" "));
     });
     this.onMessage("latency", (client: Client, msg: Reader, room: Room): void => {
       client.viewDelay = 50.0;
@@ -102,6 +126,10 @@ class GameRoom extends Room {
     const mode = this.option("mode", "none");
     if (mode == "moving" || mode == "range") this.state.pos = <f32>tick;
     if (mode == "range") this.ctx.rewind.recordAngle(TARGET, <f32>tick, 0.0, 0.0);
+    if (mode == "blast") {
+      this.ctx.rewind.recordId(5, 5.0, 0.0);
+      this.ctx.rewind.recordId(6, -3.0, 0.0);
+    }
   }
 
   onAuth(client: Client): bool {

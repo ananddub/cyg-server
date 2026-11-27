@@ -10,6 +10,7 @@ bitflags = "2"
 bytemuck = { version = "1", features = ["derive"] }
 bytes = "1.10"
 engine-schema = { path = "../engine-schema", optional = true }
+ring = { version = "0.17", optional = true }
 rustc-hash = "2"
 strum.workspace = true
 thiserror = "2"
@@ -18,6 +19,8 @@ thiserror = "2"
 default = ["schema"]
 # Re-export the bitcode schema codec. The client core builds without it.
 schema = ["dep:engine-schema"]
+# Encrypted raw UDP, for native builds.
+secure = ["dep:ring"]
 
 [dev-dependencies]
 proptest = "1"

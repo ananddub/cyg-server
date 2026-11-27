@@ -433,6 +433,21 @@ class WasmBridge {
     this.w.cyg_client_set_interpolation(this.ptr, delayMs, maxExtrapolationMs);
   }
 
+  setCurved(curved) {
+    this.w.cyg_client_set_interpolation_curve(this.ptr, curved ? 1 : 0);
+  }
+
+  tickRate() {
+    return this.w.cyg_client_tick_rate(this.ptr) || undefined;
+  }
+
+  /** The latest commands again if they are overdue, or null. */
+  resendCommands(nowMs) {
+    this._ensure("out", 2048);
+    const n = this.w.cyg_client_resend_commands(this.ptr, nowMs, this.outPtr, this.caps.out);
+    return n > 0 ? this._memU8().slice(this.outPtr, this.outPtr + n) : null;
+  }
+
   renderTime(nowMs) {
     const time = this.w.cyg_client_render_time(this.ptr, nowMs);
     return time < 0 ? undefined : time;
@@ -524,9 +539,9 @@ class WasmBridge {
     this.w.cyg_client_correct_prediction(this.ptr, this._valuesPtr, values.length);
   }
 
-  predictionView(dt, rate) {
+  predictionView(dt, rate, part = 1) {
     const at = this._valuesPtr;
-    const count = this.w.cyg_client_prediction_view(this.ptr, dt, rate, at, 32);
+    const count = this.w.cyg_client_prediction_view_between(this.ptr, dt, rate, part, at, 32);
     return count ? this._readValues(count) : null;
   }
 
@@ -783,13 +798,15 @@ function fieldRules(fields) {
 
 /** The prediction of one entity; see `Room.predict`. */
 class Prediction {
-  constructor(room, names, step, smoothing) {
+  constructor(room, names, step, smoothing, betweenTicks) {
     this._room = room;
     this._names = names;
     this._step = step;
     this._smoothing = smoothing;
     this._replayed = 0;
     this._drawnAt = undefined;
+    this._betweenTicks = betweenTicks;
+    this._commandAt = undefined;
   }
 
   get _core() {
@@ -830,7 +847,10 @@ class Prediction {
     const body = encodePayload(data);
     const number = this._room.sendCommand(body);
     const values = core.predicted();
-    if (number !== undefined && values) core.setPredicted(this._apply(values, body));
+    if (number !== undefined && values) {
+      core.setPredicted(this._apply(values, body));
+      this._commandAt = performance.now();
+    }
     return number;
   }
 
@@ -854,7 +874,13 @@ class Prediction {
     const now = performance.now();
     const passed = dt ?? (this._drawnAt === undefined ? 0 : (now - this._drawnAt) / 1000);
     this._drawnAt = now;
-    const values = core.predictionView(passed, this._smoothing);
+    // How much of a tick has passed since the latest command.
+    let part = 1;
+    const rate = this._betweenTicks ? core.tickRate() : undefined;
+    if (rate && this._commandAt !== undefined) {
+      part = Math.min(1, ((now - this._commandAt) * rate) / 1000);
+    }
+    const values = core.predictionView(passed, this._smoothing, part);
     return values ? this._object(values) : undefined;
   }
 
@@ -1033,6 +1059,8 @@ export class Room {
       if (this.ws.readyState !== undefined && this.ws.readyState !== 1) return;
       const ping = this.core.clockPing(performance.now());
       if (ping) this.ws.send(ping);
+      const again = this.core.resendCommands(performance.now());
+      if (again) this.ws.send(again);
     };
     this._clockTimer = setInterval(poll, CLOCK_POLL_MS);
     poll();
@@ -1049,6 +1077,11 @@ export class Room {
    */
   get serverTime() {
     return this.core.ptr ? this.core.serverTime(performance.now()) : undefined;
+  }
+
+  /** The server's ticks a second, told when the seat was given. */
+  get tickRate() {
+    return this.core.ptr ? this.core.tickRate() : undefined;
   }
 
   /** The round trip behind the estimate, in milliseconds. */
@@ -1069,9 +1102,10 @@ export class Room {
    * milliseconds (100); `extrapolate` how long to keep a late field moving (100).
    * The server is told the delay, for lag compensation.
    */
-  interpolate(fields, { delay = 100, extrapolate = 100 } = {}) {
+  interpolate(fields, { delay = 100, extrapolate = 100, curved = false } = {}) {
     if (!this.core.ptr) return;
     this.core.setInterpolation(delay, extrapolate);
+    this.core.setCurved(curved);
     for (const { name, angle, snap } of fieldRules(fields)) {
       this.core.interpolate(name, angle, snap);
     }
@@ -1085,13 +1119,14 @@ export class Room {
    * `smoothing` is how fast corrections fade, per second (`0`: at once). A room
    * predicts one entity; calling again replaces it.
    */
-  predict(entity, fields, step, { smoothing = 12 } = {}) {
+  predict(entity, fields, step, { smoothing = 12, betweenTicks = false } = {}) {
     const id = typeof entity === "number" ? entity : entity?.id;
     if (id === undefined) throw new Error("predict needs an entity");
     const rules = fieldRules(fields);
     if (rules.length === 0 || rules.length > 32) throw new Error("predict 1 to 32 fields");
     this.core.predict(id, rules);
-    this._prediction = new Prediction(this, rules.map((r) => r.name), step, smoothing);
+    const names = rules.map((r) => r.name);
+    this._prediction = new Prediction(this, names, step, smoothing, betweenTicks);
     return this._prediction;
   }
 

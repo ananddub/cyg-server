@@ -121,6 +121,45 @@ unsafe extern "C" {
         radius: f32,
     );
     fn host_hitbox_clear(entity_id: i32);
+    fn host_rewind_sweep(
+        shooter: i32,
+        ox: f32,
+        oy: f32,
+        oz: f32,
+        dx: f32,
+        dy: f32,
+        dz: f32,
+        max_distance: f32,
+        radius: f32,
+        ignore: i32,
+        out_ptr: *mut u32,
+    ) -> i32;
+    fn host_rewind_blast(
+        shooter: i32,
+        x: f32,
+        y: f32,
+        z: f32,
+        radius: f32,
+        ignore: i32,
+        walls_shield: i32,
+        out_ptr: *mut u32,
+        max_hits: i32,
+    ) -> i32;
+    fn host_wall_box(
+        x: f32,
+        y: f32,
+        z: f32,
+        half_x: f32,
+        half_y: f32,
+        half_z: f32,
+        qx: f32,
+        qy: f32,
+        qz: f32,
+        qw: f32,
+    );
+    fn host_wall_sphere(x: f32, y: f32, z: f32, radius: f32);
+    fn host_wall_capsule(ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32, radius: f32);
+    fn host_wall_clear();
     fn host_rewind_raycast(
         shooter: i32,
         ox: f32,
@@ -273,6 +312,63 @@ mod stubs {
     ) {
     }
     pub(super) unsafe fn host_hitbox_clear(_: i32) {}
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn host_rewind_sweep(
+        _: i32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: i32,
+        _: *mut u32,
+    ) -> i32 {
+        0
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn host_rewind_blast(
+        _: i32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: i32,
+        _: i32,
+        _: *mut u32,
+        _: i32,
+    ) -> i32 {
+        0
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn host_wall_box(
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+    ) {
+    }
+    pub(super) unsafe fn host_wall_sphere(_: f32, _: f32, _: f32, _: f32) {}
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn host_wall_capsule(
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+    ) {
+    }
+    pub(super) unsafe fn host_wall_clear() {}
     #[allow(clippy::too_many_arguments)]
     pub(super) unsafe fn host_rewind_raycast(
         _: i32,
@@ -631,6 +727,123 @@ pub fn rewind_raycast(
         distance: f32::from_bits(out[2]),
         point: [out[3], out[4], out[5]].map(f32::from_bits),
     })
+}
+
+/// What a swept ray or ball met first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Impact {
+    Entity(RewindHit),
+    /// The distance travelled and where the ray, or the ball's centre, then is.
+    Wall { distance: f32, point: [f32; 3] },
+}
+
+fn hit_from(record: &[u32]) -> RewindHit {
+    RewindHit {
+        entity_id: record[0] as i32,
+        part: record[1] as i32,
+        distance: f32::from_bits(record[2]),
+        point: [record[3], record[4], record[5]].map(f32::from_bits),
+    }
+}
+
+/// [`rewind_raycast`] with a ball of `radius` (`0` for a ray), also saying when a
+/// wall came first. For a projectile, call it each tick over the step it takes,
+/// with shooter `0`.
+pub fn rewind_sweep(
+    shooter: i32,
+    origin: [f32; 3],
+    direction: [f32; 3],
+    max_distance: f32,
+    radius: f32,
+    ignore: i32,
+) -> Option<Impact> {
+    let [ox, oy, oz] = origin;
+    let [dx, dy, dz] = direction;
+    let mut out = [0u32; 7];
+    let kind = unsafe {
+        host_rewind_sweep(
+            shooter,
+            ox,
+            oy,
+            oz,
+            dx,
+            dy,
+            dz,
+            max_distance,
+            radius,
+            ignore,
+            out.as_mut_ptr(),
+        )
+    };
+    let hit = hit_from(&out[1..]);
+    match kind {
+        1 => Some(Impact::Entity(hit)),
+        2 => Some(Impact::Wall {
+            distance: hit.distance,
+            point: hit.point,
+        }),
+        _ => None,
+    }
+}
+
+/// Most entities one [`rewind_blast`] reports.
+pub const MAX_BLAST_HITS: usize = 128;
+
+/// Everything within `radius` of `center`, nearest first, with every entity where
+/// `shooter` saw it (`0`: where it is now). With `walls_shield`, parts behind a
+/// wall are spared.
+pub fn rewind_blast(
+    shooter: i32,
+    center: [f32; 3],
+    radius: f32,
+    ignore: i32,
+    walls_shield: bool,
+) -> Vec<RewindHit> {
+    let [x, y, z] = center;
+    let mut out = vec![0u32; MAX_BLAST_HITS * 6];
+    let count = unsafe {
+        host_rewind_blast(
+            shooter,
+            x,
+            y,
+            z,
+            radius,
+            ignore,
+            walls_shield as i32,
+            out.as_mut_ptr(),
+            MAX_BLAST_HITS as i32,
+        )
+    };
+    let count = usize::try_from(count).unwrap_or(0).min(MAX_BLAST_HITS);
+    let records = out.as_chunks::<6>().0.iter();
+    records.take(count).map(|record| hit_from(record)).collect()
+}
+
+/// A wall that stops rays, projectiles and blasts, placed in the world. A box is
+/// turned by `rotation` (a quaternion) about its centre; other shapes ignore it.
+pub fn add_wall(shape: HitShape, rotation: [f32; 4]) {
+    let [qx, qy, qz, qw] = rotation;
+    unsafe {
+        match shape {
+            HitShape::Sphere {
+                center: [x, y, z],
+                radius,
+            } => host_wall_sphere(x, y, z, radius),
+            HitShape::Box {
+                center: [x, y, z],
+                half: [hx, hy, hz],
+            } => host_wall_box(x, y, z, hx, hy, hz, qx, qy, qz, qw),
+            HitShape::Capsule {
+                a: [ax, ay, az],
+                b: [bx, by, bz],
+                radius,
+            } => host_wall_capsule(ax, ay, az, bx, by, bz, radius),
+        }
+    }
+}
+
+pub fn clear_walls() {
+    unsafe { host_wall_clear() };
 }
 
 #[inline]

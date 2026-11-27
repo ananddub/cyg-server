@@ -1,7 +1,7 @@
 //! Reliable datagram ARQ shared by the server and the client core: 32-packet
 //! `AckFrame` bitfield, send window, adaptive RTO with backoff, and deduplication.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use bytes::{Bytes, BytesMut};
 
@@ -333,6 +333,72 @@ impl ReliableUdpState {
 
     pub fn backlog_count(&self) -> usize {
         self.backlog.len()
+    }
+}
+
+/// A missing packet that has not arrived for this long never will: the sender
+/// gives up sooner.
+const GAP_TIMEOUT_MS: u64 = 8_000;
+
+/// Hands reliable packets on in the order they were sent. Give it each packet
+/// once, after [`ReliableUdpState::on_receive`] found it new.
+pub struct ReorderBuffer {
+    /// Packets that arrived ahead of a missing one.
+    held: BTreeMap<u16, Bytes>,
+    /// Next sequence to hand on; a sender starts at 1.
+    expected: u16,
+    /// Since when the next packet has been missing.
+    waiting_since: u64,
+}
+
+impl Default for ReorderBuffer {
+    fn default() -> Self {
+        Self {
+            held: BTreeMap::new(),
+            expected: 1,
+            waiting_since: 0,
+        }
+    }
+}
+
+impl ReorderBuffer {
+    /// Take packet `seq` and return those that may now be handled, oldest first.
+    pub fn push(&mut self, seq: u16, packet: Bytes, now_ms: u64) -> Vec<Bytes> {
+        let ahead = seq.wrapping_sub(self.expected);
+        // Given up on already.
+        if ahead >= u16::MAX / 2 {
+            return Vec::new();
+        }
+        if ahead >= SEND_WINDOW * 2 {
+            // The sender is elsewhere in its sequence than we thought.
+            self.held.clear();
+            self.expected = seq;
+        }
+        if self.held.is_empty() {
+            self.waiting_since = now_ms;
+        }
+        self.held.insert(seq, packet);
+        let mut ready = Vec::new();
+        loop {
+            while let Some(next) = self.held.remove(&self.expected) {
+                self.expected = self.expected.wrapping_add(1);
+                self.waiting_since = now_ms;
+                ready.push(next);
+            }
+            // A sender cannot be a whole window past a packet it still means to
+            // deliver, nor still be retrying one after this long.
+            let hopeless = self.held.len() >= usize::from(SEND_WINDOW)
+                || now_ms.saturating_sub(self.waiting_since) >= GAP_TIMEOUT_MS;
+            let oldest = self
+                .held
+                .keys()
+                .copied()
+                .min_by_key(|held| held.wrapping_sub(self.expected));
+            match oldest {
+                Some(oldest) if hopeless => self.expected = oldest,
+                _ => return ready,
+            }
+        }
     }
 }
 

@@ -3,7 +3,8 @@ use crate::abi::{
     rewind_at_rtt, rewind_record, rewind_remove, rewind_sample, room_id, set_view_delay,
 };
 use crate::abi::{
-    HitShape, RewindHit, add_hitbox, clear_hitboxes, rewind_raycast, rewind_record_pose,
+    HitShape, Impact, RewindHit, add_hitbox, add_wall, clear_hitboxes, clear_walls,
+    rewind_blast, rewind_raycast, rewind_record_pose, rewind_sweep,
 };
 use crate::ctx::{NavCtx, NetCtx, Physics2dCtx, Physics3dCtx, Spatial2dCtx, Spatial3dCtx, VoiceCtx};
 
@@ -152,6 +153,45 @@ impl RoomContext {
         ignore: i32,
     ) -> Option<RewindHit> {
         rewind_raycast(shooter, origin, direction, max_distance, ignore)
+    }
+
+    /// [`Self::rewind_raycast`] with a ball of `radius`, also saying when a wall
+    /// came first; use it each tick for a projectile (shooter `0`).
+    #[inline]
+    pub fn rewind_sweep(
+        &self,
+        shooter: i32,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        max_distance: f32,
+        radius: f32,
+        ignore: i32,
+    ) -> Option<Impact> {
+        rewind_sweep(shooter, origin, direction, max_distance, radius, ignore)
+    }
+
+    /// Everything an explosion reaches, nearest first.
+    #[inline]
+    pub fn rewind_blast(
+        &self,
+        shooter: i32,
+        center: [f32; 3],
+        radius: f32,
+        ignore: i32,
+        walls_shield: bool,
+    ) -> Vec<RewindHit> {
+        rewind_blast(shooter, center, radius, ignore, walls_shield)
+    }
+
+    /// Part of the world that stops rays, projectiles and blasts.
+    #[inline]
+    pub fn add_wall(&self, shape: HitShape, rotation: [f32; 4]) {
+        add_wall(shape, rotation);
+    }
+
+    #[inline]
+    pub fn clear_walls(&self) {
+        clear_walls();
     }
 
     #[inline]

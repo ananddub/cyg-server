@@ -1,12 +1,13 @@
 use std::collections::VecDeque;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Instant;
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use engine_bus::{Bus, FrameKind, OutFrame, PeerId, SeatClaim, SimCommand, Via};
 use engine_manager::RoomRegistry;
 use engine_net::{MioPoller, MioWsConn, QuicEngine, ReliableUdpState, WebRtcPeer};
-use engine_webrtc_protocol::{FragmentAssembler, HEARTBEAT_NONCE};
+use engine_webrtc_protocol::secure::{Accepted, SecureLink};
+use engine_webrtc_protocol::{FragmentAssembler, HEARTBEAT_NONCE, ReorderBuffer, encode_close};
 use engine_webrtc_protocol::state::tag;
 use quinn_proto::ConnectionHandle;
 use rustc_hash::FxHashMap;
@@ -33,6 +34,9 @@ const UNBOUND_IDLE_TIMEOUT_MS: u64 = 10_000;
 const PROBE_GIVE_UP_MS: u64 = 10_000;
 /// Minimum spacing of round-trip reports to the simulation per peer.
 const RTT_REPORT_INTERVAL_MS: u64 = 250;
+/// Unfinished encrypted UDP handshakes kept at once, and for how long.
+const MAX_HANDSHAKES: usize = 4_096;
+const HANDSHAKE_TTL_MS: u64 = 10_000;
 /// How long a kicked address is ignored.
 const KICK_BAN_MS: u64 = 5_000;
 /// WebSocket close code for a removed player; clients must not reconnect.
@@ -48,6 +52,10 @@ pub(crate) struct PeerEntry {
     pub bound_player: Option<i64>,
     pub room_override: Option<SmolStr>,
     pub seat: SeatClaim,
+    /// The address this connection counts against, if addresses are limited.
+    pub address: Option<IpAddr>,
+    /// Raw UDP only: the connection is encrypted.
+    pub secure: Option<Box<SecureLink>>,
     /// WebSocket only: the handshake passed admission.
     pub ws_admitted: bool,
     /// The client said goodbye, so its seat is not held.
@@ -70,6 +78,8 @@ pub(crate) struct PeerEntry {
     pub voice_in_window: u32,
     pub reliable_udp: Option<ReliableUdpState>,
     pub frag_assembler: Option<FragmentAssembler>,
+    /// Raw UDP: reliable packets waiting for an earlier one.
+    pub reorder: Option<Box<ReorderBuffer>>,
     pub webrtc: Option<WebRtcPeer>,
     pub ws: Option<MioWsConn>,
 }
@@ -111,6 +121,12 @@ impl RttFilter {
     }
 }
 
+/// An encrypted UDP client that has been answered but not heard from again.
+pub(crate) struct Handshake {
+    pub accepted: Accepted,
+    pub expires_ms: u64,
+}
+
 pub(crate) struct NetState {
     pub peers: SlotMap<PeerKey, PeerEntry>,
     pub peer_keys: FxHashMap<PeerId, PeerKey>,
@@ -131,12 +147,15 @@ pub(crate) struct NetState {
     pub quic_closing: Vec<ConnectionHandle>,
     /// Peers that sent a goodbye frame and await removal.
     pub departing: Vec<PeerKey>,
-    /// Close notices still to be sent to raw UDP peers.
-    pub farewells: Vec<(SocketAddr, u16)>,
+    /// Close notices still to be sent to raw UDP peers, ready for the wire.
+    pub farewells: Vec<(SocketAddr, Bytes)>,
+    pub handshakes: FxHashMap<SocketAddr, Handshake>,
     /// Rooms whose claimed reservation will never be turned into a seat.
     pub orphaned_reservations: Vec<SmolStr>,
     next_connection: u64,
     next_probe: u64,
+    /// Connections held by each limited address.
+    addresses: FxHashMap<IpAddr, u32>,
 }
 
 impl NetState {
@@ -163,9 +182,11 @@ impl NetState {
             quic_closing: Vec::new(),
             departing: Vec::new(),
             farewells: Vec::new(),
+            handshakes: FxHashMap::default(),
             orphaned_reservations: Vec::new(),
             next_connection: 0,
             next_probe: 0,
+            addresses: FxHashMap::default(),
         }
     }
 
@@ -178,6 +199,41 @@ impl NetState {
     #[inline]
     pub fn is_full(&self) -> bool {
         self.peers.len() >= self.options.max_peers
+    }
+
+    /// Whether another connection from `address` is within its limit.
+    pub fn may_connect(&self, address: IpAddr) -> bool {
+        let limit = self.options.limits.connections_per_ip;
+        limit == 0
+            || self
+                .options
+                .limits
+                .counted_address(address)
+                .and_then(|counted| self.addresses.get(&counted))
+                .is_none_or(|&held| held < limit)
+    }
+
+    /// Count a new peer against its address, until it is evicted.
+    pub fn count_address(&mut self, key: PeerKey, address: IpAddr) {
+        let Some(counted) = self.options.limits.counted_address(address) else {
+            return;
+        };
+        let Some(entry) = self.peers.get_mut(key) else {
+            return;
+        };
+        if entry.address.is_none() {
+            entry.address = Some(counted);
+            *self.addresses.entry(counted).or_default() += 1;
+        }
+    }
+
+    fn release_address(&mut self, address: IpAddr) {
+        if let Some(held) = self.addresses.get_mut(&address) {
+            *held -= 1;
+            if *held == 0 {
+                self.addresses.remove(&address);
+            }
+        }
     }
 
     #[inline]
@@ -204,6 +260,8 @@ impl NetState {
             bound_player: None,
             room_override: None,
             seat: SeatClaim::Open,
+            address: None,
+            secure: None,
             ws_admitted: false,
             leaving: false,
             heartbeats: false,
@@ -220,6 +278,7 @@ impl NetState {
             voice_in_window: 0,
             reliable_udp: None,
             frag_assembler: None,
+            reorder: None,
             webrtc: None,
             ws: None,
         });
@@ -301,6 +360,7 @@ impl NetState {
         if self.pending.is_empty() {
             return refused;
         }
+        let tick_rate = self.options.tick_rate;
         let waiting = std::mem::take(&mut self.pending);
         for key in waiting {
             let Some(entry) = self.peers.get_mut(key) else {
@@ -318,6 +378,7 @@ impl NetState {
                     if matches!(entry.route, PeerRoute::Ws) || entry.seat != SeatClaim::Open {
                         let mut joined = vec![tag::JOINED];
                         joined.extend_from_slice(&(pid as i32).to_le_bytes());
+                        joined.extend_from_slice(&tick_rate.to_le_bytes());
                         bus.send_delta(OutFrame {
                             peer_id: entry.peer_id.clone(),
                             kind: FrameKind::Reliable,
@@ -333,15 +394,15 @@ impl NetState {
                     entry.pending_bind = None;
                     entry.queued.clear();
                     entry.refused_until = now_ms.saturating_add(REFUSED_RETRY_MS);
-                    if let PeerRoute::Udp(addr) = entry.route
-                        && entry.seat != SeatClaim::Open
-                    {
-                        self.farewells.push((addr, CLOSE_REFUSED));
-                    }
+                    let tell = matches!(entry.route, PeerRoute::Udp(_))
+                        && entry.seat != SeatClaim::Open;
                     // The ticket is spent; a retry competes for an open seat.
                     entry.seat = SeatClaim::Open;
                     if matches!(entry.route, PeerRoute::Ws) {
                         refused.push(key);
+                    }
+                    if tell {
+                        self.notify(key, CLOSE_REFUSED);
                     }
                 }
             }
@@ -440,9 +501,40 @@ impl NetState {
 
     /// Tell a raw UDP peer why it is being dropped.
     pub fn notify(&mut self, key: PeerKey, code: u16) {
-        if let Some(PeerRoute::Udp(addr)) = self.peers.get(key).map(|e| e.route) {
-            self.farewells.push((addr, code));
+        let Some(PeerRoute::Udp(addr)) = self.peers.get(key).map(|e| e.route) else {
+            return;
+        };
+        let notice = encode_close(code, &mut BytesMut::new());
+        if let Some(notice) = self.sealed(key, notice) {
+            self.farewells.push((addr, notice));
         }
+    }
+
+    /// `frame` as it goes to this raw UDP peer: sealed if the connection is
+    /// encrypted.
+    pub fn sealed(&mut self, key: PeerKey, frame: Bytes) -> Option<Bytes> {
+        match self.peers.get_mut(key)?.secure.as_mut() {
+            Some(link) => link.seal(&frame).map(Bytes::from),
+            None => Some(frame),
+        }
+    }
+
+    /// Remember an answered handshake until the client's first packet.
+    pub fn await_client(&mut self, remote: SocketAddr, accepted: Accepted, now_ms: u64) {
+        if self.handshakes.len() >= MAX_HANDSHAKES && !self.handshakes.contains_key(&remote) {
+            self.handshakes.retain(|_, h| h.expires_ms > now_ms);
+            if self.handshakes.len() >= MAX_HANDSHAKES {
+                return;
+            }
+        }
+        let expires_ms = now_ms.saturating_add(HANDSHAKE_TTL_MS);
+        self.handshakes.insert(
+            remote,
+            Handshake {
+                accepted,
+                expires_ms,
+            },
+        );
     }
 
     pub fn evict_peer(&mut self, key: PeerKey, bus: &Bus, poller: Option<&mut MioPoller>) {
@@ -450,6 +542,9 @@ impl NetState {
             return;
         };
         self.peer_keys.remove(&entry.peer_id);
+        if let Some(address) = entry.address {
+            self.release_address(address);
+        }
         if entry.reliable_udp.is_some() {
             self.reliable_count = self.reliable_count.saturating_sub(1);
         }
@@ -617,6 +712,7 @@ impl NetState {
         mut poller: Option<&mut MioPoller>,
     ) {
         self.banned.retain(|_, until| *until > now_ms);
+        self.handshakes.retain(|_, h| h.expires_ms > now_ms);
         if self.peers.is_empty() {
             return;
         }

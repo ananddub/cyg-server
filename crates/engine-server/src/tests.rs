@@ -326,6 +326,7 @@ fn ws_fallback_delta_routing_and_webrtc_ctrl_channel() {
         .send(crate::net::WebRtcControl::Offer {
             peer_id: "rtc_1".into(),
             sdp: "not-a-valid-sdp".into(),
+            address: None,
             reply: reply_tx,
         })
         .unwrap();
@@ -413,6 +414,10 @@ fn builtin_relay_queue_and_lobby_rooms_work_without_wasm() {
         }
     }
     assert_eq!(matched.len(), 2);
+    // Match seats come with a key for encrypted UDP.
+    assert!(matched.iter().all(|f| {
+        f.bytes.windows(13).any(|w| w == b"udpCredential")
+    }));
     assert!(
         matched
             .iter()

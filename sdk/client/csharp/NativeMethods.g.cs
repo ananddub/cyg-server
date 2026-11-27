@@ -85,6 +85,27 @@ namespace Cyg.Native
         internal static extern int cyg_client_command(ClientState* ptr, byte* data_ptr, int data_len, byte* out_ptr, int out_cap);
 
         /// <summary>
+        ///  The latest commands again, if they are overdue for an acknowledgement; call
+        ///  it regularly with a local clock and send what it writes. Returns the frame's
+        ///  length, `0` if nothing is due, or `-length` if the buffer is too small.
+        ///  Hosts using `cyg_client_poll` need not.
+        ///
+        ///  # Safety
+        ///  `ptr` must come from `cyg_client_new` and `out_ptr` hold `out_cap` bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_resend_commands", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_resend_commands(ClientState* ptr, double now_ms, byte* out_ptr, int out_cap);
+
+        /// <summary>
+        ///  The server's ticks a second, told when the seat was given; `0` if unknown.
+        ///
+        ///  # Safety
+        ///  `ptr` must come from `cyg_client_new` or be null.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_tick_rate", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern uint cyg_client_tick_rate(ClientState* ptr);
+
+        /// <summary>
         ///  Add the next command and send it; returns its number, `0` if it was not sent.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "cyg_client_send_command", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
@@ -207,12 +228,32 @@ namespace Cyg.Native
         internal static extern int cyg_client_join_udp(ClientState* ptr, byte* addr_ptr, int addr_len, byte* token_ptr, int token_len, int reconnect, uint max_retries, uint min_delay_ms, uint max_delay_ms, uint ping_interval_ms, uint ping_timeout_ms);
 
         /// <summary>
+        ///  `cyg_client_join_udp`, encrypted: pass the reservation's `udpCredential`,
+        ///  fetched over HTTPS, instead of the seat token.
+        ///
+        ///  # Safety
+        ///  `ptr` must come from `cyg_client_new`; each pointer must have its length.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_join_udp_secure", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_join_udp_secure(ClientState* ptr, byte* addr_ptr, int addr_len, byte* credential_ptr, int credential_len, int reconnect, uint max_retries, uint min_delay_ms, uint max_delay_ms, uint ping_interval_ms, uint ping_timeout_ms);
+
+        /// <summary>
         ///  Like `cyg_client_join_udp` over a WebSocket: `url` is a `ws://` seat address
         ///  with its token (see `cyg_client_seat_url`). Returns `1` if the attempt
         ///  started, without waiting for the connection.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "cyg_client_join_ws", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int cyg_client_join_ws(ClientState* ptr, byte* url_ptr, int url_len, int reconnect, uint max_retries, uint min_delay_ms, uint max_delay_ms, uint ping_interval_ms, uint ping_timeout_ms);
+
+        /// <summary>
+        ///  Also accept `wss://` servers certified by the PEM certificates given, such as
+        ///  a self-signed one. Returns `0` if there is no usable certificate.
+        ///
+        ///  # Safety
+        ///  `ptr` must come from `cyg_client_new` and `pem_ptr` point to `pem_len` bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_trust_certificate", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_trust_certificate(ClientState* ptr, byte* pem_ptr, int pem_len);
 
         /// <summary>
         ///  Predict `entity_id`; name its fields with `cyg_client_predict_field`.
@@ -253,6 +294,16 @@ namespace Cyg.Native
         /// </summary>
         [DllImport(__DllName, EntryPoint = "cyg_client_prediction_view", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int cyg_client_prediction_view(ClientState* ptr, float dt, float rate, float* out_ptr, int out_cap);
+
+        /// <summary>
+        ///  `cyg_client_prediction_view`, drawn `part` (`0` to `1`) of a client tick after
+        ///  the last command, between the prediction before it and after it.
+        ///
+        ///  # Safety
+        ///  `ptr` must come from `cyg_client_new` and `out_ptr` hold `out_cap` floats.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_prediction_view_between", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_prediction_view_between(ClientState* ptr, float dt, float rate, float part, float* out_ptr, int out_cap);
 
         [DllImport(__DllName, EntryPoint = "cyg_client_predict_input", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern void cyg_client_predict_input(ClientState* ptr, uint seq, float dx, float dy, float dz, float dt);
@@ -371,6 +422,16 @@ namespace Cyg.Native
 
         [DllImport(__DllName, EntryPoint = "cyg_client_set_interpolation", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern void cyg_client_set_interpolation(ClientState* ptr, double delay_ms, double max_extrapolation_ms);
+
+        /// <summary>
+        ///  With `curved` not `0`, smoothed values follow curves between updates instead
+        ///  of straight lines.
+        ///
+        ///  # Safety
+        ///  `ptr` must come from `cyg_client_new`.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_set_interpolation_curve", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_set_interpolation_curve(ClientState* ptr, int curved);
 
         /// <summary>
         ///  The server time to draw at local time `now_ms`, or `-1` if not yet known.

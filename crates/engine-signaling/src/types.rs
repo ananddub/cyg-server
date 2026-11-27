@@ -1,8 +1,24 @@
 //! Signaling message schemas and error types.
 
+use std::net::SocketAddr;
+
+use axum::extract::connect_info::Connected;
+use axum::serve::IncomingStream;
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 use thiserror::Error;
+use tokio::net::TcpListener;
+
+/// Where a request came from, for servers that pass it to the router (axum's
+/// `into_make_service_with_connect_info`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientAddr(pub SocketAddr);
+
+impl Connected<IncomingStream<'_, TcpListener>> for ClientAddr {
+    fn connect_info(stream: IncomingStream<'_, TcpListener>) -> Self {
+        Self(*stream.remote_addr())
+    }
+}
 
 pub type PeerId = SmolStr;
 pub type RoomId = SmolStr;
@@ -35,6 +51,9 @@ pub enum SignalError {
 
     #[error("too many signaling peers")]
     TooManyPeers,
+
+    #[error("too many signaling connections from this address")]
+    TooManyFromAddress,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

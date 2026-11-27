@@ -2,6 +2,7 @@
 
 pub mod error;
 pub mod quic;
+pub mod tls;
 pub mod udp;
 pub mod webrtc;
 pub mod ws_mio;
@@ -10,6 +11,7 @@ pub use error::NetError;
 pub use quic::{
     QUIC_MAX_STREAM_MESSAGE, QuicEngine, QuicEvent, generate_self_signed_server_config,
 };
+pub use tls::{ServerStream, load_tls};
 pub use udp::{MioPoller, MioUdpTransport, RecvMeta, ReliableUdpState, UDP_TOKEN};
 pub use webrtc::{WebRtcPeer, candidate_addr};
 pub use ws_mio::{

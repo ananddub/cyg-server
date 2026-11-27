@@ -68,6 +68,22 @@ impl ClientState {
         !out.is_empty()
     }
 
+    /// [`Self::prediction_view`] drawn `part` of a client tick after the last
+    /// command (see [`Predictor::view_between`]).
+    pub fn prediction_view_between(
+        &mut self,
+        dt: f32,
+        rate: f32,
+        part: f32,
+        out: &mut Vec<f32>,
+    ) -> bool {
+        let Some(predictor) = self.predictor.as_mut() else {
+            return false;
+        };
+        predictor.view_between(dt, rate, part, out);
+        !out.is_empty()
+    }
+
     /// Rebuild the prediction if newer server values have arrived.
     pub fn replay_prediction(&mut self, mut step: impl FnMut(&mut [f32], &[u8])) {
         let Some((server, revision)) = self.prediction_server() else {

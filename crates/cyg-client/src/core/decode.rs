@@ -132,6 +132,12 @@ impl ClientState {
                 if let Some(id) = body.get(1..5).and_then(|b| b.try_into().ok()) {
                     // Rooms without synced state send no snapshot.
                     self.finish_resync();
+                    // Older servers do not say.
+                    self.tick_rate = body
+                        .get(5..7)
+                        .and_then(|b| b.try_into().ok())
+                        .map(u16::from_le_bytes)
+                        .filter(|&rate| rate > 0);
                     self.session.joined();
                     self.push_event(ClientEvent::Joined {
                         player_id: i32::from_le_bytes(id),

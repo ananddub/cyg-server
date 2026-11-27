@@ -16,6 +16,7 @@ use engine_manager::{
     RoomEvent, RoomListingMeta, RoomRegistry, ThreadState, ThreadSupervisor, TickTelemetry,
 };
 use engine_wasm::{WasmPreInstance, WasmRoom, WasmRuntime};
+use engine_webrtc_protocol::secure::UdpSecret;
 use engine_webrtc_protocol::decode_commands;
 use engine_webrtc_protocol::state::tag;
 use rustc_hash::FxHashMap;
@@ -38,6 +39,8 @@ pub struct SimLoopCtx {
     pub wasm: Arc<WasmRuntime>,
     pub telemetry: Arc<TickTelemetry>,
     pub default_module_key: Option<String>,
+    /// For the credentials of seats the simulation hands out itself.
+    pub udp_secret: Option<UdpSecret>,
 }
 
 struct PeerBinding {
@@ -650,7 +653,7 @@ impl SimState {
 
     fn step_rooms(&mut self, ctx: &SimLoopCtx, tick: u64, dt: f32, now_ms: u64) {
         for br in self.builtin_rooms.values_mut() {
-            br.on_tick(&ctx.bus, &ctx.rooms, tick);
+            br.on_tick(&ctx.bus, &ctx.rooms, ctx.udp_secret, tick);
         }
         let mut kicked_all: SmallVec<[(SmolStr, i32); 4]> = SmallVec::new();
         let mut crashed: SmallVec<[SmolStr; 2]> = SmallVec::new();

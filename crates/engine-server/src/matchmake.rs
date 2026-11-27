@@ -1,22 +1,25 @@
 //! Colyseus-style HTTP `/matchmake` router (`joinOrCreate`, `create`, `join`, `rooms`).
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use engine_bus::clock::mono_ns;
-use engine_config::{AuthConfig, RoomVariantDef};
+use engine_config::{AuthConfig, LimitsConfig, RoomVariantDef};
 use engine_manager::{
     RoomEvent, RoomMeta, RoomRegistry, RoomSummary, TickTelemetry, is_valid_room_name,
     random_room_id,
 };
+use engine_signaling::ClientAddr;
+use engine_webrtc_protocol::secure::UdpSecret;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::sync::broadcast;
@@ -30,6 +33,8 @@ const DEFAULT_CREATE_RPS: u32 = 100;
 const DEFAULT_CREATE_BURST: u32 = 200;
 /// Largest join options body.
 const MAX_OPTIONS_BYTES: usize = 4 * 1024;
+/// Addresses whose request rate is remembered; beyond it the quiet are forgotten.
+const MAX_TRACKED_ADDRESSES: usize = 16 * 1024;
 
 #[derive(Default)]
 struct LobbyLog {
@@ -37,7 +42,7 @@ struct LobbyLog {
     events: VecDeque<(u64, RoomEvent)>,
 }
 
-/// Token bucket limiting unauthenticated room creation.
+/// Token bucket, limiting room creation and each address's requests.
 struct CreateLimiter {
     tokens: f64,
     rate: f64,
@@ -55,16 +60,52 @@ impl CreateLimiter {
         }
     }
 
-    fn try_take(&mut self) -> bool {
+    fn refill(&mut self) {
         let now = Instant::now();
         let gained = now.duration_since(self.refilled).as_secs_f64() * self.rate;
         self.tokens = (self.tokens + gained).min(self.burst);
         self.refilled = now;
+    }
+
+    fn try_take(&mut self) -> bool {
+        self.refill();
         if self.tokens < 1.0 {
             return false;
         }
         self.tokens -= 1.0;
         true
+    }
+}
+
+/// The request rate of each address.
+#[derive(Default)]
+struct AddressLimiter {
+    limits: LimitsConfig,
+    buckets: Mutex<HashMap<IpAddr, CreateLimiter>>,
+}
+
+impl AddressLimiter {
+    fn allows(&self, address: IpAddr) -> bool {
+        let rate = self.limits.matchmake_per_ip_per_second;
+        let Some(address) = self.limits.counted_address(address).filter(|_| rate > 0) else {
+            return true;
+        };
+        let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+        if buckets.len() >= MAX_TRACKED_ADDRESSES && !buckets.contains_key(&address) {
+            // A full bucket remembers nothing worth keeping.
+            buckets.retain(|_, bucket| {
+                bucket.refill();
+                bucket.tokens < bucket.burst
+            });
+            if buckets.len() >= MAX_TRACKED_ADDRESSES {
+                return false;
+            }
+        }
+        let burst = self.limits.matchmake_burst_per_ip.max(1);
+        buckets
+            .entry(address)
+            .or_insert_with(|| CreateLimiter::new(rate, burst))
+            .try_take()
     }
 }
 
@@ -75,9 +116,11 @@ pub struct MatchmakeState {
     pub ws_port: u16,
     /// `0` if the server did not say.
     pub udp_port: u16,
+    udp_secret: Option<UdpSecret>,
     lobby_tx: broadcast::Sender<(u64, RoomEvent)>,
     lobby_log: Arc<Mutex<LobbyLog>>,
     create_limit: Arc<Mutex<CreateLimiter>>,
+    address_limit: Arc<AddressLimiter>,
     telemetry: Option<Arc<TickTelemetry>>,
     room_types: Arc<BTreeMap<String, RoomVariantDef>>,
     auth: Arc<AuthConfig>,
@@ -112,12 +155,14 @@ impl MatchmakeState {
             default_max_clients,
             ws_port,
             udp_port: 0,
+            udp_secret: None,
             lobby_tx,
             lobby_log,
             create_limit: Arc::new(Mutex::new(CreateLimiter::new(
                 DEFAULT_CREATE_RPS,
                 DEFAULT_CREATE_BURST,
             ))),
+            address_limit: Arc::default(),
             telemetry: None,
             room_types: Arc::default(),
             auth: Arc::default(),
@@ -149,9 +194,25 @@ impl MatchmakeState {
         self
     }
 
+    /// Limit each address's matchmaking requests. Addresses are known only if the
+    /// router is served with `into_make_service_with_connect_info::<ClientAddr>`.
+    pub fn with_address_limits(mut self, limits: LimitsConfig) -> Self {
+        self.address_limit = Arc::new(AddressLimiter {
+            limits,
+            buckets: Mutex::default(),
+        });
+        self
+    }
+
     /// Tell native clients which UDP port their seat is on.
     pub fn with_udp_port(mut self, udp_port: u16) -> Self {
         self.udp_port = udp_port;
+        self
+    }
+
+    /// Give each seat a credential for encrypted UDP.
+    pub fn with_udp_secret(mut self, secret: UdpSecret) -> Self {
+        self.udp_secret = Some(secret);
         self
     }
 
@@ -181,6 +242,9 @@ struct SeatReservation {
     ws_path: String,
     reserved: bool,
     seat_token: String,
+    /// For encrypted UDP; only worth anything if it travelled over HTTPS.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    udp_credential: Option<String>,
     expires_ms: u64,
 }
 
@@ -364,6 +428,7 @@ impl MatchmakeState {
             ws_path: format!("/ws/{room_id}"),
             reserved: true,
             seat_token: ticket.token.to_string(),
+            udp_credential: self.udp_secret.and_then(|s| s.issue(&ticket.token)),
             expires_ms: ticket.expires_ms,
         })
     }
@@ -479,6 +544,24 @@ async fn handle_matchmake(
         Ok(seat) => (StatusCode::OK, Json(seat)).into_response(),
         Err(refusal) => refusal.into_response(),
     }
+}
+
+/// Refuse matchmaking requests from an address that makes too many.
+async fn limit_address(
+    State(limiter): State<Arc<AddressLimiter>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let address = request
+        .extensions()
+        .get::<ConnectInfo<ClientAddr>>()
+        .map(|ConnectInfo(ClientAddr(addr))| addr.ip());
+    if request.uri().path().starts_with("/matchmake/")
+        && address.is_some_and(|ip| !limiter.allows(ip))
+    {
+        return (StatusCode::TOO_MANY_REQUESTS, "too many requests").into_response();
+    }
+    next.run(request).await
 }
 
 /// CORS headers for browser clients, including preflight requests.
@@ -638,6 +721,7 @@ async fn metrics(State(state): State<MatchmakeState>) -> String {
 
 pub fn matchmake_router(state: MatchmakeState) -> Router {
     let origins = state.cors_origins.clone();
+    let limiter = state.address_limit.clone();
     Router::new()
         .route("/readyz", get(readyz))
         .route("/metrics", get(metrics))
@@ -645,6 +729,8 @@ pub fn matchmake_router(state: MatchmakeState) -> Router {
         .route("/matchmake/consume/{token}", post(consume_seat))
         .route("/matchmake/rooms", get(list_rooms))
         .route("/matchmake/lobby/events", get(lobby_poll_event))
+        .layer(middleware::from_fn_with_state(limiter, limit_address))
+        // Outermost, so refusals are readable by browsers too.
         .layer(middleware::from_fn_with_state(origins, cors))
         .with_state(state)
 }

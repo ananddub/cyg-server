@@ -72,14 +72,18 @@ fn handle_quic_events(
     for ev in events {
         match ev {
             QuicEvent::Connected(handle) => {
-                if state.is_full() {
+                let address = q.remote_address(handle).map(|remote| remote.ip());
+                if state.is_full() || address.is_some_and(|ip| !state.may_connect(ip)) {
                     q.close(handle, now);
                     continue;
                 }
                 // Handles are recycled by quinn; identities must not be.
                 let peer_id = PeerId::from(format!("quic_{}", state.next_connection_id()));
                 info!(%peer_id, ?handle, "QUIC peer connected");
-                state.insert_peer(peer_id, PeerRoute::Quic(handle), now_ms);
+                let key = state.insert_peer(peer_id, PeerRoute::Quic(handle), now_ms);
+                if let Some(ip) = address {
+                    state.count_address(key, ip);
+                }
             }
             QuicEvent::Lost(handle, reason) => {
                 warn!(?handle, ?reason, "QUIC peer connection lost");

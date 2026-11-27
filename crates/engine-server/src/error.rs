@@ -19,6 +19,12 @@ pub enum ServerError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
+    #[error("the system has no randomness for keys")]
+    NoRandomness,
+
+    #[error("tls needs both tls.cert_file and tls.key_file")]
+    TlsIncomplete,
+
     #[error("auth.required needs auth.jwt_secret")]
     AuthSecretMissing,
 

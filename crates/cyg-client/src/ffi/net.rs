@@ -122,6 +122,42 @@ pub unsafe extern "C" fn cyg_client_join_udp(
     i32::from(st.join_udp(addr, token, policy, heartbeat).is_ok())
 }
 
+/// `cyg_client_join_udp`, encrypted: pass the reservation's `udpCredential`,
+/// fetched over HTTPS, instead of the seat token.
+///
+/// # Safety
+/// `ptr` must come from `cyg_client_new`; each pointer must have its length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_join_udp_secure(
+    ptr: *mut ClientState,
+    addr_ptr: *const u8,
+    addr_len: i32,
+    credential_ptr: *const u8,
+    credential_len: i32,
+    reconnect: i32,
+    max_retries: u32,
+    min_delay_ms: u32,
+    max_delay_ms: u32,
+    ping_interval_ms: u32,
+    ping_timeout_ms: u32,
+) -> i32 {
+    let Some(st) = (unsafe { ptr.as_mut() }) else {
+        return 0;
+    };
+    let (Ok(addr), Ok(credential)) = (
+        std::str::from_utf8(unsafe { read_slice(addr_ptr, addr_len) }),
+        std::str::from_utf8(unsafe { read_slice(credential_ptr, credential_len) }),
+    ) else {
+        return 0;
+    };
+    let policy = policy(reconnect, max_retries, min_delay_ms, max_delay_ms);
+    let heartbeat = heartbeat(ping_interval_ms, ping_timeout_ms);
+    i32::from(
+        st.join_udp_secure(addr, credential, policy, heartbeat)
+            .is_ok(),
+    )
+}
+
 /// Like `cyg_client_join_udp` over a WebSocket: `url` is a `ws://` seat address
 /// with its token (see `cyg_client_seat_url`). Returns `1` if the attempt
 /// started, without waiting for the connection.
@@ -147,6 +183,24 @@ pub unsafe extern "C" fn cyg_client_join_ws(
     let policy = policy(reconnect, max_retries, min_delay_ms, max_delay_ms);
     let heartbeat = heartbeat(ping_interval_ms, ping_timeout_ms);
     i32::from(st.join_ws(url, policy, heartbeat).is_ok())
+}
+
+/// Also accept `wss://` servers certified by the PEM certificates given, such as
+/// a self-signed one. Returns `0` if there is no usable certificate.
+///
+/// # Safety
+/// `ptr` must come from `cyg_client_new` and `pem_ptr` point to `pem_len` bytes.
+#[cfg(feature = "tls")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_trust_certificate(
+    ptr: *mut ClientState,
+    pem_ptr: *const u8,
+    pem_len: i32,
+) -> i32 {
+    let Some(st) = (unsafe { ptr.as_mut() }) else {
+        return 0;
+    };
+    i32::from(st.trust_certificate(unsafe { read_slice(pem_ptr, pem_len) }))
 }
 
 fn policy(

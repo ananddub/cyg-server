@@ -4,6 +4,8 @@ use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
+use rustls::ServerConfig;
+
 use bytes::Bytes;
 use mio::Token;
 use mio::net::{TcpListener, TcpStream};
@@ -14,6 +16,7 @@ use tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tungstenite::{Error as WsError, HandshakeError, Message, WebSocket};
 
 use crate::error::NetError;
+use crate::tls::ServerStream;
 
 pub const WS_LISTENER_TOKEN: Token = Token(1);
 pub const WS_PEER_TOKEN_BASE: usize = 16;
@@ -33,6 +36,7 @@ fn ws_config() -> WebSocketConfig {
 pub struct MioWsListener {
     listener: TcpListener,
     local_addr: SocketAddr,
+    tls: Option<Arc<ServerConfig>>,
 }
 
 impl MioWsListener {
@@ -42,6 +46,7 @@ impl MioWsListener {
         Ok(Self {
             listener,
             local_addr,
+            tls: None,
         })
     }
 
@@ -49,14 +54,24 @@ impl MioWsListener {
         self.local_addr
     }
 
+    /// Serve `wss://`: every connection must speak TLS.
+    pub fn with_tls(mut self, config: Arc<ServerConfig>) -> Self {
+        self.tls = Some(config);
+        self
+    }
+
     pub fn listener_mut(&mut self) -> &mut TcpListener {
         &mut self.listener
     }
 
-    pub fn try_accept(&self) -> std::io::Result<Option<(TcpStream, SocketAddr)>> {
+    pub fn try_accept(&self) -> std::io::Result<Option<(ServerStream, SocketAddr)>> {
         match self.listener.accept() {
             Ok((stream, addr)) => {
                 let _ = stream.set_nodelay(true);
+                let stream = match &self.tls {
+                    Some(config) => ServerStream::tls(stream, config.clone())?,
+                    None => ServerStream::Plain(stream),
+                };
                 Ok(Some((stream, addr)))
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(None),
@@ -98,8 +113,8 @@ impl Callback for WsMetaCallback {
 }
 
 enum WsPhase {
-    Handshaking(Option<MidHandshake<ServerHandshake<TcpStream, WsMetaCallback>>>),
-    Ready(Box<WebSocket<TcpStream>>),
+    Handshaking(Option<MidHandshake<ServerHandshake<ServerStream, WsMetaCallback>>>),
+    Ready(Box<WebSocket<ServerStream>>),
     Closed,
 }
 
@@ -116,8 +131,8 @@ pub struct MioWsConn {
 }
 
 impl MioWsConn {
-    /// Begin non-blocking WebSocket handshake on a `mio::net::TcpStream`.
-    pub fn accept(stream: TcpStream) -> Self {
+    /// Begin a non-blocking WebSocket handshake on an accepted connection.
+    pub fn accept(stream: ServerStream) -> Self {
         let cb = WsMetaCallback::default();
         let meta = Arc::clone(&cb.meta);
         match tungstenite::accept_hdr_with_config(stream, cb, Some(ws_config())) {
@@ -160,8 +175,8 @@ impl MioWsConn {
 
     pub fn stream_mut(&mut self) -> Option<&mut TcpStream> {
         match &mut self.phase {
-            WsPhase::Handshaking(Some(mid)) => Some(mid.get_mut().get_mut()),
-            WsPhase::Ready(ws) => Some(ws.get_mut()),
+            WsPhase::Handshaking(Some(mid)) => Some(mid.get_mut().get_mut().socket_mut()),
+            WsPhase::Ready(ws) => Some(ws.get_mut().socket_mut()),
             _ => None,
         }
     }

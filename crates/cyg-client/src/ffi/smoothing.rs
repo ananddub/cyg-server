@@ -45,6 +45,18 @@ pub unsafe extern "C" fn cyg_client_set_interpolation(
     }
 }
 
+/// With `curved` not `0`, smoothed values follow curves between updates instead
+/// of straight lines.
+///
+/// # Safety
+/// `ptr` must come from `cyg_client_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_set_interpolation_curve(ptr: *mut ClientState, curved: i32) {
+    if let Some(st) = unsafe { ptr.as_mut() } {
+        st.set_curved_interpolation(curved != 0);
+    }
+}
+
 /// The server time to draw at local time `now_ms`, or `-1` if not yet known.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cyg_client_render_time(ptr: *mut ClientState, now_ms: f64) -> f64 {

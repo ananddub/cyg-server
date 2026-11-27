@@ -21,7 +21,7 @@ pub(crate) fn accept_ws_connections(
     now_ms: u64,
 ) {
     while let Ok(Some((stream, remote))) = listener.try_accept() {
-        if state.is_full() {
+        if state.is_full() || !state.may_connect(remote.ip()) {
             debug!(%remote, "connection limit reached");
             continue;
         }
@@ -31,6 +31,7 @@ pub(crate) fn accept_ws_connections(
         }
         let peer_id = PeerId::from(format!("ws_{}", state.next_connection_id()));
         let key = state.insert_peer(peer_id, PeerRoute::Ws, now_ms);
+        state.count_address(key, remote.ip());
         let tok = NetState::ws_token(key);
         if let Some(stream_mut) = conn.stream_mut()
             && poller.register_readable(stream_mut, tok).is_err()

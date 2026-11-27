@@ -761,3 +761,50 @@ packet, which will matter for very large states.
   index, not measured at large counts); at most 16 hitboxes an entity; the
   client sends the aim, so the room must validate the ray's origin and fire
   rate; the Rust SDK calls are not tested from a Rust room.
+
+## Transport security (2026-11-27)
+
+- Per-address limits (`[limits]`): game connections on all transports, signaling
+  sockets, pending TLS handshakes and matchmaking requests. On by default (64
+  connections, 20 requests a second), loopback exempt.
+- Signaling requires a seat token or JWT when tickets or authentication are
+  required.
+- `[tls]` serves HTTPS, signaling over TLS and `wss://`; the native client speaks
+  `wss://` and can trust extra certificates.
+- Encrypted raw UDP: seats carry a `udpCredential`; `join_udp_secure`;
+  `require_udp_encryption` ignores plain datagrams.
+- Behaviour changes: the new default limits apply to existing deployments;
+  signaling clients of servers that require tickets must send `?token=`;
+  `WebRtcControl::Offer`, `NativeRoom::on_tick` and `SimLoopCtx` have new fields.
+- Tests: `security_tests`, `secure_tests`, the encrypted cases in
+  `udp_session_tests`, and per-address tests in `engine-signaling` and
+  `engine-config`.
+- Limits: the UDP protocol has had no independent review; QUIC clients cannot
+  verify the server (self-signed certificate); certificates are read only at
+  start; `require_seat_ticket`, `require_udp_encryption` and TLS are all off by
+  default; no protection against packet floods; C calls for TLS and encrypted UDP
+  are untested from C or C#; browsers were not tested against a TLS server;
+  tested only on macOS over loopback.
+
+## Shooter netcode limits (2026-11-27)
+
+- Walls that stop rays, balls and blasts; swept balls for projectiles
+  (`sweep`); `blast` queries. AssemblyScript and Rust rooms. Tests: the new cases
+  in `hitbox_tests` (30,000 swept balls checked against marching), the Rust guest
+  test and the web scenario "walls stop shots and blasts...".
+- Raw UDP reliable messages ran in arrival order; they now run in the order sent.
+  A fragmented message also left its own sequence number unused, which ordering
+  would have waited on. Tests: `reliable_inputs_run_in_the_order_they_were_sent`,
+  `reliable_packets_are_handed_on_in_order` and its neighbours.
+- A lost last command never arrived; unanswered commands are now resent. Test:
+  `a_lost_last_command_still_arrives`.
+- The join reply carries the tick rate.
+- Optional curved interpolation and drawing between prediction ticks.
+- Behaviour changes: reliable UDP messages can now wait for a lost earlier one; a
+  custom raw UDP client must number its reliable frames without gaps, or wait up
+  to 32 messages or 8 s at each gap; walls block `raycast`.
+- Limits: walls do not move; no spatial index for hit queries; projectiles are
+  tested against targets at one moment per step; QUIC and unordered WebRTC do not
+  order reliable messages; prediction still covers one entity's numbers; a quiet
+  room's packet loss can still look like a standstill; no quantization, congestion
+  control or replay; the new C calls are untested from C or C#.

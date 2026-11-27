@@ -20,6 +20,9 @@ pub enum NetError {
     #[error("quic error: {0}")]
     Quic(String),
 
+    #[error("TLS error: {0}")]
+    Tls(String),
+
     #[error("peer not found: {0}")]
     PeerNotFound(String),
 }

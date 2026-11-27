@@ -140,3 +140,15 @@ fn prod_localhost_bind_allows_dev_defaults_without_audit_failure() {
 fn prod_tick_rate_clamping_bounds() {
     assert!(GameConfig::default().tick_rate > 0);
 }
+
+#[test]
+fn addresses_are_counted_by_host_or_ipv6_subnet() {
+    let limits = crate::LimitsConfig::default();
+    let count = |text: &str| limits.counted_address(text.parse().unwrap());
+    assert_eq!(count("127.0.0.1"), None);
+    assert_eq!(count("::1"), None);
+    assert_eq!(count("203.0.113.7"), "203.0.113.7".parse().ok());
+    assert_eq!(count("::ffff:203.0.113.7"), count("203.0.113.7"));
+    assert_eq!(count("2001:db8:1:2:aaaa::1"), count("2001:db8:1:2:bbbb::2"));
+    assert_ne!(count("2001:db8:1:2::1"), count("2001:db8:1:3::1"));
+}

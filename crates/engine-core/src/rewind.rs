@@ -7,15 +7,26 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use crate::components::EntityId;
-use crate::hitbox::{Hitbox, ray_sphere};
+use crate::hitbox::{Hitbox, Shape, ray_sphere};
 
 /// Entities whose history or hitboxes are kept, per room.
 pub const MAX_REWIND_ENTITIES: usize = 8_192;
 /// Hitboxes of one entity.
 pub const MAX_HITBOXES: usize = 16;
+/// Walls a room may place.
+pub const MAX_WALLS: usize = 4_096;
 /// A room may record less often than every tick; an entity unrecorded for longer
 /// than this many ticks was gone.
 const STALE_TICKS: f32 = 2.5;
+
+/// Part of the world that stops rays and blasts: it does not move.
+#[derive(Debug, Clone, Copy)]
+struct Wall {
+    shape: Shape,
+    position: Vec3,
+    /// Brings the world into the wall's space.
+    turn: Quat,
+}
 
 /// What a ray struck.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -144,6 +155,7 @@ impl EntityHistory {
 pub struct RewindManager {
     histories: FxHashMap<EntityId, EntityHistory>,
     hitboxes: FxHashMap<EntityId, Hitboxes>,
+    walls: Vec<Wall>,
     max_ticks: usize,
 }
 
@@ -152,6 +164,7 @@ impl RewindManager {
         Self {
             histories: FxHashMap::default(),
             hitboxes: FxHashMap::default(),
+            walls: Vec::new(),
             max_ticks: history_ticks.max(2),
         }
     }
@@ -192,8 +205,60 @@ impl RewindManager {
         self.hitboxes.remove(&entity);
     }
 
-    /// The nearest hitbox a ray meets within `max_distance`, with every entity
-    /// where it was at `tick`. `ignore` is usually the shooter.
+    /// Add a wall: `shape` at `position`, turned by `rotation`. Walls beyond
+    /// [`MAX_WALLS`] and nonsense ones are ignored.
+    pub fn add_wall(&mut self, shape: Shape, position: Vec3, rotation: Quat) {
+        if self.walls.len() >= MAX_WALLS
+            || !shape.is_valid()
+            || !position.is_finite()
+            || !rotation.is_finite()
+        {
+            return;
+        }
+        let turn = if rotation.length_squared() > 1e-12 {
+            rotation.normalize().inverse()
+        } else {
+            Quat::IDENTITY
+        };
+        self.walls.push(Wall {
+            shape,
+            position,
+            turn,
+        });
+    }
+
+    pub fn clear_walls(&mut self) {
+        self.walls.clear();
+    }
+
+    /// How far a ball of radius `ball` (`0` for a ray) gets along a ray before it
+    /// touches a wall, if that is within `max_distance`.
+    pub fn wall_distance(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        ball: f32,
+    ) -> Option<f32> {
+        let direction = direction.try_normalize()?;
+        if !origin.is_finite() {
+            return None;
+        }
+        self.walls
+            .iter()
+            .filter_map(|wall| {
+                wall.shape.sweep(
+                    wall.turn * (origin - wall.position),
+                    wall.turn * direction,
+                    ball,
+                )
+            })
+            .filter(|&distance| distance <= max_distance)
+            .reduce(f32::min)
+    }
+
+    /// The nearest hitbox a ray meets within `max_distance` and before any wall,
+    /// with every entity where it was at `tick`. `ignore` is usually the shooter.
     pub fn raycast(
         &self,
         tick: f32,
@@ -202,25 +267,38 @@ impl RewindManager {
         max_distance: f32,
         ignore: Option<EntityId>,
     ) -> Option<RayHit> {
+        self.sweep(tick, origin, direction, max_distance, 0.0, ignore)
+    }
+
+    /// [`Self::raycast`] with a ball of radius `ball`, such as a rocket's path
+    /// over one tick. The hit's point is where the ball's centre then is.
+    pub fn sweep(
+        &self,
+        tick: f32,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        ball: f32,
+        ignore: Option<EntityId>,
+    ) -> Option<RayHit> {
         let direction = direction.try_normalize()?;
+        let ball = if ball.is_finite() { ball.max(0.0) } else { return None };
         if !origin.is_finite() || max_distance.is_nan() {
             return None;
         }
+        let wall = self.wall_distance(origin, direction, max_distance, ball);
+        let max_distance = wall.unwrap_or(max_distance);
         let mut best: Option<RayHit> = None;
         for (&entity, held) in &self.hitboxes {
             if Some(entity) == ignore {
                 continue;
             }
-            let Some(at) = self
-                .histories
-                .get(&entity)
-                .and_then(|history| history.present_at(tick))
-            else {
+            let Some(at) = self.present(entity, tick) else {
                 continue;
             };
             let limit = best.map_or(max_distance, |hit| hit.distance);
             // Skip entities the ray cannot reach.
-            match ray_sphere(origin - at.pos, direction, held.reach) {
+            match ray_sphere(origin - at.pos, direction, held.reach + ball) {
                 Some(distance) if distance <= limit => {}
                 _ => continue,
             }
@@ -228,7 +306,7 @@ impl RewindManager {
             let local_origin = turn * (origin - at.pos);
             let local_direction = turn * direction;
             for hitbox in &held.boxes {
-                let Some(distance) = hitbox.shape.ray(local_origin, local_direction) else {
+                let Some(distance) = hitbox.shape.sweep(local_origin, local_direction, ball) else {
                     continue;
                 };
                 let nearer = best.is_none_or(|hit| {
@@ -248,6 +326,69 @@ impl RewindManager {
         best
     }
 
+    /// Every entity with a hitbox within `radius` of `center` at `tick`, such as
+    /// those an explosion reaches, nearest first. Each is listed once, with its
+    /// nearest part, that part's nearest point and the distance to it (`0` inside).
+    /// With `walls_shield`, a part whose nearest point is behind a wall does not
+    /// count.
+    pub fn overlap(
+        &self,
+        tick: f32,
+        center: Vec3,
+        radius: f32,
+        ignore: Option<EntityId>,
+        walls_shield: bool,
+    ) -> Vec<RayHit> {
+        let mut found = Vec::new();
+        if !center.is_finite() || !radius.is_finite() || radius < 0.0 {
+            return found;
+        }
+        for (&entity, held) in &self.hitboxes {
+            if Some(entity) == ignore {
+                continue;
+            }
+            let Some(at) = self.present(entity, tick) else {
+                continue;
+            };
+            if at.pos.distance(center) > radius + held.reach {
+                continue;
+            }
+            let rotation = at.rot.normalize();
+            let local = rotation.inverse() * (center - at.pos);
+            let nearest = held
+                .boxes
+                .iter()
+                .filter_map(|hitbox| {
+                    let point = at.pos + rotation * hitbox.shape.nearest(local);
+                    let distance = center.distance(point);
+                    let shielded = walls_shield
+                        && distance > 1e-6
+                        && self
+                            .wall_distance(center, point - center, distance, 0.0)
+                            .is_some();
+                    (distance <= radius && !shielded).then_some(RayHit {
+                        entity,
+                        part: hitbox.part,
+                        distance,
+                        point,
+                    })
+                })
+                .min_by(|a, b| a.distance.total_cmp(&b.distance).then(a.part.cmp(&b.part)));
+            found.extend(nearest);
+        }
+        found.sort_by(|a, b| {
+            a.distance
+                .total_cmp(&b.distance)
+                .then(a.entity.0.cmp(&b.entity.0))
+        });
+        found
+    }
+
+    /// Where an entity with hitboxes was at `tick`, if it was there.
+    fn present(&self, entity: EntityId, tick: f32) -> Option<TransformSnapshot> {
+        self.histories.get(&entity)?.present_at(tick)
+    }
+
     pub fn remove(&mut self, entity: EntityId) {
         self.histories.remove(&entity);
         self.hitboxes.remove(&entity);
@@ -256,5 +397,6 @@ impl RewindManager {
     pub fn clear(&mut self) {
         self.histories.clear();
         self.hitboxes.clear();
+        self.walls.clear();
     }
 }

@@ -14,6 +14,8 @@ use super::{ClientEvent, ClientState};
 const MAX_PENDING: usize = 128;
 /// Commands a frame repeats unless told otherwise.
 const DEFAULT_REDUNDANCY: usize = 6;
+/// Shortest wait before unacknowledged commands are sent once more.
+const MIN_RESEND_MS: f64 = 100.0;
 
 pub(super) struct Commands {
     /// Number of the latest command; they keep counting across reconnections.
@@ -23,6 +25,9 @@ pub(super) struct Commands {
     redundancy: usize,
     /// `(number, server tick)` of the latest acknowledgement.
     acked: Option<(u32, u32)>,
+    /// The latest command when last looked at for resending, and since when it
+    /// has waited.
+    waiting: Option<(u32, f64)>,
 }
 
 impl Default for Commands {
@@ -32,6 +37,7 @@ impl Default for Commands {
             pending: VecDeque::new(),
             redundancy: DEFAULT_REDUNDANCY,
             acked: None,
+            waiting: None,
         }
     }
 }
@@ -41,6 +47,7 @@ impl Commands {
     pub fn clear(&mut self) {
         self.pending.clear();
         self.acked = None;
+        self.waiting = None;
     }
 }
 
@@ -58,7 +65,40 @@ impl ClientState {
             commands.pending.pop_front();
         }
         commands.pending.push_back((commands.latest, data.to_vec()));
+        Some(self.command_frame())
+    }
 
+    /// The latest commands again, if they have gone unacknowledged for a while and
+    /// no newer one has been sent to repeat them: without this, a lost last
+    /// command would never arrive. Call it regularly; [`Self::poll_net`] does.
+    pub fn resend_commands(&mut self, now_ms: f64) -> Option<SmallVec<[u8; 256]>> {
+        let wait = self
+            .clock
+            .round_trip_ms()
+            .map_or(MIN_RESEND_MS, |rtt| (rtt * 1.25).max(MIN_RESEND_MS));
+        let commands = &mut self.commands;
+        if commands.pending.is_empty() {
+            commands.waiting = None;
+            return None;
+        }
+        match commands.waiting {
+            Some((latest, since)) if latest == commands.latest => {
+                if now_ms - since < wait {
+                    return None;
+                }
+                commands.waiting = Some((latest, now_ms));
+                Some(self.command_frame())
+            }
+            _ => {
+                commands.waiting = Some((commands.latest, now_ms));
+                None
+            }
+        }
+    }
+
+    /// A frame with the latest pending commands, of which there is at least one.
+    fn command_frame(&mut self) -> SmallVec<[u8; 256]> {
+        let commands = &self.commands;
         let count = commands.redundancy.min(commands.pending.len());
         let skip = commands.pending.len() - count;
         let first = commands.pending[skip].0;
@@ -66,7 +106,7 @@ impl ClientState {
         let repeated = commands.pending.range(skip..).map(|(_, data)| &data[..]);
         encode_commands(&mut body, first, repeated);
         let seq = self.next_seq();
-        Some(Self::encode_frame(OPCODE_COMMAND, 0, seq, 0, &body))
+        Self::encode_frame(OPCODE_COMMAND, 0, seq, 0, &body)
     }
 
     /// How many commands each frame carries: the new one and those before it that

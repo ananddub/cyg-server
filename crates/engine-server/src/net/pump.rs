@@ -14,7 +14,7 @@ use engine_net::{
     candidate_addr,
 };
 use engine_webrtc_protocol::{
-    FrameFlags, FrameHeader, HEARTBEAT_NONCE, MAX_FRAME, Opcode, decode_frame, encode_close,
+    FrameFlags, FrameHeader, HEARTBEAT_NONCE, MAX_FRAME, Opcode, decode_frame,
     encode_frame, fragment_frames, is_clock_nonce,
 };
 use engine_webrtc_protocol::state::tag;
@@ -42,6 +42,8 @@ pub enum WebRtcControl {
     Offer {
         peer_id: PeerId,
         sdp: String,
+        /// The signaling client's address, which the connection counts against.
+        address: Option<std::net::IpAddr>,
         reply: oneshot::Sender<Result<String, String>>,
     },
     Ice {
@@ -475,6 +477,19 @@ pub fn run_mio_udp_pump_with_options(
             ws.flush();
             ws.has_pending_write()
         });
+        // Encrypted connections' frames are sealed on their way out.
+        udp_tx_batch.retain_mut(|(addr, packet)| {
+            let Some(&key) = state.addr_peers.get(addr) else {
+                return true;
+            };
+            match state.sealed(key, std::mem::take(packet)) {
+                Some(sealed) => {
+                    *packet = sealed;
+                    true
+                }
+                None => false,
+            }
+        });
         if !udp_tx_batch.is_empty() {
             let refs: SmallVec<[(std::net::SocketAddr, &[u8]); 32]> =
                 udp_tx_batch.iter().map(|(a, b)| (*a, b.as_ref())).collect();
@@ -484,7 +499,7 @@ pub fn run_mio_udp_pump_with_options(
             }
         }
 
-        send_farewells(&mut state, &udp, &mut tx_scratch);
+        send_farewells(&mut state, &udp);
 
         // 4. Retransmit unacked reliable Raw UDP packets (~10ms cadence)
         if state.reliable_count > 0 && now_ms.saturating_sub(last_rtx_ms) >= 10 {
@@ -531,14 +546,13 @@ pub fn run_mio_udp_pump_with_options(
             ws.close(CLOSE_GOING_AWAY);
         }
     }
-    send_farewells(&mut state, &udp, &mut tx_scratch);
+    send_farewells(&mut state, &udp);
 }
 
 /// Send queued close notices. They cannot be acknowledged, as the peer is gone, so
 /// each is repeated to survive loss.
-fn send_farewells(state: &mut NetState, udp: &MioUdpTransport, scratch: &mut BytesMut) {
-    for (addr, code) in state.farewells.drain(..) {
-        let notice = encode_close(code, scratch);
+fn send_farewells(state: &mut NetState, udp: &MioUdpTransport) {
+    for (addr, notice) in state.farewells.drain(..) {
         for _ in 0..FAREWELL_COPIES {
             let _ = udp.try_send_to(addr, &notice);
         }

@@ -9,9 +9,11 @@ description = "Shared CYG client core (C-ABI .so/.dll/.dylib for Godot/Unity/Unr
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = ["ws"]
+default = ["ws", "tls"]
 # The native WebSocket transport. The wasm build uses the browser's instead.
 ws = ["dep:tungstenite"]
+# `wss://` for the native WebSocket transport.
+tls = ["ws", "dep:rustls", "dep:webpki-roots"]
 
 [dependencies]
 bytemuck = { version = "1", features = ["derive"] }
@@ -22,7 +24,11 @@ smallvec = "1"
 smol_str = "0.3"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Encrypted UDP.
+engine-webrtc-protocol = { path = "../engine-webrtc-protocol", default-features = false, features = ["secure"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 tungstenite = { version = "0.29", optional = true }
+webpki-roots = { version = "1", optional = true }
 
 [build-dependencies]
 csbindgen = "1"

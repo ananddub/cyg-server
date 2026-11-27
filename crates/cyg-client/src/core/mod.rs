@@ -75,6 +75,8 @@ pub struct ClientState {
     /// Past values of the fields the application wants smoothed.
     smooth: Interpolator,
     commands: command::Commands,
+    /// The server's ticks a second.
+    tick_rate: Option<u16>,
     predictor: Option<Predictor>,
     /// The server values the prediction was last rebuilt from.
     replayed: u32,
@@ -83,6 +85,9 @@ pub struct ClientState {
     socket: Option<transport::Socket>,
     #[cfg(not(target_arch = "wasm32"))]
     remote: Option<transport::Remote>,
+    /// Certificates trusted for `wss://` besides the public authorities (DER).
+    #[cfg(all(not(target_arch = "wasm32"), feature = "tls"))]
+    trusted: Vec<Vec<u8>>,
     /// Origin of the session's clock.
     #[cfg(not(target_arch = "wasm32"))]
     epoch: std::time::Instant,
@@ -95,6 +100,11 @@ impl Default for ClientState {
 }
 
 impl ClientState {
+    /// The server's ticks a second, once seated: how often to send commands.
+    pub fn tick_rate(&self) -> Option<u16> {
+        self.tick_rate
+    }
+
     pub fn new() -> Self {
         Self {
             seq: 1,
@@ -115,6 +125,7 @@ impl ClientState {
             state_time: None,
             smooth: Interpolator::default(),
             commands: command::Commands::default(),
+            tick_rate: None,
             predictor: None,
             replayed: 0,
             interp: InterpBuffer::default(),
@@ -122,6 +133,8 @@ impl ClientState {
             socket: None,
             #[cfg(not(target_arch = "wasm32"))]
             remote: None,
+            #[cfg(all(not(target_arch = "wasm32"), feature = "tls"))]
+            trusted: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             epoch: std::time::Instant::now(),
         }

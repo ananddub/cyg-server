@@ -198,11 +198,34 @@ declare function _hitboxCapsule(
 @external("env", "host_hitbox_clear")
 declare function _hitboxClear(entityId: i32): void;
 
-@external("env", "host_rewind_raycast")
-declare function _rewindRaycast(
+@external("env", "host_rewind_sweep")
+declare function _rewindSweep(
   shooter: i32, ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32,
-  maxDistance: f32, ignore: i32, outPtr: usize,
+  maxDistance: f32, radius: f32, ignore: i32, outPtr: usize,
 ): i32;
+
+@external("env", "host_rewind_blast")
+declare function _rewindBlast(
+  shooter: i32, x: f32, y: f32, z: f32, radius: f32, ignore: i32, wallsShield: i32,
+  outPtr: usize, maxHits: i32,
+): i32;
+
+@external("env", "host_wall_box")
+declare function _wallBox(
+  x: f32, y: f32, z: f32, halfX: f32, halfY: f32, halfZ: f32,
+  qx: f32, qy: f32, qz: f32, qw: f32,
+): void;
+
+@external("env", "host_wall_sphere")
+declare function _wallSphere(x: f32, y: f32, z: f32, radius: f32): void;
+
+@external("env", "host_wall_capsule")
+declare function _wallCapsule(
+  ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32, radius: f32,
+): void;
+
+@external("env", "host_wall_clear")
+declare function _wallClear(): void;
 
 @external("env", "host_register_schema")
 declare function _registerSchema(ptr: usize, len: i32): void;
@@ -722,11 +745,18 @@ export class RewindPos {
 }
 
 const _rewindScratch = new Float32Array(3);
-const _hitScratch = new ArrayBuffer(24);
+/** A sweep's result: `[kind]` and a hit record. */
+const _hitScratch = new ArrayBuffer(28);
+/** Most entities one blast reports. */
+const MAX_BLAST_HITS: i32 = 128;
+const _blastScratch = new ArrayBuffer(24 * MAX_BLAST_HITS);
 
 /** What a ray struck. */
 export class RayHit {
+  /** An entity was hit. */
   found: bool = false;
+  /** A wall was met first; only `distance` and the point are set. */
+  blocked: bool = false;
   entityId: i32 = 0;
   /** The number the hitbox was given, for instance the head's. */
   part: i32 = 0;
@@ -734,6 +764,16 @@ export class RayHit {
   x: f32 = 0;
   y: f32 = 0;
   z: f32 = 0;
+}
+
+/** The hit record at `at`. */
+function readHit(hit: RayHit, at: usize): void {
+  hit.entityId = load<i32>(at);
+  hit.part = load<i32>(at, 4);
+  hit.distance = load<f32>(at, 8);
+  hit.x = load<f32>(at, 12);
+  hit.y = load<f32>(at, 16);
+  hit.z = load<f32>(at, 20);
 }
 
 export class RewindCtx {
@@ -825,24 +865,104 @@ export class RewindCtx {
    * The nearest hit of a ray, with every entity where `shooter` saw it when they
    * acted (their round trip, view delay and time in the command queue). The
    * shooter's own entity (`shooter.id`) is passed through unless `ignore` names
-   * another. Walls are not included: pass the distance to the nearest as
-   * `maxDistance`.
+   * another. A wall in the way stops the ray (`blocked`).
    */
   raycast(
     shooter: Client, ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32,
     maxDistance: f32 = 10000.0, ignore: i32 = i32.MIN_VALUE,
   ): RayHit {
+    const skip = ignore == i32.MIN_VALUE ? shooter.id : ignore;
+    return this.cast(shooter.id, ox, oy, oz, dx, dy, dz, maxDistance, 0.0, skip);
+  }
+
+  /**
+   * A ball of `radius` moved from one point to another against everything as it
+   * is now, for a projectile's path over one tick: call it each tick and move the
+   * projectile on if nothing is met. `ignore` is usually its owner. The hit's
+   * point is where the ball's centre is on contact.
+   */
+  sweep(
+    fromX: f32, fromY: f32, fromZ: f32, toX: f32, toY: f32, toZ: f32,
+    radius: f32, ignore: i32,
+  ): RayHit {
+    const dx = toX - fromX;
+    const dy = toY - fromY;
+    const dz = toZ - fromZ;
+    const length = Mathf.sqrt(dx * dx + dy * dy + dz * dz);
+    if (!(length > 0.0)) return new RayHit();
+    return this.cast(0, fromX, fromY, fromZ, dx, dy, dz, length, radius, ignore);
+  }
+
+  /**
+   * Everything with a hitbox within `radius` of a point, nearest first (at most
+   * 128), each with its nearest part, that part's nearest point and the distance
+   * to it. Entities are where `shooter` saw them; `null` takes them as they are,
+   * which suits an explosion the server decides. A part behind a wall is spared
+   * unless `wallsShield` is `false`.
+   */
+  blast(
+    x: f32, y: f32, z: f32, radius: f32, shooter: Client | null = null,
+    ignore: i32 = i32.MIN_VALUE, wallsShield: bool = true,
+  ): Array<RayHit> {
+    const out = changetype<usize>(_blastScratch);
+    const who = shooter === null ? 0 : shooter.id;
+    const count = _rewindBlast(
+      who, x, y, z, radius, ignore, wallsShield ? 1 : 0, out, MAX_BLAST_HITS,
+    );
+    const hits = new Array<RayHit>(count);
+    for (let i = 0; i < count; i++) {
+      const hit = new RayHit();
+      hit.found = true;
+      readHit(hit, out + i * 24);
+      hits[i] = hit;
+    }
+    return hits;
+  }
+
+  /**
+   * A wall that stops rays, projectiles and blasts: a box with these half sizes,
+   * turned `yaw` radians about +Y. Walls stay until `clearWalls`; at most 4096.
+   */
+  wallBox(
+    x: f32, y: f32, z: f32, halfX: f32, halfY: f32, halfZ: f32, yaw: f32 = 0.0,
+  ): void {
+    _wallBox(x, y, z, halfX, halfY, halfZ, 0.0, Mathf.sin(yaw / 2.0), 0.0, Mathf.cos(yaw / 2.0));
+  }
+
+  /** A box turned by a quaternion. */
+  wallBoxTurned(
+    x: f32, y: f32, z: f32, halfX: f32, halfY: f32, halfZ: f32,
+    qx: f32, qy: f32, qz: f32, qw: f32,
+  ): void {
+    _wallBox(x, y, z, halfX, halfY, halfZ, qx, qy, qz, qw);
+  }
+
+  wallSphere(x: f32, y: f32, z: f32, radius: f32): void {
+    _wallSphere(x, y, z, radius);
+  }
+
+  /** Everything within `radius` of the segment from `a` to `b`, such as a pillar. */
+  wallCapsule(ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32, radius: f32): void {
+    _wallCapsule(ax, ay, az, bx, by, bz, radius);
+  }
+
+  clearWalls(): void {
+    _wallClear();
+  }
+
+  private cast(
+    shooter: i32, ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32,
+    maxDistance: f32, radius: f32, ignore: i32,
+  ): RayHit {
     const hit = new RayHit();
     const out = changetype<usize>(_hitScratch);
-    const skip = ignore == i32.MIN_VALUE ? shooter.id : ignore;
-    if (_rewindRaycast(shooter.id, ox, oy, oz, dx, dy, dz, maxDistance, skip, out) != 0) {
-      hit.found = true;
-      hit.entityId = load<i32>(out);
-      hit.part = load<i32>(out, 4);
-      hit.distance = load<f32>(out, 8);
-      hit.x = load<f32>(out, 12);
-      hit.y = load<f32>(out, 16);
-      hit.z = load<f32>(out, 20);
+    const kind = _rewindSweep(
+      shooter, ox, oy, oz, dx, dy, dz, maxDistance, radius, ignore, out,
+    );
+    if (kind != 0) {
+      readHit(hit, out + 4);
+      hit.found = kind == 1;
+      hit.blocked = kind == 2;
     }
     return hit;
   }

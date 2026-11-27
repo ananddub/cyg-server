@@ -1,3 +1,6 @@
+use engine_config::LimitsConfig;
+use engine_webrtc_protocol::secure::UdpSecret;
+
 /// Admission rules and resource limits of the network thread.
 #[derive(Debug, Clone, Copy)]
 pub struct PumpOptions {
@@ -5,6 +8,14 @@ pub struct PumpOptions {
     pub require_seat_ticket: bool,
     /// Connections tracked at once, across all transports.
     pub max_peers: usize,
+    /// Which addresses are limited, and to how many connections each.
+    pub limits: LimitsConfig,
+    /// Opens the credentials of encrypted UDP; without it there is none.
+    pub udp_secret: Option<UdpSecret>,
+    /// Ignore raw UDP that is not encrypted.
+    pub require_udp_encryption: bool,
+    /// The simulation's ticks a second, told to joining clients; `0` for unknown.
+    pub tick_rate: u16,
     /// Voice frames accepted from one peer per second (Opus at 20 ms sends 50).
     pub voice_packets_per_sec: u32,
     /// Silence after which a seated peer is dropped. WebSocket peers are pinged
@@ -23,6 +34,10 @@ impl Default for PumpOptions {
         Self {
             require_seat_ticket: false,
             max_peers: 10_000,
+            limits: LimitsConfig::default(),
+            udp_secret: None,
+            require_udp_encryption: false,
+            tick_rate: 0,
             voice_packets_per_sec: 100,
             idle_timeout_ms: 30_000,
             heartbeat_idle_ms: 10_000,

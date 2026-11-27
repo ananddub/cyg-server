@@ -6,12 +6,15 @@ use std::sync::Arc;
 use engine_bus::Bus;
 use engine_config::{GameConfig, SharedConfig, audit_secrets, shared_config};
 use engine_manager::{RoomRegistry, ThreadState, ThreadSupervisor, TickTelemetry};
-use engine_net::{MioUdpTransport, MioWsListener};
-use engine_signaling::{SignalHub, signaling_router};
+use engine_net::{MioUdpTransport, MioWsListener, load_tls};
+use engine_signaling::{ClientAddr, SignalHub, TlsListener, signaling_router};
 use engine_wasm::WasmRuntime;
+use engine_webrtc_protocol::secure::UdpSecret;
+use rustls::ServerConfig;
 use tokio_util::sync::CancellationToken;
-use tracing::info;
+use tracing::{info, warn};
 
+use crate::auth::signaling_authorizer;
 use crate::error::ServerError;
 use crate::matchmake::{MatchmakeState, matchmake_router};
 use crate::net::{
@@ -61,6 +64,10 @@ pub struct GameHost {
     pub wasm: Arc<WasmRuntime>,
     pub telemetry: Arc<TickTelemetry>,
     pub supervisor: ThreadSupervisor,
+    /// The certificate to serve with, if TLS is on.
+    pub tls: Option<Arc<ServerConfig>>,
+    /// Seals the credentials of encrypted UDP; new on every start.
+    pub udp_secret: UdpSecret,
 }
 
 impl GameHost {
@@ -69,6 +76,16 @@ impl GameHost {
         if cfg.auth.required && cfg.auth.jwt_secret.is_empty() {
             return Err(ServerError::AuthSecretMissing);
         }
+        let tls = match &cfg.tls {
+            off if off.is_off() => None,
+            files if files.cert_file.as_os_str().is_empty() => {
+                return Err(ServerError::TlsIncomplete);
+            }
+            files if files.key_file.as_os_str().is_empty() => {
+                return Err(ServerError::TlsIncomplete);
+            }
+            files => Some(load_tls(&files.cert_file, &files.key_file)?),
+        };
         if !cfg.webhook.url.is_empty() && crate::webhook::parse_url(&cfg.webhook.url).is_none() {
             return Err(ServerError::InvalidWebhookUrl);
         }
@@ -92,6 +109,8 @@ impl GameHost {
             wasm,
             telemetry,
             supervisor,
+            tls,
+            udp_secret: UdpSecret::random().ok_or(ServerError::NoRandomness)?,
         })
     }
 
@@ -112,6 +131,7 @@ impl GameHost {
             wasm: self.wasm.clone(),
             telemetry: self.telemetry.clone(),
             default_module_key,
+            udp_secret: Some(self.udp_secret),
         };
 
         self.supervisor.spawn_pinned("cyg-sim", 0, move |shutdown| {
@@ -140,7 +160,12 @@ impl GameHost {
             cfg.port.saturating_add(1)
         };
         let ws_addr = resolve_bind(&cfg.control.bind_addr, ws_game_port)?;
-        let ws_listener = MioWsListener::bind(ws_addr)?;
+        let mut ws_listener = MioWsListener::bind(ws_addr)?;
+        if let Some(tls) = &self.tls {
+            ws_listener = ws_listener.with_tls(tls.clone());
+        } else if !ws_addr.ip().is_loopback() {
+            warn!("public bind without [tls]: tokens and UDP keys travel unencrypted");
+        }
         let bound_ws = ws_listener.local_addr();
 
         let net_bus = self.bus.clone();
@@ -148,6 +173,10 @@ impl GameHost {
         let options = PumpOptions {
             // Required authentication would be bypassed by ticketless joins.
             require_seat_ticket: cfg.require_seat_ticket || cfg.auth.required,
+            limits: cfg.limits,
+            udp_secret: Some(self.udp_secret),
+            require_udp_encryption: cfg.require_udp_encryption,
+            tick_rate: u16::try_from(cfg.tick_rate).unwrap_or(0),
             ..PumpOptions::default()
         };
         self.supervisor.spawn_pinned("cyg-net-mio", 1, move |shutdown| {
@@ -172,10 +201,19 @@ impl GameHost {
                 cfg.control.rate_limit_rps,
                 cfg.control.rate_limit_burst,
             )
+            .with_address_limits(cfg.limits)
+            .with_udp_secret(self.udp_secret)
             .with_telemetry(self.telemetry.clone())
             .with_room_types(cfg.rooms.clone())
             .with_auth(cfg.auth.clone())
             .with_cors_origins(cfg.control.cors_origins.clone());
+        self.signaling.set_limits(cfg.limits);
+        if cfg.require_seat_ticket || cfg.auth.required {
+            self.signaling.require_credentials(signaling_authorizer(
+                self.rooms.clone(),
+                cfg.auth.jwt_secret.clone(),
+            ));
+        }
         let app = signaling_router(self.signaling.clone()).merge(matchmake_router(mm_state));
 
         info!(
@@ -189,13 +227,26 @@ impl GameHost {
         let webhooks = crate::webhook::spawn(&cfg.webhook, self.bus.clone());
         let shutdown_flag = self.supervisor.shutdown_flag();
         let server_cancel = cancel.clone();
-        let server_fut = axum::serve(listener, app).with_graceful_shutdown(async move {
+        let app = app.into_make_service_with_connect_info::<ClientAddr>();
+        let shutdown = async move {
             shutdown_signal().await;
             server_cancel.cancel();
             shutdown_flag.store(true, std::sync::atomic::Ordering::Relaxed);
-        });
+        };
+        match &self.tls {
+            Some(tls) => {
+                let listener = TlsListener::new(listener, tls.clone(), cfg.limits)?;
+                axum::serve(listener, app)
+                    .with_graceful_shutdown(shutdown)
+                    .await?;
+            }
+            None => {
+                axum::serve(listener, app)
+                    .with_graceful_shutdown(shutdown)
+                    .await?;
+            }
+        }
 
-        server_fut.await?;
         cancel.cancel();
         self.shutdown();
         if let Some(webhooks) = webhooks {

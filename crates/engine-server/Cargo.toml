@@ -17,7 +17,7 @@ engine-net = { path = "../engine-net" }
 engine-signaling = { path = "../engine-signaling" }
 engine-voice = { path = "../engine-voice" }
 engine-wasm = { path = "../engine-wasm" }
-engine-webrtc-protocol = { path = "../engine-webrtc-protocol" }
+engine-webrtc-protocol = { path = "../engine-webrtc-protocol", features = ["secure"] }
 glam = "0.32"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
@@ -49,6 +49,8 @@ tracy = ["dep:tracing-tracy"]
 cyg-client = { path = "../cyg-client" }
 loom = "0.7"
 proptest = "1"
+rcgen = "0.14"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 shuttle = "0.8"
 tungstenite = "0.29"
 turmoil = "0.6"

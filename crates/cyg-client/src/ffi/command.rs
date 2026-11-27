@@ -29,6 +29,43 @@ pub unsafe extern "C" fn cyg_client_command(
     }
 }
 
+/// The latest commands again, if they are overdue for an acknowledgement; call
+/// it regularly with a local clock and send what it writes. Returns the frame's
+/// length, `0` if nothing is due, or `-length` if the buffer is too small.
+/// Hosts using `cyg_client_poll` need not.
+///
+/// # Safety
+/// `ptr` must come from `cyg_client_new` and `out_ptr` hold `out_cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_resend_commands(
+    ptr: *mut ClientState,
+    now_ms: f64,
+    out_ptr: *mut u8,
+    out_cap: i32,
+) -> i32 {
+    if out_ptr.is_null() || out_cap < COMMAND_FRAME_BYTES {
+        return -COMMAND_FRAME_BYTES;
+    }
+    let Some(st) = (unsafe { ptr.as_mut() }) else {
+        return 0;
+    };
+    match st.resend_commands(now_ms) {
+        Some(frame) => unsafe { write_out(out_ptr, out_cap, &frame) },
+        None => 0,
+    }
+}
+
+/// The server's ticks a second, told when the seat was given; `0` if unknown.
+///
+/// # Safety
+/// `ptr` must come from `cyg_client_new` or be null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_tick_rate(ptr: *const ClientState) -> u32 {
+    unsafe { ptr.as_ref() }
+        .and_then(ClientState::tick_rate)
+        .map_or(0, u32::from)
+}
+
 /// Add the next command and send it; returns its number, `0` if it was not sent.
 #[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]

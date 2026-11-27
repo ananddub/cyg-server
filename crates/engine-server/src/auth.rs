@@ -1,7 +1,13 @@
-//! HS256 JSON Web Token verification for matchmaking requests.
+//! HS256 JSON Web Token verification for matchmaking requests, and the check
+//! that guards signaling.
+
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use engine_manager::RoomRegistry;
+use engine_signaling::Authorizer;
 use ring::hmac;
 use serde_json::{Map, Value};
 use thiserror::Error;
@@ -66,4 +72,25 @@ pub fn verify_hs256(
         return Err(AuthError::Expired);
     }
     Ok(claims)
+}
+
+/// Who may open a signaling socket when the server only seats ticket holders: the
+/// holder of a seat token for the room of that name, or of a valid identity token.
+pub fn signaling_authorizer(rooms: Arc<RoomRegistry>, jwt_secret: String) -> Authorizer {
+    Arc::new(move |room, token| {
+        let Some(token) = token else {
+            return false;
+        };
+        let now_ms = engine_bus::clock::mono_ns() / 1_000_000;
+        if rooms
+            .seat_room(token, now_ms)
+            .is_some_and(|seat| seat.as_str() == room)
+        {
+            return true;
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        !jwt_secret.is_empty() && verify_hs256(token, jwt_secret.as_bytes(), now).is_ok()
+    })
 }

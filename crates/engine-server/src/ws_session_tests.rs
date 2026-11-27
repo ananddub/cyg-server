@@ -247,7 +247,7 @@ fn connecting_never_blocks_the_caller() {
     let silent = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = silent.local_addr().unwrap();
     let mut client = ClientState::new();
-    for bad in ["wss://127.0.0.1/ws/den", "not a url"] {
+    for bad in ["https://127.0.0.1/ws/den", "not a url"] {
         assert!(client.join_ws(bad, policy(), CLIENT_BEAT).is_err(), "{bad}");
     }
 

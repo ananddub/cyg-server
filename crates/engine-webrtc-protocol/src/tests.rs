@@ -448,3 +448,51 @@ fn command_frames_round_trip_and_reject_nonsense() {
         crate::MAX_COMMAND_BYTES
     );
 }
+
+fn handed_on(buffer: &mut crate::ReorderBuffer, seq: u16, now: u64) -> Vec<u16> {
+    let packet = bytes::Bytes::copy_from_slice(&seq.to_le_bytes());
+    buffer
+        .push(seq, packet, now)
+        .iter()
+        .map(|p| u16::from_le_bytes([p[0], p[1]]))
+        .collect()
+}
+
+#[test]
+fn reliable_packets_are_handed_on_in_order() {
+    let mut buffer = crate::ReorderBuffer::default();
+    assert_eq!(handed_on(&mut buffer, 2, 0), [0u16; 0]);
+    assert_eq!(handed_on(&mut buffer, 4, 0), [0u16; 0]);
+    assert_eq!(handed_on(&mut buffer, 1, 0), [1, 2]);
+    assert_eq!(handed_on(&mut buffer, 3, 0), [3, 4]);
+}
+
+#[test]
+fn order_holds_across_the_wrap_of_sequence_numbers() {
+    let mut buffer = crate::ReorderBuffer::default();
+    for far in [30_000, 60_000, 65_534] {
+        assert_eq!(handed_on(&mut buffer, far, 0), [far]);
+    }
+    assert_eq!(handed_on(&mut buffer, 0, 0), [0u16; 0]);
+    assert_eq!(handed_on(&mut buffer, 1, 0), [0u16; 0]);
+    assert_eq!(handed_on(&mut buffer, 65_535, 0), [65_535, 0, 1]);
+}
+
+#[test]
+fn a_gap_that_cannot_fill_is_given_up() {
+    // A whole window beyond the missing packet.
+    let mut buffer = crate::ReorderBuffer::default();
+    for seq in 2..=32 {
+        assert_eq!(handed_on(&mut buffer, seq, 0), [0u16; 0]);
+    }
+    assert_eq!(handed_on(&mut buffer, 33, 0), (2..=33).collect::<Vec<_>>());
+    // The packet given up on is not taken late.
+    assert_eq!(handed_on(&mut buffer, 1, 0), [0u16; 0]);
+    assert_eq!(handed_on(&mut buffer, 34, 0), [34]);
+
+    // Or missing for too long, with little traffic.
+    assert_eq!(handed_on(&mut buffer, 36, 1_000), [0u16; 0]);
+    assert_eq!(handed_on(&mut buffer, 38, 8_999), [0u16; 0]);
+    assert_eq!(handed_on(&mut buffer, 39, 9_000), [36]);
+    assert_eq!(handed_on(&mut buffer, 37, 9_001), [37, 38, 39]);
+}

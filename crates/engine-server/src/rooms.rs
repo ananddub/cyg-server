@@ -7,6 +7,7 @@ use engine_bus::clock::mono_ns;
 use engine_bus::{Bus, FrameKind, OutFrame, PeerId};
 use engine_config::RoomVariantDef;
 use engine_manager::{RoomRegistry, is_valid_room_name, random_room_id};
+use engine_webrtc_protocol::secure::UdpSecret;
 use engine_webrtc_protocol::state::tag;
 use serde_json::Value;
 use tracing::warn;
@@ -139,7 +140,13 @@ impl BuiltinRoom {
         }
     }
 
-    pub fn on_tick(&mut self, bus: &Bus, rooms: &RoomRegistry, tick: u64) {
+    pub fn on_tick(
+        &mut self,
+        bus: &Bus,
+        rooms: &RoomRegistry,
+        udp_secret: Option<UdpSecret>,
+        tick: u64,
+    ) {
         let Self::Queue {
             max_players,
             max_wait_ticks,
@@ -150,7 +157,7 @@ impl BuiltinRoom {
             return;
         };
         while waiting.len() >= *max_players {
-            if !start_match(bus, rooms, match_room, &waiting[..*max_players]) {
+            if !start_match(bus, rooms, udp_secret, match_room, &waiting[..*max_players]) {
                 return;
             }
             waiting.drain(..*max_players);
@@ -158,7 +165,7 @@ impl BuiltinRoom {
         let timed_out = waiting
             .first()
             .is_some_and(|w| tick.saturating_sub(w.since_tick) >= *max_wait_ticks);
-        if timed_out && start_match(bus, rooms, match_room, waiting) {
+        if timed_out && start_match(bus, rooms, udp_secret, match_room, waiting) {
             waiting.clear();
         }
     }
@@ -166,7 +173,13 @@ impl BuiltinRoom {
 
 /// Create a room for `group` and send each member `match_ready` with a seat
 /// reservation. Returns `false` (try again later) if no room can be created.
-fn start_match(bus: &Bus, rooms: &RoomRegistry, kind: &str, group: &[Waiting]) -> bool {
+fn start_match(
+    bus: &Bus,
+    rooms: &RoomRegistry,
+    udp_secret: Option<UdpSecret>,
+    kind: &str,
+    group: &[Waiting],
+) -> bool {
     let now_ms = mono_ns() / 1_000_000;
     let created = random_room_id(kind).and_then(|room_id| {
         rooms
@@ -189,12 +202,15 @@ fn start_match(bus: &Bus, rooms: &RoomRegistry, kind: &str, group: &[Waiting]) -
         ) else {
             continue;
         };
-        let seat = serde_json::json!({
+        let mut seat = serde_json::json!({
             "roomId": room_id.as_str(),
             "roomType": kind,
             "wsPath": format!("/ws/{room_id}"),
             "seatToken": ticket.token.as_str(),
         });
+        if let Some(credential) = udp_secret.and_then(|s| s.issue(&ticket.token)) {
+            seat["udpCredential"] = credential.into();
+        }
         send(
             bus,
             &member.peer,

@@ -155,6 +155,10 @@ impl QuicEngine {
         Some(rtt)
     }
 
+    pub fn remote_address(&self, handle: ConnectionHandle) -> Option<SocketAddr> {
+        self.connections.get(&handle).map(Connection::remote_address)
+    }
+
     /// Close a connection; its state is released once the peer had time to hear it.
     pub fn close(&mut self, handle: ConnectionHandle, now: Instant) {
         if let Some(conn) = self.connections.get_mut(&handle) {

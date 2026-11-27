@@ -7,7 +7,9 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::{SignalHub, SignalMsg, signaling_router};
+use engine_config::LimitsConfig;
+
+use crate::{ClientAddr, SignalError, SignalHub, SignalMsg, signaling_router};
 
 /// Open a signaling WebSocket by hand and return the stream after the upgrade.
 async fn connect(addr: SocketAddr, path: &str) -> TcpStream {
@@ -82,4 +84,42 @@ async fn reserved_and_oversized_identifiers_are_refused() {
     assert!(hub.may_signal("r", "a").await);
     assert!(hub.may_signal("r", "server").await);
     assert!(!hub.may_signal("elsewhere", "a").await);
+}
+
+#[tokio::test]
+async fn one_address_holds_only_its_share_of_signaling_sockets() {
+    let hub = SignalHub::new();
+    hub.set_limits(LimitsConfig {
+        connections_per_ip: 2,
+        ..LimitsConfig::default()
+    });
+    let here: std::net::IpAddr = "203.0.113.7".parse().unwrap();
+    let there: std::net::IpAddr = "203.0.113.8".parse().unwrap();
+    let join = async |id: &str, from| hub.register_from(id.into(), "r".into(), 8, Some(from)).await;
+    let _a = join("a", here).await.unwrap();
+    // A refused registration takes no place.
+    assert!(join("a", here).await.is_err());
+    let _b = join("b", here).await.unwrap();
+    assert_eq!(join("c", here).await.unwrap_err(), SignalError::TooManyFromAddress);
+    assert!(!hub.room_peers("r").await.iter().any(|id| id == "c"));
+    let _d = join("d", there).await.unwrap();
+    assert_eq!(hub.address_of("d").await, Some(there));
+
+    hub.unregister("a", "r").await;
+    assert_eq!(hub.address_of("a").await, None);
+    let _c = join("c", here).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_router_tells_the_hub_where_sockets_come_from() {
+    let hub = Arc::new(SignalHub::new());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = signaling_router(hub.clone()).into_make_service_with_connect_info::<ClientAddr>();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let _socket = connect(addr, "/ws/room/peer").await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(hub.address_of("peer").await, Some(addr.ip()));
 }

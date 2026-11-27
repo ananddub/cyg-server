@@ -20,6 +20,8 @@ pub struct Predictor {
     revision: u32,
     /// The prediction: `server` with the pending commands applied.
     predicted: Vec<f32>,
+    /// The prediction one command earlier, to draw between the two.
+    previous: Vec<f32>,
     /// What is still being hidden of the latest corrections.
     offset: Vec<f32>,
 }
@@ -34,6 +36,7 @@ impl Predictor {
             server: Vec::new(),
             revision: 0,
             predicted: Vec::new(),
+            previous: Vec::new(),
             offset: Vec::new(),
         }
     }
@@ -59,6 +62,7 @@ impl Predictor {
         }
         if self.predicted.is_empty() {
             self.predicted = values.to_vec();
+            self.previous = values.to_vec();
             self.offset = vec![0.0; values.len()];
         }
         self.server.clear();
@@ -79,6 +83,7 @@ impl Predictor {
     /// The prediction after a new command was applied to it.
     pub fn advance(&mut self, values: &[f32]) {
         if values.len() == self.predicted.len() {
+            self.previous.clone_from(&self.predicted);
             self.predicted.clear();
             self.predicted.extend_from_slice(values);
         }
@@ -95,11 +100,15 @@ impl Predictor {
             let (_, rule) = self.fields[i];
             let error = difference(rule.blend, value, self.predicted[i]);
             let hidden = self.offset[i] + error;
-            self.offset[i] = if rule.snap > 0.0 && hidden.abs() > rule.snap {
-                0.0
+            if rule.snap > 0.0 && hidden.abs() > rule.snap {
+                // A teleport: nothing to hide or to come from.
+                self.offset[i] = 0.0;
+                self.previous[i] = value;
             } else {
-                hidden
-            };
+                self.offset[i] = hidden;
+                // The step being drawn moves along with the correction.
+                self.previous[i] -= error;
+            }
         }
         self.predicted.clear();
         self.predicted.extend_from_slice(values);
@@ -108,18 +117,33 @@ impl Predictor {
     /// What to draw after `dt` more seconds: the prediction, plus what is left of
     /// the corrections, which fade at `rate` per second (`0` shows them at once).
     pub fn view(&mut self, dt: f32, rate: f32, out: &mut Vec<f32>) {
+        self.view_between(dt, rate, 1.0, out);
+    }
+
+    /// [`Self::view`] part of the way from the prediction one command ago to the
+    /// current one: `part` is how much of a client tick has passed since the last
+    /// command, from `0` to `1`. For drawing more often than commands are sent, at
+    /// the price of showing moves up to a tick later.
+    pub fn view_between(&mut self, dt: f32, rate: f32, part: f32, out: &mut Vec<f32>) {
         let keep = if rate > 0.0 {
             (-rate * dt.max(0.0)).exp()
         } else {
             0.0
         };
+        let behind = if part.is_finite() {
+            1.0 - part.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         out.clear();
-        for (offset, &value) in self.offset.iter_mut().zip(&self.predicted) {
+        for (i, offset) in self.offset.iter_mut().enumerate() {
             *offset *= keep;
             if offset.abs() < 1e-4 {
                 *offset = 0.0;
             }
-            out.push(value + *offset);
+            let value = self.predicted[i];
+            let lag = difference(self.fields[i].1.blend, value, self.previous[i]);
+            out.push(value + lag * behind + *offset);
         }
     }
 }

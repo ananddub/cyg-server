@@ -13,7 +13,8 @@ pub use input::{InputData, PlayerInput, PlayerInputBuffer};
 pub use rate_limit::{MessageRateLimits, RateDecision};
 pub use hitbox::{Hitbox, Shape};
 pub use rewind::{
-    EntityHistory, MAX_HITBOXES, MAX_REWIND_ENTITIES, RayHit, RewindManager, TransformSnapshot,
+    EntityHistory, MAX_HITBOXES, MAX_REWIND_ENTITIES, MAX_WALLS, RayHit, RewindManager,
+    TransformSnapshot,
 };
 pub use rng::RoomRng;
 pub use tick::{FixedClock, TickRunner};

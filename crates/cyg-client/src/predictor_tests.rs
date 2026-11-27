@@ -148,3 +148,39 @@ fn large_corrections_snap_and_angles_take_the_short_way() {
     predictor.view(0.0, 0.0, &mut drawn);
     assert_eq!(drawn, [200.0, 1.0], "no easing asked for");
 }
+
+#[test]
+fn a_view_between_ticks_moves_from_the_last_prediction_to_the_new_one() {
+    let rule = FieldRule {
+        blend: Blend::Linear,
+        snap: 50.0,
+    };
+    let angle = FieldRule {
+        blend: Blend::Angle { turn: 360.0 },
+        snap: 0.0,
+    };
+    let mut predictor = Predictor::new(
+        ENTITY,
+        vec![(SmolStr::new("x"), rule), (SmolStr::new("aim"), angle)],
+    );
+    predictor.capture(&[0.0, 350.0]);
+    let mut out = Vec::new();
+    let mut view = |predictor: &mut Predictor, part| {
+        predictor.view_between(0.0, 1e-9, part, &mut out);
+        out.clone()
+    };
+    predictor.advance(&[10.0, 10.0]);
+    assert_eq!(view(&mut predictor, 0.0), [0.0, -10.0 + 0.0]);
+    assert_eq!(view(&mut predictor, 0.5), [5.0, 0.0]);
+    assert_eq!(view(&mut predictor, 1.0), [10.0, 10.0]);
+    assert_eq!(view(&mut predictor, 7.0), [10.0, 10.0]);
+
+    // A correction moves neither end of the step on screen at once.
+    predictor.correct(&[8.0, 10.0]);
+    assert_eq!(view(&mut predictor, 0.0)[0], 0.0);
+    assert_eq!(view(&mut predictor, 1.0)[0], 10.0);
+    // A teleport shows at once, wherever in the tick.
+    predictor.correct(&[500.0, 10.0]);
+    assert_eq!(view(&mut predictor, 0.0)[0], 500.0);
+    assert_eq!(view(&mut predictor, 1.0)[0], 500.0);
+}

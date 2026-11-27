@@ -1442,11 +1442,13 @@ dependencies = [
  "engine-webrtc-protocol",
  "proptest",
  "rustc-hash",
+ "rustls",
  "smallvec",
  "smol_str 0.3.7",
  "tokio",
  "tungstenite",
  "turmoil",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -1942,6 +1944,7 @@ dependencies = [
  "proptest",
  "quanta",
  "quinn-proto",
+ "rcgen",
  "ring",
  "rustc-hash",
  "rustls",
@@ -1955,6 +1958,7 @@ dependencies = [
  "str0m",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "tracing",
  "tracing-tracy",
@@ -1968,6 +1972,7 @@ name = "engine-signaling"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "engine-config",
  "proptest",
  "scc",
  "serde",
@@ -1975,6 +1980,7 @@ dependencies = [
  "smol_str 0.3.7",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "turmoil",
 ]
@@ -2039,6 +2045,7 @@ dependencies = [
  "bytes",
  "engine-schema",
  "proptest",
+ "ring",
  "rustc-hash",
  "strum",
  "thiserror 2.0.21",

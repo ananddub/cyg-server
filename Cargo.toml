@@ -4,6 +4,7 @@ members = [
     ".",
     "crates/engine-bus",
     "crates/engine-config",
+    "crates/engine-constants",
     "crates/engine-schema",
     "crates/engine-webrtc-protocol",
     "crates/engine-spatial",

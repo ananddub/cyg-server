@@ -27,12 +27,7 @@ use store::{Collection, Field, Store};
 use value::{write_array_len, write_array_set, write_map_delete, write_map_set, write_op};
 use views::Views;
 
-/// Synced entity fields a room may hold.
-pub const MAX_ENTITY_FIELDS: usize = 65_536;
-/// Map entries plus array slots a room may hold.
-pub const MAX_COLLECTION_ELEMENTS: usize = 65_536;
-/// Longest synced map key in bytes.
-pub const MAX_MAP_KEY: usize = 256;
+pub use engine_constants::wasm::{MAX_COLLECTION_ELEMENTS, MAX_ENTITY_FIELDS, MAX_MAP_KEY};
 
 #[derive(Default)]
 pub struct SyncState {

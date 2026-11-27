@@ -10,14 +10,7 @@ use crate::components::EntityId;
 use crate::hitbox::{Hitbox, Shape, ray_sphere};
 
 /// Entities whose history or hitboxes are kept, per room.
-pub const MAX_REWIND_ENTITIES: usize = 8_192;
-/// Hitboxes of one entity.
-pub const MAX_HITBOXES: usize = 16;
-/// Walls a room may place.
-pub const MAX_WALLS: usize = 4_096;
-/// A room may record less often than every tick; an entity unrecorded for longer
-/// than this many ticks was gone.
-const STALE_TICKS: f32 = 2.5;
+pub use engine_constants::core::{MAX_HITBOXES, MAX_REWIND_ENTITIES, MAX_WALLS, STALE_TICKS};
 
 /// Part of the world that stops rays and blasts: it does not move.
 #[derive(Debug, Clone, Copy)]

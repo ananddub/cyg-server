@@ -1,6 +1,6 @@
 //! Feeding packets and draining events.
 
-use super::{read_slice, write_out};
+use super::{ffi_mut, ffi_ref, read_slice, write_out};
 use crate::core::{ClientEvent, ClientState};
 
 pub const EVENT_NONE: i32 = 0;
@@ -22,6 +22,16 @@ pub const EVENT_ATTEMPT_FAILED: i32 = 12;
 pub const EVENT_LEFT: i32 = 13;
 /// `out_a` holds the command number, `out_b` the server tick.
 pub const EVENT_COMMAND_ACK: i32 = 14;
+/// `out_a` holds `local_id`, `out_b` holds `server_entity_id`.
+pub const EVENT_SPAWN_CONFIRMED: i32 = 15;
+/// `out_a` holds `local_id`.
+pub const EVENT_SPAWN_REJECTED: i32 = 16;
+/// `out_a` holds `local_id`, `out_b` holds `server_entity_id`.
+pub const EVENT_SPAWN_REMOVED: i32 = 17;
+/// `out_a` holds `channel_id`, `out_b` holds `key as u32`.
+pub const EVENT_PREDICTED_EVENT_CONFIRMED: i32 = 18;
+/// `out_a` holds `channel_id`, `out_b` holds `key as u32`.
+pub const EVENT_PREDICTED_EVENT_REJECTED: i32 = 19;
 /// An output buffer is too small. The event stays queued and the length
 /// out-parameters hold the negated sizes required.
 pub const EVENT_BUFFER_TOO_SMALL: i32 = -2;
@@ -32,19 +42,14 @@ pub unsafe extern "C" fn cyg_client_feed_packet(
     in_ptr: *const u8,
     in_len: i32,
 ) {
-    let Some(st) = (unsafe { ptr.as_mut() }) else {
-        return;
-    };
+    let st = ffi_mut!(ptr);
     let raw = unsafe { read_slice(in_ptr, in_len) };
     st.feed_packet(raw);
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cyg_client_pending_events(ptr: *const ClientState) -> i32 {
-    let Some(st) = (unsafe { ptr.as_ref() }) else {
-        return 0;
-    };
-    st.pending_events() as i32
+    ffi_ref!(ptr, 0).pending_events() as i32
 }
 
 #[unsafe(no_mangle)]
@@ -59,9 +64,7 @@ pub unsafe extern "C" fn cyg_client_pop_event(
     out_data_cap: i32,
     out_data_len: *mut i32,
 ) -> i32 {
-    let Some(st) = (unsafe { ptr.as_mut() }) else {
-        return EVENT_NONE;
-    };
+    let st = ffi_mut!(ptr, EVENT_NONE);
     let (name_need, data_need) = match st.peek_event() {
         None => return EVENT_NONE,
         Some(ClientEvent::Message { kind, payload }) => (kind.len(), payload.len()),
@@ -101,6 +104,54 @@ pub unsafe extern "C" fn cyg_client_pop_event(
                 unsafe { *out_b = tick };
             }
             EVENT_COMMAND_ACK
+        }
+        ClientEvent::SpawnConfirmed {
+            local_id,
+            server_entity_id,
+        } => {
+            if !out_a.is_null() {
+                unsafe { *out_a = local_id };
+            }
+            if !out_b.is_null() {
+                unsafe { *out_b = server_entity_id as u32 };
+            }
+            EVENT_SPAWN_CONFIRMED
+        }
+        ClientEvent::SpawnRejected { local_id } => {
+            if !out_a.is_null() {
+                unsafe { *out_a = local_id };
+            }
+            EVENT_SPAWN_REJECTED
+        }
+        ClientEvent::SpawnRemoved {
+            local_id,
+            server_entity_id,
+        } => {
+            if !out_a.is_null() {
+                unsafe { *out_a = local_id };
+            }
+            if !out_b.is_null() {
+                unsafe { *out_b = server_entity_id as u32 };
+            }
+            EVENT_SPAWN_REMOVED
+        }
+        ClientEvent::PredictedEventConfirmed { channel_id, key } => {
+            if !out_a.is_null() {
+                unsafe { *out_a = channel_id };
+            }
+            if !out_b.is_null() {
+                unsafe { *out_b = key as u32 };
+            }
+            EVENT_PREDICTED_EVENT_CONFIRMED
+        }
+        ClientEvent::PredictedEventRejected { channel_id, key } => {
+            if !out_a.is_null() {
+                unsafe { *out_a = channel_id };
+            }
+            if !out_b.is_null() {
+                unsafe { *out_b = key as u32 };
+            }
+            EVENT_PREDICTED_EVENT_REJECTED
         }
         ClientEvent::Dropped { code } => {
             if !out_a.is_null() {

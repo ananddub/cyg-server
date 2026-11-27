@@ -13,10 +13,7 @@ use super::store::Field;
 use super::value::{write_field, write_field_clear, write_op};
 use super::views::{Requirements, Views};
 
-/// Flushes within which every unchanged unreliable field is sent again.
-const UNRELIABLE_REFRESH_FLUSHES: usize = 60;
-/// Largest state frame; bigger states are split on operation boundaries.
-const FRAME_BYTES: usize = 48 * 1024;
+use engine_constants::wasm::{FRAME_BYTES, UNRELIABLE_REFRESH_FLUSHES};
 
 /// A state frame to send; `player` is `None` for the whole room.
 pub(crate) struct StateFrame {

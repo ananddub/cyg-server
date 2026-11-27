@@ -305,6 +305,127 @@ namespace Cyg.Native
         [DllImport(__DllName, EntryPoint = "cyg_client_prediction_view_between", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int cyg_client_prediction_view_between(ClientState* ptr, float dt, float rate, float part, float* out_ptr, int out_cap);
 
+        /// <summary>
+        ///  Register an optimistic local spawn and return its stable `local_id` (`0` on null pointer).
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_spawn_predict", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern uint cyg_client_spawn_predict(ClientState* ptr, ushort kind, ulong token, float x, float y, float z, float vx, float vy, float vz);
+
+        /// <summary>
+        ///  Correlate an incoming server entity with the oldest pending local spawn (`kind &lt; 0` matches any kind).
+        ///  Pass `server_born_ms &lt; 0.0` if unknown. Returns `local_id` or `0` if none matched.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_spawn_confirm_fifo", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern uint cyg_client_spawn_confirm_fifo(ClientState* ptr, int kind, int server_entity_id, double server_born_ms);
+
+        /// <summary>
+        ///  Correlate an incoming server entity with a pending local spawn by `token`.
+        ///  Pass `server_born_ms &lt; 0.0` if unknown. Returns `local_id` or `0` if none matched.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_spawn_confirm_token", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern uint cyg_client_spawn_confirm_token(ClientState* ptr, ulong token, int server_entity_id, double server_born_ms);
+
+        /// <summary>
+        ///  Advance unconfirmed local spawns by `dt_sec` and prune expired mispredicts at `now_ms`.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_spawn_tick", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_spawn_tick(ClientState* ptr, double now_ms, float dt_sec);
+
+        /// <summary>
+        ///  Copy `[x, y, z]` of a spawn entry into `out_xyz`. Returns `1` if found, `0` otherwise.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_spawn_pos", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_spawn_pos(ClientState* ptr, uint local_id, float* out_xyz);
+
+        /// <summary>
+        ///  Return the correlated `server_entity_id` for `local_id`, or `-1` if still pending/missing.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_spawn_server_id", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_spawn_server_id(ClientState* ptr, uint local_id);
+
+        /// <summary>
+        ///  Total active predicted/correlated spawn entries.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_spawn_count", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_spawn_count(ClientState* ptr);
+
+        /// <summary>
+        ///  Predict an optimistic event (`sim_born != 0` uses command grace ticks; `0` uses wall-clock TTL).
+        ///  Returns `1` if newly predicted (replay-safe deduplication), `0` if already pending or null.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_event_predict", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_event_predict(ClientState* ptr, uint channel_id, ulong key, int sim_born, uint grace_ticks);
+
+        /// <summary>
+        ///  Confirm a pending predicted event by `(channel_id, key)`. Returns `1` if found, `0` otherwise.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_event_confirm", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_event_confirm(ClientState* ptr, uint channel_id, ulong key);
+
+        /// <summary>
+        ///  Confirm the oldest pending predicted event in `channel_id`. Returns `1` if found, `0` otherwise.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_event_confirm_channel", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_event_confirm_channel(ClientState* ptr, uint channel_id);
+
+        /// <summary>
+        ///  Explicitly reject a pending predicted event. Returns `1` if found, `0` otherwise.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_event_reject", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_event_reject(ClientState* ptr, uint channel_id, ulong key);
+
+        /// <summary>
+        ///  Expire UI-born predicted events whose wall-clock TTL has elapsed at `now_ms`.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_event_tick", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_event_tick(ClientState* ptr, double now_ms);
+
+        /// <summary>
+        ///  Check if `(channel_id, key)` is currently pending (`1` = pending, `0` = not pending).
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_event_has", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_event_has(ClientState* ptr, uint channel_id, ulong key);
+
+        /// <summary>
+        ///  Classify current prediction drift (`0` = Matched, `1` = Jitter, `2` = Diverging).
+        ///  Pass `tolerance &lt;= 0.0` to use the default `1e-3` float-noise floor.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_drift_status", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_drift_status(ClientState* ptr, float tolerance);
+
+        /// <summary>
+        ///  Read rolling drift `(ema, peak)` metrics. Returns `1` on valid pointer, `0` on null.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_drift_metrics", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_drift_metrics(ClientState* ptr, float* out_ema, float* out_peak);
+
+        /// <summary>
+        ///  Bind `(entity_id, field_name)` to the composite `SimReconciler`. Returns `1` if bound, `0` if full/invalid.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_sim_bind", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_sim_bind(ClientState* ptr, int entity_id, byte* name_ptr, int name_len, float angle_turn, float snap);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_sim_clear", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_sim_clear(ClientState* ptr);
+
+        /// <summary>
+        ///  Authoritative composite pose values from the server and their revision. Returns count (`0` until known).
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_sim_server", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_sim_server(ClientState* ptr, float* out_ptr, int out_cap, uint* out_revision);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_sim_correct", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_sim_correct(ClientState* ptr, float* values_ptr, int count);
+
+        [DllImport(__DllName, EntryPoint = "cyg_client_sim_advance", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void cyg_client_sim_advance(ClientState* ptr, float* values_ptr, int count);
+
+        /// <summary>
+        ///  Render pose of the composite `SimReconciler` after `dt` seconds, decaying offsets at `rate`/sec.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_sim_view", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_sim_view(ClientState* ptr, float dt, float rate, float* out_ptr, int out_cap);
+
         [DllImport(__DllName, EntryPoint = "cyg_client_predict_input", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern void cyg_client_predict_input(ClientState* ptr, uint seq, float dx, float dy, float dz, float dt);
 
@@ -451,6 +572,13 @@ namespace Cyg.Native
         /// </summary>
         [DllImport(__DllName, EntryPoint = "cyg_client_sample", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int cyg_client_sample(ClientState* ptr, int entity_id, byte* name_ptr, int name_len, double time_ms, float* out_value);
+
+        /// <summary>
+        ///  Dead-reckon a numeric field forward up to `max_extrap_ms` when `time` is ahead of
+        ///  the newest server sample. Returns `NaN` if the entity or field is not present.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_reckon_f32", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern float cyg_client_reckon_f32(ClientState* ptr, int entity_id, byte* name_ptr, int name_len, double time, double max_extrap_ms);
 
 
     }

@@ -1,6 +1,6 @@
 //! Numbered player commands (see `ClientState::command`).
 
-use super::{read_slice, write_out};
+use super::{ffi_mut, ffi_ref, read_slice, write_out};
 use crate::core::ClientState;
 
 /// Room a command frame may need: header, up to eight repeated commands.
@@ -20,9 +20,7 @@ pub unsafe extern "C" fn cyg_client_command(
     if out_ptr.is_null() || out_cap < COMMAND_FRAME_BYTES {
         return -COMMAND_FRAME_BYTES;
     }
-    let Some(st) = (unsafe { ptr.as_mut() }) else {
-        return 0;
-    };
+    let st = ffi_mut!(ptr, 0);
     match st.command(unsafe { read_slice(data_ptr, data_len) }) {
         Some(frame) => unsafe { write_out(out_ptr, out_cap, &frame) },
         None => 0,
@@ -46,9 +44,7 @@ pub unsafe extern "C" fn cyg_client_resend_commands(
     if out_ptr.is_null() || out_cap < COMMAND_FRAME_BYTES {
         return -COMMAND_FRAME_BYTES;
     }
-    let Some(st) = (unsafe { ptr.as_mut() }) else {
-        return 0;
-    };
+    let st = ffi_mut!(ptr, 0);
     match st.resend_commands(now_ms) {
         Some(frame) => unsafe { write_out(out_ptr, out_cap, &frame) },
         None => 0,
@@ -61,9 +57,7 @@ pub unsafe extern "C" fn cyg_client_resend_commands(
 /// `ptr` must come from `cyg_client_new` or be null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cyg_client_tick_rate(ptr: *const ClientState) -> u32 {
-    unsafe { ptr.as_ref() }
-        .and_then(ClientState::tick_rate)
-        .map_or(0, u32::from)
+    ffi_ref!(ptr, 0).tick_rate().map_or(0, u32::from)
 }
 
 /// Add the next command and send it; returns its number, `0` if it was not sent.
@@ -74,9 +68,7 @@ pub unsafe extern "C" fn cyg_client_send_command(
     data_ptr: *const u8,
     data_len: i32,
 ) -> u32 {
-    let Some(st) = (unsafe { ptr.as_mut() }) else {
-        return 0;
-    };
+    let st = ffi_mut!(ptr, 0);
     st.send_command_net(unsafe { read_slice(data_ptr, data_len) })
         .unwrap_or(0)
 }
@@ -84,9 +76,7 @@ pub unsafe extern "C" fn cyg_client_send_command(
 /// How many commands each frame repeats.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cyg_client_set_command_redundancy(ptr: *mut ClientState, count: u32) {
-    if let Some(st) = unsafe { ptr.as_mut() } {
-        st.set_command_redundancy(count as usize);
-    }
+    ffi_mut!(ptr).set_command_redundancy(count as usize);
 }
 
 /// The number of the latest command.

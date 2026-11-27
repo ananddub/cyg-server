@@ -50,6 +50,38 @@ pub use smoothing::*;
 
 use std::slice;
 
+macro_rules! ffi_ref {
+    ($ptr:expr) => {
+        match unsafe { $ptr.as_ref() } {
+            Some(v) => v,
+            None => return,
+        }
+    };
+    ($ptr:expr, $default:expr) => {
+        match unsafe { $ptr.as_ref() } {
+            Some(v) => v,
+            None => return $default,
+        }
+    };
+}
+
+macro_rules! ffi_mut {
+    ($ptr:expr) => {
+        match unsafe { $ptr.as_mut() } {
+            Some(v) => v,
+            None => return,
+        }
+    };
+    ($ptr:expr, $default:expr) => {
+        match unsafe { $ptr.as_mut() } {
+            Some(v) => v,
+            None => return $default,
+        }
+    };
+}
+
+pub(super) use {ffi_mut, ffi_ref};
+
 unsafe fn read_slice<'a>(ptr: *const u8, len: i32) -> &'a [u8] {
     if ptr.is_null() || len <= 0 {
         &[]
@@ -66,4 +98,16 @@ unsafe fn write_out(dst: *mut u8, cap: i32, src: &[u8]) -> i32 {
         unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst, src.len()) };
     }
     src.len() as i32
+}
+
+#[inline]
+pub(super) unsafe fn read_str<'a>(ptr: *const u8, len: i32) -> Option<&'a str> {
+    std::str::from_utf8(unsafe { read_slice(ptr, len) }).ok()
+}
+
+#[inline]
+pub(super) unsafe fn set_out<T: Copy>(ptr: *mut T, val: T) {
+    if !ptr.is_null() {
+        unsafe { *ptr = val };
+    }
 }

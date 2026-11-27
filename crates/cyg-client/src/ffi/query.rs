@@ -1,6 +1,6 @@
 //! Reading the synced state.
 
-use super::{read_slice, write_out};
+use super::{read_str, set_out, write_out};
 use crate::core::{ClientState, EntityValue};
 
 unsafe fn lookup_field<'a>(
@@ -10,7 +10,7 @@ unsafe fn lookup_field<'a>(
     name_len: i32,
 ) -> Option<&'a EntityValue> {
     let st = unsafe { ptr.as_ref() }?;
-    let name = std::str::from_utf8(unsafe { read_slice(name_ptr, name_len) }).ok()?;
+    let name = unsafe { read_str(name_ptr, name_len) }?;
     st.get_field(entity_id, name)
 }
 
@@ -23,9 +23,7 @@ pub unsafe extern "C" fn cyg_client_get_f32(
     out_val: *mut f32,
 ) -> i32 {
     if let Some(EntityValue::F32(v)) = unsafe { lookup_field(ptr, entity_id, name_ptr, name_len) } {
-        if !out_val.is_null() {
-            unsafe { *out_val = *v };
-        }
+        unsafe { set_out(out_val, *v) };
         1
     } else {
         0
@@ -41,9 +39,7 @@ pub unsafe extern "C" fn cyg_client_get_i32(
     out_val: *mut i32,
 ) -> i32 {
     if let Some(EntityValue::I32(v)) = unsafe { lookup_field(ptr, entity_id, name_ptr, name_len) } {
-        if !out_val.is_null() {
-            unsafe { *out_val = *v };
-        }
+        unsafe { set_out(out_val, *v) };
         1
     } else {
         0
@@ -60,9 +56,7 @@ pub unsafe extern "C" fn cyg_client_get_bool(
 ) -> i32 {
     if let Some(EntityValue::Bool(v)) = unsafe { lookup_field(ptr, entity_id, name_ptr, name_len) }
     {
-        if !out_val.is_null() {
-            unsafe { *out_val = i32::from(*v) };
-        }
+        unsafe { set_out(out_val, i32::from(*v)) };
         1
     } else {
         0

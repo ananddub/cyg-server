@@ -14,5 +14,7 @@ bitflags! {
         const UNRELIABLE = 1 << 4;
         /// Replicate only to the owning client (e.g. hidden cards, private inventory).
         const OWNER_ONLY = 1 << 5;
+        /// Replicate only when the entity is present in the client's `StateView`.
+        const VIEW       = 1 << 6;
     }
 }

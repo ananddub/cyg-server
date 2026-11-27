@@ -18,13 +18,10 @@ use tungstenite::{Error as WsError, HandshakeError, Message, WebSocket};
 use crate::error::NetError;
 use crate::tls::ServerStream;
 
-pub const WS_LISTENER_TOKEN: Token = Token(1);
-pub const WS_PEER_TOKEN_BASE: usize = 16;
-
-/// Largest inbound WebSocket message or frame.
-pub const WS_MAX_MESSAGE_BYTES: usize = 64 * 1024;
-/// Outbound bytes buffered for a slow reader before the connection is dropped.
-pub const WS_MAX_WRITE_BUFFER_BYTES: usize = 1024 * 1024;
+pub const WS_LISTENER_TOKEN: Token = Token(engine_constants::net::WS_LISTENER_TOKEN_ID);
+pub use engine_constants::net::{
+    WS_MAX_MESSAGE_BYTES, WS_MAX_WRITE_BUFFER_BYTES, WS_PEER_TOKEN_BASE,
+};
 
 fn ws_config() -> WebSocketConfig {
     WebSocketConfig::default()

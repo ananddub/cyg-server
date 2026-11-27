@@ -787,7 +787,7 @@ pub fn rewind_sweep(
 }
 
 /// Most entities one [`rewind_blast`] reports.
-pub const MAX_BLAST_HITS: usize = 128;
+pub use engine_constants::sdk::MAX_BLAST_HITS;
 
 /// Everything within `radius` of `center`, nearest first, with every entity where
 /// `shooter` saw it (`0`: where it is now). With `walls_shield`, parts behind a

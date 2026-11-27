@@ -7,6 +7,8 @@ description = "Rapier 2D & 3D authoritative physics, JSON map loader, raycasting
 
 [dependencies]
 bevy_ecs = { version = "0.15", default-features = false }
+bytemuck = { version = "1", features = ["derive"] }
+engine-constants = { path = "../engine-constants" }
 engine-core = { path = "../engine-core" }
 glam = "0.32"
 rapier2d = "0.36"

@@ -19,7 +19,7 @@ use crate::transports::TransportsConfig;
 use crate::watchdog::WatchdogConfig;
 use crate::webhook::WebhookConfig;
 
-pub const DEV_SEAT_SECRET: &str = "cyg-dev-seat-secret";
+pub use engine_constants::config::DEV_SEAT_SECRET;
 
 /// Supported guest logic runtimes compiled to WASM or native.
 #[derive(

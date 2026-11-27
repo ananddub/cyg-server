@@ -31,12 +31,7 @@ use super::voice::NetVoiceRouter;
 use super::webrtc::{drain_webrtc_controls, handle_webrtc_packet, poll_webrtc_peers};
 use super::ws::{accept_ws_connections, handle_ws_token};
 
-const MAX_PING_BYTES: usize = 16;
-const GC_INTERVAL_MS: u64 = 5_000;
-const FAREWELL_COPIES: usize = 3;
-/// How often due round-trip samples are looked for; not a multiple of common
-/// frame times.
-const PROBE_CHECK_MS: u64 = 7;
+use engine_constants::server::{FAREWELL_COPIES, GC_INTERVAL_MS, MAX_PING_BYTES, PROBE_CHECK_MS, RX_BATCH};
 
 pub enum WebRtcControl {
     Offer {
@@ -223,7 +218,6 @@ pub fn run_mio_udp_pump_with_options(
     let mut last_probe_ms: u64 = 0;
     let mut last_rtx_ms: u64 = 0;
 
-    const RX_BATCH: usize = 32;
     let mut rx_bufs = vec![[0u8; 2048]; RX_BATCH];
     let mut recv_meta = [RecvMeta::default(); RX_BATCH];
     let mut tx_scratch = BytesMut::with_capacity(MAX_FRAME);

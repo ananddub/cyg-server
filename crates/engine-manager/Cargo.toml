@@ -9,6 +9,7 @@ description = "Central room lifecycle, hibernation, managed thread supervisor, a
 core_affinity = "0.8"
 engine-bus = { path = "../engine-bus" }
 engine-config = { path = "../engine-config" }
+engine-constants = { path = "../engine-constants" }
 getrandom = "0.3"
 hdrhistogram = "7"
 parking_lot = "0.12"

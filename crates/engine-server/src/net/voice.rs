@@ -13,8 +13,7 @@ use str0m::Output as Str0mOutput;
 use super::demux::PeerRoute;
 use super::state::{NetState, PeerKey};
 
-/// Positions kept for peers that have not joined voice yet.
-const MAX_PENDING_POSITIONS: usize = 4096;
+use engine_constants::server::MAX_PENDING_POSITIONS;
 
 pub(crate) struct NetVoiceRouter {
     config: VoiceConfig,

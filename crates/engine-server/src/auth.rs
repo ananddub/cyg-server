@@ -12,10 +12,7 @@ use ring::hmac;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-/// Longest token accepted.
-const MAX_TOKEN_LEN: usize = 8 * 1024;
-/// Tolerated clock difference with the issuer, in seconds.
-const LEEWAY_SECS: u64 = 5;
+use engine_constants::server::{AUTH_CLOCK_LEEWAY_SECS as LEEWAY_SECS, MAX_TOKEN_LEN};
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum AuthError {

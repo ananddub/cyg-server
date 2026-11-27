@@ -16,12 +16,19 @@ ws = ["dep:tungstenite"]
 tls = ["ws", "dep:rustls", "dep:webpki-roots"]
 
 [dependencies]
+bitflags = "2"
 bytemuck = { version = "1", features = ["derive"] }
 bytes = "1.10"
 engine-webrtc-protocol = { path = "../engine-webrtc-protocol", default-features = false }
+glam = "0.32"
+percent-encoding = "2"
+ringbuffer = "0.15"
 rustc-hash = "2"
+slotmap = "1"
 smallvec = "1"
 smol_str = "0.3"
+url = "2"
+zerocopy = { version = "0.8", features = ["derive"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Encrypted UDP.

@@ -23,14 +23,9 @@ impl Connected<IncomingStream<'_, TcpListener>> for ClientAddr {
 pub type PeerId = SmolStr;
 pub type RoomId = SmolStr;
 
-/// Longest peer or room identifier accepted from a client.
-pub const MAX_ID_LEN: usize = 64;
-/// Largest signaling message (SDP offers are a few KiB).
-pub const MAX_SIGNAL_BYTES: usize = 64 * 1024;
-/// Signaling connections held at once.
-pub const MAX_SIGNAL_PEERS: usize = 10_000;
-/// Messages queued for the game server before senders are refused.
-pub const SERVER_SINK_CAPACITY: usize = 1024;
+pub use engine_constants::signaling::{
+    MAX_ID_LEN, MAX_SIGNAL_BYTES, MAX_SIGNAL_PEERS, SERVER_SINK_CAPACITY,
+};
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SignalError {

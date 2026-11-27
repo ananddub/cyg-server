@@ -19,10 +19,7 @@ use tracing::debug;
 
 use crate::types::ClientAddr;
 
-/// Handshakes in progress at once.
-const MAX_HANDSHAKES: usize = 1_024;
-/// A handshake that takes longer is given up.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+use engine_constants::signaling::{HANDSHAKE_TIMEOUT, MAX_HANDSHAKES};
 
 /// Accepts TCP connections and hands axum the ones that completed a TLS handshake.
 /// Handshakes run side by side, so a slow client delays nobody.

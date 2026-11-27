@@ -123,6 +123,45 @@ impl<const K: usize> SpatialIndex<K> {
         out
     }
 
+    /// Collect the `k` nearest entities to `query_pos` (sorted closest-first) into `out`.
+    /// Uses `kiddo`'s `nearest_n` KD-tree query and merges any overflow bucket entries.
+    pub fn query_top_k_into(&self, query_pos: [f64; K], k: usize, out: &mut Vec<SpatialHit>) {
+        out.clear();
+        if k == 0 {
+            return;
+        }
+        if self.tree.size() != 0
+            && let Some(nz) = std::num::NonZeroUsize::new(k)
+        {
+            for hit in self
+                .tree
+                .query(&query_pos)
+                .nearest_n::<SquaredEuclidean<f64>>(nz)
+                .execute()
+            {
+                out.push(SpatialHit {
+                    entity_id: hit.item,
+                    distance_sq: hit.distance,
+                });
+            }
+        }
+        for (entity_id, distance_sq) in self.overflow_hits(query_pos) {
+            out.push(SpatialHit {
+                entity_id,
+                distance_sq,
+            });
+        }
+        out.sort_by(|a, b| a.distance_sq.total_cmp(&b.distance_sq));
+        out.truncate(k);
+    }
+
+    /// Collect the `k` nearest entities to `query_pos` (sorted closest-first).
+    pub fn query_top_k(&self, query_pos: [f64; K], k: usize) -> Vec<SpatialHit> {
+        let mut out = Vec::with_capacity(k);
+        self.query_top_k_into(query_pos, k, &mut out);
+        out
+    }
+
     /// Find the closest entity to `query_pos`.
     pub fn nearest(&self, query_pos: [f64; K]) -> Option<SpatialHit> {
         let from_tree = (self.tree.size() != 0).then(|| {

@@ -1,7 +1,9 @@
 //! Incoming packets and server payloads.
 
+use bytes::Buf;
 use engine_webrtc_protocol::{FrameFlags, decode_frame};
 use smol_str::SmolStr;
+use zerocopy::FromBytes;
 
 use super::protocol::*;
 use super::{ClientEvent, ClientState, FieldMeta};
@@ -32,16 +34,18 @@ impl ClientState {
             return;
         }
         if raw.len() >= 13 && raw[0] == OPCODE_VOICE {
-            let body = &raw[8..];
-            let gain = f32::from_le_bytes([body[0], body[1], body[2], body[3]]);
-            let speaker_len = body[4] as usize;
-            if body.len() >= 5 + speaker_len {
-                let speaker = String::from_utf8_lossy(&body[5..5 + speaker_len]).into_owned();
-                let payload = body[5 + speaker_len..].to_vec();
+            let mut body = &raw[8..];
+            let Ok(gain) = body.try_get_f32_le() else {
+                return;
+            };
+            let Ok(speaker_len) = body.try_get_u8() else {
+                return;
+            };
+            if let Some((spk, rest)) = body.split_at_checked(speaker_len as usize) {
                 self.push_event(ClientEvent::Voice {
-                    speaker,
+                    speaker: String::from_utf8_lossy(spk).into_owned(),
                     gain,
-                    payload,
+                    payload: rest.to_vec(),
                 });
             }
             return;
@@ -70,34 +74,34 @@ impl ClientState {
                 }
             }
             TAG_MESSAGE => {
-                if body.len() < 3 {
+                let mut b = &body[1..];
+                let Ok(k_len) = b.try_get_u16_le() else {
                     return;
-                }
-                let k_len = u16::from_le_bytes([body[1], body[2]]) as usize;
-                if body.len() < 3 + k_len {
+                };
+                let Some((kind_bytes, rest)) = b.split_at_checked(k_len as usize) else {
                     return;
-                }
-                let kind = String::from_utf8_lossy(&body[3..3 + k_len]).into_owned();
-                let payload = body[3 + k_len..].to_vec();
-                self.push_event(ClientEvent::Message { kind, payload });
+                };
+                self.push_event(ClientEvent::Message {
+                    kind: String::from_utf8_lossy(kind_bytes).into_owned(),
+                    payload: rest.to_vec(),
+                });
             }
             TAG_STATE_TIMED => {
-                if body.len() < 9 {
+                let Ok((hdr, rest)) = TimedHeaderWire::read_from_prefix(&body[1..]) else {
                     return;
-                }
-                let server_ms = u32::from_le_bytes([body[1], body[2], body[3], body[4]]);
-                let input_seq = u32::from_le_bytes([body[5], body[6], body[7], body[8]]);
-                let payload = body[9..].to_vec();
-                if payload.len() >= 12 {
-                    let sx = f32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
-                    let sy = f32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
-                    let sz = f32::from_le_bytes([payload[8], payload[9], payload[10], payload[11]]);
-                    self.prediction.reconcile(input_seq, sx, sy, sz);
+                };
+                if let Ok((pos, _)) = Vec3Wire::read_from_prefix(rest) {
+                    self.prediction.reconcile(
+                        hdr.input_seq.get(),
+                        pos.x.get(),
+                        pos.y.get(),
+                        pos.z.get(),
+                    );
                 }
                 self.push_event(ClientEvent::Timed {
-                    server_ms,
-                    input_seq,
-                    payload,
+                    server_ms: hdr.server_ms.get(),
+                    input_seq: hdr.input_seq.get(),
+                    payload: rest.to_vec(),
                 });
             }
             TAG_STATE => {
@@ -108,13 +112,13 @@ impl ClientState {
                 self.push_event(ClientEvent::SyncEnd);
             }
             TAG_PONG => {
-                if let Some(nonce) = body.get(1..5).and_then(|b| b.try_into().ok()) {
-                    let nonce = u32::from_le_bytes(nonce);
+                let mut b = &body[1..];
+                if let Ok(nonce) = b.try_get_u32_le() {
                     if ServerClock::owns(nonce) {
                         // The server appends its time to a four-byte ping.
-                        if let Some(time) = body.get(5..9).and_then(|b| b.try_into().ok()) {
+                        if let Ok(time) = b.try_get_u32_le() {
                             let now = self.local_ms();
-                            self.clock.answered(nonce, u32::from_le_bytes(time), now);
+                            self.clock.answered(nonce, time, now);
                         }
                     } else if nonce != HEARTBEAT_NONCE {
                         self.push_event(ClientEvent::Pong { nonce });
@@ -122,25 +126,22 @@ impl ClientState {
                 }
             }
             TAG_COMMAND_ACK => {
-                let number = body.get(1..5).and_then(|b| b.try_into().ok());
-                let tick = body.get(5..9).and_then(|b| b.try_into().ok());
-                if let (Some(number), Some(tick)) = (number, tick) {
-                    self.acknowledge_commands(u32::from_le_bytes(number), u32::from_le_bytes(tick));
+                if let Ok((ack, _)) = CommandAckWire::read_from_prefix(&body[1..]) {
+                    self.acknowledge_commands(ack.number.get(), ack.tick.get());
                 }
             }
             TAG_JOINED => {
-                if let Some(id) = body.get(1..5).and_then(|b| b.try_into().ok()) {
+                if let Ok((joined, rest)) = JoinedWire::read_from_prefix(&body[1..]) {
                     // Rooms without synced state send no snapshot.
                     self.finish_resync();
                     // Older servers do not say.
-                    self.tick_rate = body
-                        .get(5..7)
-                        .and_then(|b| b.try_into().ok())
-                        .map(u16::from_le_bytes)
+                    self.tick_rate = U16Wire::read_from_prefix(rest)
+                        .ok()
+                        .map(|(r, _)| r.val.get())
                         .filter(|&rate| rate > 0);
                     self.session.joined();
                     self.push_event(ClientEvent::Joined {
-                        player_id: i32::from_le_bytes(id),
+                        player_id: joined.player_id.get(),
                     });
                 }
             }

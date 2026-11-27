@@ -7,6 +7,7 @@
 
 use smol_str::SmolStr;
 
+use crate::drift::Drift;
 use crate::interpolation::{Blend, FieldRule};
 
 /// Most fields one prediction covers.
@@ -24,6 +25,8 @@ pub struct Predictor {
     previous: Vec<f32>,
     /// What is still being hidden of the latest corrections.
     offset: Vec<f32>,
+    /// Rolling reconcile-drift telemetry.
+    pub drift: Drift,
 }
 
 impl Predictor {
@@ -38,6 +41,7 @@ impl Predictor {
             predicted: Vec::new(),
             previous: Vec::new(),
             offset: Vec::new(),
+            drift: Drift::new(),
         }
     }
 
@@ -96,6 +100,8 @@ impl Predictor {
         if values.len() != self.predicted.len() {
             return;
         }
+        let mut max_err = 0.0f32;
+        let mut teleported = false;
         for (i, &value) in values.iter().enumerate() {
             let (_, rule) = self.fields[i];
             let error = difference(rule.blend, value, self.predicted[i]);
@@ -104,11 +110,18 @@ impl Predictor {
                 // A teleport: nothing to hide or to come from.
                 self.offset[i] = 0.0;
                 self.previous[i] = value;
+                teleported = true;
             } else {
+                max_err = max_err.max(error.abs());
                 self.offset[i] = hidden;
                 // The step being drawn moves along with the correction.
                 self.previous[i] -= error;
             }
+        }
+        if teleported {
+            self.drift.reset();
+        } else {
+            self.drift.update(max_err);
         }
         self.predicted.clear();
         self.predicted.extend_from_slice(values);

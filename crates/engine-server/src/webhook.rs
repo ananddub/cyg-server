@@ -22,9 +22,7 @@ use tokio::sync::{Semaphore, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 use tracing::{debug, warn};
 
-/// Largest response body handed back to a room.
-const MAX_RESPONSE_BYTES: usize = 256 * 1024;
-const POLL_INTERVAL: Duration = Duration::from_millis(5);
+use engine_constants::server::{MAX_RESPONSE_BYTES, WEBHOOK_POLL_INTERVAL as POLL_INTERVAL};
 
 type HttpClient = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
 

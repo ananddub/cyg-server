@@ -14,10 +14,7 @@ use crate::state::{
 };
 use crate::sync::{EntityVal, MAX_MAP_KEY, stamp_state};
 
-const ENV: &str = "env";
-
-/// Largest navigation grid: path search time grows with the cell count.
-const MAX_NAV_CELLS: usize = 1024 * 1024;
+use engine_constants::wasm::{ENV_MODULE as ENV, MAX_METADATA_BYTES, MAX_NAV_CELLS};
 
 /// A usable physics step length, or `None` to keep the previous one.
 fn step_duration(dt: f32) -> Option<f32> {
@@ -95,7 +92,6 @@ fn write_guest_i32s(
 }
 
 /// Largest room metadata published with listings.
-const MAX_METADATA_BYTES: usize = 4 * 1024;
 
 /// Copy as much of `text` as fits and return its full length.
 fn write_guest_text(

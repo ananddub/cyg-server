@@ -21,7 +21,7 @@ pub(super) struct Commands {
     /// Number of the latest command; they keep counting across reconnections.
     latest: u32,
     /// Not yet acknowledged, oldest first, with consecutive numbers.
-    pending: VecDeque<(u32, Vec<u8>)>,
+    pub(super) pending: VecDeque<(u32, SmallVec<[u8; 32]>)>,
     redundancy: usize,
     /// `(number, server tick)` of the latest acknowledgement.
     acked: Option<(u32, u32)>,
@@ -64,7 +64,9 @@ impl ClientState {
         if commands.pending.len() >= MAX_PENDING {
             commands.pending.pop_front();
         }
-        commands.pending.push_back((commands.latest, data.to_vec()));
+        commands
+            .pending
+            .push_back((commands.latest, SmallVec::from_slice(data)));
         Some(self.command_frame())
     }
 
@@ -152,6 +154,11 @@ impl ClientState {
         }
         // The state of that tick came first: it answers these commands.
         self.capture_server_values();
+        let mut rejected = Vec::new();
+        self.predicted_events.on_ack(number, &mut rejected);
+        for (channel_id, key) in rejected {
+            self.push_event(ClientEvent::PredictedEventRejected { channel_id, key });
+        }
         self.push_event(ClientEvent::CommandAck { number, tick });
     }
 }

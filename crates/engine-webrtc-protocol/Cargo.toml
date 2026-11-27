@@ -9,6 +9,7 @@ description = "WebRTC DataChannel zero-copy framing, MTU fragmentation, and quan
 bitflags = "2"
 bytemuck = { version = "1", features = ["derive"] }
 bytes = "1.10"
+engine-constants = { path = "../engine-constants" }
 engine-schema = { path = "../engine-schema", optional = true }
 ring = { version = "0.17", optional = true }
 rustc-hash = "2"

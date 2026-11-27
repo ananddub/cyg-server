@@ -246,4 +246,59 @@ impl PhysicsWorld3D {
             }
         }
     }
+
+    /// Snapshot all tracked 3D rigid-body poses & velocities into a reusable buffer (0 allocations).
+    pub fn snapshot_bodies_into(&self, out: &mut Vec<BodySnapshot3D>) {
+        out.clear();
+        out.extend(self.entity_bodies.iter().filter_map(|(&entity, &handle)| {
+            let body = self.rigid_body_set.get(handle)?;
+            let t = body.translation();
+            let r = body.rotation();
+            let v = body.linvel();
+            let av = body.angvel();
+            Some(BodySnapshot3D {
+                entity,
+                pos: [t.x, t.y, t.z],
+                rot: [r.x, r.y, r.z, r.w],
+                linvel: [v.x, v.y, v.z],
+                angvel: [av.x, av.y, av.z],
+            })
+        }));
+    }
+
+    /// Snapshot all tracked 3D rigid-body poses & velocities for rollback/reconciliation.
+    pub fn snapshot_bodies(&self) -> Vec<BodySnapshot3D> {
+        let mut out = Vec::with_capacity(self.entity_bodies.len());
+        self.snapshot_bodies_into(&mut out);
+        out
+    }
+
+    /// Restore 3D rigid-body poses & velocities from a snapshot and wake affected bodies.
+    pub fn restore_bodies(&mut self, snapshot: &[BodySnapshot3D]) {
+        for s in snapshot {
+            if let Some(&handle) = self.entity_bodies.get(&s.entity)
+                && let Some(body) = self.rigid_body_set.get_mut(handle)
+            {
+                body.set_translation(r3d::Vector::new(s.pos[0], s.pos[1], s.pos[2]), true);
+                let q = r3d::Rotation::from_xyzw(s.rot[0], s.rot[1], s.rot[2], s.rot[3]);
+                body.set_rotation(q, true);
+                body.set_linvel(r3d::Vector::new(s.linvel[0], s.linvel[1], s.linvel[2]), true);
+                body.set_angvel(
+                    r3d::Vector::new(s.angvel[0], s.angvel[1], s.angvel[2]),
+                    true,
+                );
+            }
+        }
+    }
+}
+
+/// Lightweight zero-copy snapshot of a 3D rigid body for `SimReconciler` rollback.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct BodySnapshot3D {
+    pub entity: u32,
+    pub pos: [f32; 3],
+    pub rot: [f32; 4],
+    pub linvel: [f32; 3],
+    pub angvel: [f32; 3],
 }

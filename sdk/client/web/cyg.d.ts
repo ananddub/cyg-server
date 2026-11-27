@@ -105,6 +105,49 @@ export class Room {
     /** `betweenTicks`: draw smoothly between commands, up to a tick later. */
     options?: { smoothing?: number; betweenTicks?: boolean },
   ): Prediction;
+  /** Optimistically spawn a local entity and return its stable `localId`. */
+  spawnPredict(options?: {
+    kind?: number;
+    token?: number | bigint;
+    pos?: [number, number, number];
+    vel?: [number, number, number];
+  }): number;
+  /** Correlate an incoming server entity with a pending local spawn. */
+  confirmSpawn(
+    serverEntityId: number,
+    options?: { kind?: number; token?: number | bigint; serverBornMs?: number },
+  ): number;
+  /** Advance unconfirmed local spawns kinematically and prune expired mispredicts. */
+  tickSpawns(dtSec: number, nowMs?: number): void;
+  /** Current `[x, y, z]` of a predicted spawn, or null if not found. */
+  spawnPos(localId: number): [number, number, number] | null;
+  /** Correlated server entity id for `localId`, or null if pending/missing. */
+  spawnServerId(localId: number): number | null;
+  /** Predict an optimistic event (`true` if newly inserted, `false` if duplicate). */
+  predictEvent(
+    channelId: number,
+    options?: { key?: number | bigint; simBorn?: boolean; graceTicks?: number },
+  ): boolean;
+  /** Confirm a pending predicted event (or oldest in channel if `key` omitted). */
+  confirmEvent(channelId: number, key?: number | bigint): boolean;
+  /** Explicitly reject a pending predicted event. */
+  rejectEvent(channelId: number, key?: number | bigint): boolean;
+  /** Expire UI-born predicted events whose TTL elapsed. */
+  tickPredictedEvents(nowMs?: number): void;
+  /** Whether a predicted event is currently pending. */
+  hasPredictedEvent(channelId: number, key?: number | bigint): boolean;
+  /** Classify rolling reconcile drift (`"matched" | "jitter" | "diverging"`). */
+  driftStatus(tolerance?: number): "matched" | "jitter" | "diverging";
+  /** Rolling reconcile drift `{ ema, peak }` metrics. */
+  driftMetrics(): { ema: number; peak: number } | null;
+  /** Dead-reckon a numeric field forward up to `maxExtrapMs` past the newest sample. */
+  reckon(entity: EntityView | number, field: string, time?: number, maxExtrapMs?: number): number | undefined;
+  /** Bind `(entity, field)` to the composite `SimReconciler`. */
+  simBind(entity: EntityView | number, field: string, options?: { angle?: number; snap?: number }): boolean;
+  /** Clear all composite `SimReconciler` bindings. */
+  simClear(): void;
+  /** Render pose array for the composite `SimReconciler`. */
+  simView(dt?: number, rate?: number): number[] | null;
   /** Smooth synced numbers; the view delay is reported to the server. */
   interpolate(
     fields: string | string[] | Record<string, InterpolationRule | true>,

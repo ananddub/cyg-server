@@ -53,8 +53,7 @@ async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-/// Time allowed for webhooks queued during shutdown.
-const WEBHOOK_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+use engine_constants::server::WEBHOOK_SHUTDOWN_GRACE;
 
 pub struct GameHost {
     pub config: SharedConfig,

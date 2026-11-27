@@ -98,6 +98,38 @@ pub struct DynamicDeltaBatch {
     pub removed: Vec<u32>,
 }
 
+/// Delta packet calculated against a client's acknowledged baseline tick (Quake 3 / Gaffer model).
+/// When `base_tick == 0`, this represents a full baseline snapshot.
+#[derive(Debug, Clone, PartialEq, Encode, Decode)]
+pub struct BaselineDeltaBatch {
+    /// The acknowledged baseline tick against which this delta was computed (0 for full baseline).
+    pub base_tick: u64,
+    /// Target server tick represented by this state.
+    pub target_tick: u64,
+    /// Inbound ack sequence number for transport watermarking.
+    pub ack_seq: u32,
+    /// Entities with field values that changed between `base_tick` and `target_tick`.
+    pub updated: Vec<EntityPatch>,
+    /// Entities created since `base_tick` with their initial field states.
+    pub spawned: Vec<EntityPatch>,
+    /// Entities destroyed since `base_tick`.
+    pub despawned: Vec<u32>,
+}
+
+impl BaselineDeltaBatch {
+    /// Whether this delta batch is a full uncompressed baseline snapshot.
+    #[inline]
+    pub fn is_full_snapshot(&self) -> bool {
+        self.base_tick == 0
+    }
+
+    /// Total number of field patches across updated and spawned entities.
+    pub fn total_patches(&self) -> usize {
+        self.updated.iter().map(|e| e.patches.len()).sum::<usize>()
+            + self.spawned.iter().map(|e| e.patches.len()).sum::<usize>()
+    }
+}
+
 /// Result of splitting a delta batch into Reliable (gameplay/state) and Unreliable (positions) lanes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SplitDeltaBatch {

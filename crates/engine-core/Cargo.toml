@@ -8,6 +8,7 @@ description = "Core game loop, timing, sessions, rate-limiting, rewind, and ECS 
 [dependencies]
 bevy_ecs = { version = "0.15", default-features = false }
 derive_more.workspace = true
+engine-constants = { path = "../engine-constants" }
 glam = "0.32"
 governor = "0.8"
 quanta = "0.12"

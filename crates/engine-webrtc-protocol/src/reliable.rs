@@ -5,21 +5,16 @@ use std::collections::{BTreeMap, VecDeque};
 
 use bytes::{Bytes, BytesMut};
 
+use crate::congestion::{AimdConfig, AimdController, CongestionReason, CongestionState};
 use crate::frames::{AckFrame, FrameHeader, Opcode, decode_frame, encode_frame, is_newer_seq};
 
 /// Largest distance between the oldest unacknowledged packet and the newest one in
 /// flight. An `AckFrame` describes `ack_seq` plus 32 earlier packets, so anything
 /// further behind could never be acknowledged again.
-pub const SEND_WINDOW: u16 = 32;
-/// Packets allowed to wait for window space before the link is declared broken.
-pub const MAX_BACKLOG: usize = 1024;
-/// Least time allowed for an acknowledgement beyond the smoothed round trip.
-const TIMER_GRANULARITY_MS: f64 = 10.0;
-/// Ceiling for the exponential retransmission backoff.
-pub const MAX_BACKOFF_MS: u64 = 1_000;
-
-/// Retransmissions before the server and client give up on a link (about 6 s).
-pub const DEFAULT_MAX_RETRIES: u8 = 10;
+pub use engine_constants::webrtc::{
+    DEFAULT_MAX_RETRIES, MAX_BACKLOG, MAX_BACKOFF_MS, SEND_WINDOW,
+};
+use engine_constants::webrtc::TIMER_GRANULARITY_MS;
 
 /// Encode the wire form of an acknowledgement: `[FrameHeader(Ack)][AckFrame]`.
 pub fn encode_ack(ack: &AckFrame, scratch: &mut BytesMut) -> Bytes {
@@ -37,12 +32,11 @@ pub fn decode_ack(packet: &[u8]) -> Option<AckFrame> {
 
 /// Ping nonce of automatic heartbeats. A server treats a client that sends them
 /// as gone once they stop; other pings carry no such promise.
-pub const HEARTBEAT_NONCE: u32 = u32::MAX;
-
+///
 /// Ping nonces `CLOCK_NONCE..CLOCK_NONCE + 0x100_0000` are a client following
 /// the server's clock. Their pong carries the server time, and two further bytes
 /// in the ping say how many milliseconds behind the client draws.
-pub const CLOCK_NONCE: u32 = 0xC100_0000;
+pub use engine_constants::webrtc::{CLOCK_NONCE, HEARTBEAT_NONCE};
 
 /// Whether a ping nonce is one of [`CLOCK_NONCE`]'s.
 pub fn is_clock_nonce(nonce: u32) -> bool {
@@ -88,6 +82,8 @@ pub struct ReliableUdpState {
     rto_ms: u64,
     /// When the timeout was last raised after one expired.
     rto_raised_ms: u64,
+    /// AIMD congestion controller (RFC 9002 / Gaffer).
+    pub(crate) congestion: AimdController,
 }
 
 impl Default for ReliableUdpState {
@@ -98,6 +94,10 @@ impl Default for ReliableUdpState {
 
 impl ReliableUdpState {
     pub fn new() -> Self {
+        Self::with_congestion(AimdConfig::default())
+    }
+
+    pub fn with_congestion(config: AimdConfig) -> Self {
         Self {
             next_seq: 0,
             in_flight: VecDeque::with_capacity(32),
@@ -111,6 +111,7 @@ impl ReliableUdpState {
             has_rtt: false,
             rto_ms: 50,
             rto_raised_ms: 0,
+            congestion: AimdController::new(config),
         }
     }
 
@@ -163,9 +164,10 @@ impl ReliableUdpState {
     }
 
     fn fits_window(&self, seq: u16) -> bool {
+        let max_window = self.congestion.cwnd_packets().min(SEND_WINDOW);
         self.in_flight
             .front()
-            .is_none_or(|oldest| seq.wrapping_sub(oldest.seq) < SEND_WINDOW)
+            .is_none_or(|oldest| seq.wrapping_sub(oldest.seq) < max_window)
     }
 
     /// Hand over an encoded reliable packet. Returns `true` when it should be put on
@@ -218,15 +220,19 @@ impl ReliableUdpState {
             .retain(|pkt| !is_acked(pkt.seq, ack_seq, ack_bitfield));
     }
 
-    /// Process an incoming [`AckFrame`] at `now_ms`, updating adaptive SRTT/RTO from first-transmission ACKs.
+    /// Process an incoming [`AckFrame`] at `now_ms`, updating adaptive SRTT/RTO and AIMD congestion control.
     /// Returns the round trip in milliseconds if this acknowledgement timed one.
     pub fn on_ack_at(&mut self, ack_seq: u16, ack_bitfield: u32, now_ms: u64) -> Option<f64> {
         let mut rtt_sample = None;
+        let mut acked_packets = 0usize;
+        let mut last_sent_time = 0u64;
         self.in_flight.retain(|pkt| {
             if is_acked(pkt.seq, ack_seq, ack_bitfield) {
                 if pkt.retries == 0 {
                     rtt_sample = Some(now_ms.saturating_sub(pkt.last_sent_ms) as f64);
                 }
+                acked_packets += 1;
+                last_sent_time = pkt.last_sent_ms;
                 false
             } else {
                 true
@@ -236,6 +242,10 @@ impl ReliableUdpState {
         let sample = rtt_sample.map(|sample| sample.max(1.0));
         if let Some(sample) = sample {
             self.update_rtt(sample);
+        }
+        let srtt = self.has_rtt.then_some(self.srtt_ms);
+        for _ in 0..acked_packets {
+            self.congestion.on_packet_acked(last_sent_time, now_ms, sample, srtt);
         }
         sample
     }
@@ -290,7 +300,46 @@ impl ReliableUdpState {
             true
         });
         self.broken |= gave_up;
+        if !resend.is_empty() && self.has_rtt {
+            self.congestion.on_congestion_event(now_ms, CongestionReason::PacketLoss);
+        }
         resend
+    }
+
+    /// Reference to the active AIMD congestion controller.
+    #[inline]
+    pub fn congestion(&self) -> &AimdController {
+        &self.congestion
+    }
+
+    /// Mutable reference to the active AIMD congestion controller.
+    #[inline]
+    pub fn congestion_mut(&mut self) -> &mut AimdController {
+        &mut self.congestion
+    }
+
+    /// Current congestion window in packets.
+    #[inline]
+    pub fn cwnd(&self) -> f32 {
+        self.congestion.cwnd()
+    }
+
+    /// Current congestion window clamped to an integer packet count.
+    #[inline]
+    pub fn cwnd_packets(&self) -> u16 {
+        self.congestion.cwnd_packets()
+    }
+
+    /// Slow start threshold in packets.
+    #[inline]
+    pub fn ssthresh(&self) -> f32 {
+        self.congestion.ssthresh()
+    }
+
+    /// Current congestion state (SlowStart, CongestionAvoidance, or Recovery).
+    #[inline]
+    pub fn congestion_state(&self) -> CongestionState {
+        self.congestion.state()
     }
 
     /// Record an inbound reliable `seq`. Returns `(is_new, ack_frame_to_send)`.
@@ -338,7 +387,7 @@ impl ReliableUdpState {
 
 /// A missing packet that has not arrived for this long never will: the sender
 /// gives up sooner.
-const GAP_TIMEOUT_MS: u64 = 8_000;
+use engine_constants::webrtc::GAP_TIMEOUT_MS;
 
 /// Hands reliable packets on in the order they were sent. Give it each packet
 /// once, after [`ReliableUdpState::on_receive`] found it new.

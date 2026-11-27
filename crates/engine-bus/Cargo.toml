@@ -9,6 +9,7 @@ description = "Lock-free internal communication bus"
 bytes = "1.10"
 crossbeam-channel = "0.5"
 crossbeam-utils = "0.8"
+engine-constants = { path = "../engine-constants" }
 oneshot = "0.1"
 quanta = "0.12"
 rtrb = "0.3"

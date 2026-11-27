@@ -7,6 +7,7 @@ description = "Guest-side CYG game SDK for writing Core WASM rooms (Rust -> wasm
 
 [dependencies]
 bytemuck = { version = "1", features = ["derive"] }
+engine-constants = { path = "../engine-constants" }
 engine-webrtc-protocol = { path = "../engine-webrtc-protocol", default-features = false }
 postcard = { version = "1", features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }

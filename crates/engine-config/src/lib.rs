@@ -30,5 +30,8 @@ pub use tls::TlsConfig;
 pub use transports::{Lane, TransportsConfig};
 pub use watchdog::WatchdogConfig;
 
+/// Centralized engine compile-time constants re-exported through config.
+pub use engine_constants as constants;
+
 #[cfg(test)]
 mod tests;

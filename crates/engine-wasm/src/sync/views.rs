@@ -4,10 +4,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-/// Nodes one player's view may contain.
-const MAX_VIEW_NODES: usize = 4_096;
-/// View changes queued between two flushes.
-const MAX_VIEW_CHANGES: usize = 8_192;
+use engine_constants::wasm::{MAX_VIEW_CHANGES, MAX_VIEW_NODES};
 
 /// View nodes a player needs, all of them, to receive an item.
 pub(super) type Requirements = [Option<i32>; 2];

@@ -11,6 +11,7 @@ base64 = "0.22"
 bytes = "1.10"
 engine-bus = { path = "../engine-bus" }
 engine-config = { path = "../engine-config" }
+engine-constants = { path = "../engine-constants" }
 engine-core = { path = "../engine-core" }
 engine-manager = { path = "../engine-manager" }
 engine-net = { path = "../engine-net" }

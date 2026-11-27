@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use smart_default::SmartDefault;
 use std::time::Duration;
 
-const MAX_WINDOW_SECONDS: u64 = 7 * 24 * 60 * 60;
+use engine_constants::config::MAX_WINDOW_SECONDS;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SmartDefault)]
 #[serde(default)]

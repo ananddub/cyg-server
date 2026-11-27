@@ -61,6 +61,28 @@ impl ClientState {
         )
     }
 
+    /// Dead-reckon a numeric field forward up to `max_extrap_ms` when `time` is ahead
+    /// of the newest server sample.
+    pub fn reckon_f32(
+        &self,
+        entity_id: i32,
+        name: &str,
+        time: f64,
+        max_extrap_ms: f64,
+    ) -> Option<f32> {
+        let (&field, value) = self
+            .entities
+            .get(&entity_id)?
+            .iter()
+            .find(|(id, _)| self.fields.get(id).is_some_and(|m| m.name == name))?;
+        let current = number(value)?;
+        Some(
+            self.smooth
+                .reckon(entity_id, field, time, max_extrap_ms)
+                .unwrap_or(current),
+        )
+    }
+
     /// The view delay to report, if the application smooths anything.
     pub(super) fn view_delay_ms(&self) -> Option<u16> {
         self.smooth

@@ -7,6 +7,8 @@
 
 use std::collections::VecDeque;
 
+use ringbuffer::{ConstGenericRingBuffer, RingBuffer};
+
 /// Ping nonces of the clock; the server reads them too.
 pub use engine_webrtc_protocol::{CLOCK_NONCE, is_clock_nonce};
 const NONCE_MASK: u32 = 0x00FF_FFFF;
@@ -35,7 +37,7 @@ struct Sample {
 #[derive(Debug, Default)]
 pub struct ServerClock {
     pending: VecDeque<(u32, f64)>,
-    samples: VecDeque<Sample>,
+    samples: ConstGenericRingBuffer<Sample, WINDOW>,
     sent: u32,
     next_ping_ms: f64,
     /// The offset in use, and the local time it was last steered.
@@ -96,10 +98,7 @@ impl ServerClock {
         };
         let round_trip = (now_ms - sent_ms).max(0.0);
         let server_ms = self.unwrap_ms(server_ms);
-        if self.samples.len() >= WINDOW {
-            self.samples.pop_front();
-        }
-        self.samples.push_back(Sample {
+        self.samples.push(Sample {
             round_trip,
             offset: server_ms + round_trip / 2.0 - now_ms,
         });

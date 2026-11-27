@@ -14,11 +14,9 @@ use tracing::warn;
 
 use crate::matchmake::RoomListing;
 
-const DEFAULT_GROUP_SIZE: usize = 2;
-const DEFAULT_MAX_WAIT_TICKS: u64 = 1280;
-const DEFAULT_MATCH_ROOM: &str = "match";
-/// Time a matched player has to take the seat in the match room.
-const MATCH_SEAT_TTL_MS: u64 = 15_000;
+use engine_constants::server::{
+    DEFAULT_GROUP_SIZE, DEFAULT_MATCH_ROOM, DEFAULT_MAX_WAIT_TICKS, MATCH_SEAT_TTL_MS,
+};
 
 /// A queued player.
 #[derive(Debug)]

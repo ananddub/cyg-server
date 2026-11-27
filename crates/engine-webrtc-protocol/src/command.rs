@@ -4,10 +4,7 @@
 //! `[count u8][first number u32]` then `[length u8][bytes]` per command; the
 //! numbers are consecutive.
 
-/// Largest single command.
-pub const MAX_COMMAND_BYTES: usize = 128;
-/// Most commands one frame carries.
-pub const MAX_COMMANDS_PER_FRAME: usize = 8;
+pub use engine_constants::webrtc::{MAX_COMMAND_BYTES, MAX_COMMANDS_PER_FRAME};
 
 /// Append a command frame body to `out`. Commands beyond the limits are the
 /// caller's mistake: at most [`MAX_COMMANDS_PER_FRAME`] are written, each cut to

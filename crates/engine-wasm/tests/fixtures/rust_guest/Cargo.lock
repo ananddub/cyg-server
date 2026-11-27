@@ -77,10 +77,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
+name = "engine-constants"
+version = "0.1.0"
+
+[[package]]
 name = "engine-sdk"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "engine-constants",
  "engine-webrtc-protocol",
  "postcard",
  "serde",
@@ -93,6 +98,7 @@ dependencies = [
  "bitflags",
  "bytemuck",
  "bytes",
+ "engine-constants",
  "rustc-hash",
  "strum",
  "thiserror",

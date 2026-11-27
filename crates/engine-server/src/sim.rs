@@ -28,9 +28,7 @@ use crate::commands::CommandQueue;
 use crate::matchmake::{RoomListing, public_event};
 use crate::rooms::{self, BuiltinRoom};
 
-/// A room whose tick traps this many times in a row is destroyed: a trapped
-/// guest may have left its own state half-updated.
-const MAX_CONSECUTIVE_TRAPS: u32 = 3;
+use engine_constants::server::MAX_CONSECUTIVE_TRAPS;
 
 pub struct SimLoopCtx {
     pub config: SharedConfig,

@@ -19,29 +19,16 @@ use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
 use ring::{hkdf, hmac};
 
-pub const SECURE_HELLO: u8 = 12;
-pub const SECURE_WELCOME: u8 = 13;
-pub const SECURE_DATA: u8 = 14;
-/// Bytes a `DATA` packet adds to the frame inside it.
-pub const SECURE_OVERHEAD: usize = DATA_HEADER + TAG;
-
-const VERSION: u8 = 1;
-const KEY: usize = 32;
-const RANDOM: usize = 16;
-const MAC: usize = 32;
-const TAG: usize = 16;
-const NONCE: usize = 12;
-const DATA_HEADER: usize = 9;
-const HELLO_HEADER: usize = 2 + RANDOM + 2;
-const WELCOME_LEN: usize = 1 + 2 * RANDOM + MAC;
-/// Longest seat token a ticket carries.
-const MAX_TOKEN: usize = 200;
-const MAX_TICKET: usize = NONCE + KEY + MAX_TOKEN + TAG;
-/// How far behind the newest packet a late one is still accepted.
-const REPLAY_WINDOW: u64 = 128;
-const TICKET_CONTEXT: &[u8] = b"cyg-udp-ticket";
-const HELLO_CONTEXT: &[u8] = b"cyg-udp-hello";
-const WELCOME_CONTEXT: &[u8] = b"cyg-udp-welcome";
+pub use engine_constants::webrtc::{
+    SECURE_DATA, SECURE_HELLO, SECURE_OVERHEAD_BYTES as SECURE_OVERHEAD, SECURE_WELCOME,
+};
+use engine_constants::webrtc::{
+    DATA_HEADER_BYTES as DATA_HEADER, HELLO_CONTEXT, HELLO_HEADER_BYTES as HELLO_HEADER,
+    KEY_BYTES as KEY, MAC_BYTES as MAC, MAX_TICKET_BYTES as MAX_TICKET,
+    MAX_TOKEN_BYTES as MAX_TOKEN, NONCE_BYTES as NONCE, RANDOM_BYTES as RANDOM,
+    REPLAY_WINDOW_SIZE as REPLAY_WINDOW, TAG_BYTES as TAG, TICKET_CONTEXT, VERSION,
+    WELCOME_CONTEXT, WELCOME_LEN_BYTES as WELCOME_LEN,
+};
 
 fn random<const N: usize>() -> Option<[u8; N]> {
     let mut bytes = [0u8; N];

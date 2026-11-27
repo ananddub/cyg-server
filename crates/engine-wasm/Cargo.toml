@@ -8,6 +8,7 @@ description = "Wasmtime sandbox runtime, pooling allocator, epoch watchdog, and 
 [dependencies]
 blake3 = "1"
 engine-config = { path = "../engine-config" }
+engine-constants = { path = "../engine-constants" }
 engine-core = { path = "../engine-core" }
 engine-nav = { path = "../engine-nav" }
 engine-physics = { path = "../engine-physics" }

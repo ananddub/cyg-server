@@ -62,3 +62,33 @@ test("joinOrCreate seats the client in the matched room", { skip: !process.env.C
   room.leave();
   assert.equal(listing?.clients, 1);
 });
+
+test("predicted spawns, predicted events, drift, reckon, and simReconciler work in Web WASM SDK", async () => {
+  await loadCygWasm();
+  const room = await Room.create("r", null);
+
+  // 1. PredictedSpawns
+  const localId = room.spawnPredict({ kind: 1, token: 77, pos: [0, 0, 0], vel: [10, 0, 0] });
+  assert.ok(localId > 0);
+  room.tickSpawns(0.5, 50);
+  const pos = room.spawnPos(localId);
+  assert.ok(pos && Math.abs(pos[0] - 5) < 1e-4);
+  assert.equal(room.spawnServerId(localId), null);
+  assert.equal(room.confirmSpawn(500, { token: 77 }), localId);
+  assert.equal(room.spawnServerId(localId), 500);
+
+  // 2. PredictedEventChannel
+  assert.equal(room.predictEvent(3, { key: 99, simBorn: false }), true);
+  assert.equal(room.predictEvent(3, { key: 99, simBorn: false }), false); // dedup
+  assert.equal(room.hasPredictedEvent(3, 99), true);
+  assert.equal(room.confirmEvent(3, 99), true);
+  assert.equal(room.hasPredictedEvent(3, 99), false);
+
+  // 3. Drift & SimReconciler
+  assert.equal(room.driftStatus(), "matched");
+  const metrics = room.driftMetrics();
+  assert.deepEqual(metrics, { ema: 0, peak: 0 });
+  assert.equal(room.simBind(1, "x"), true);
+  assert.equal(room.simView(0.016, 12), null); // no server state yet
+  room.simClear();
+});

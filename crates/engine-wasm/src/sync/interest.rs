@@ -6,13 +6,7 @@ use std::collections::BTreeMap;
 use engine_spatial::GridIndex2D;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-/// An entity leaves a player's view only this much beyond the radius, so one on
-/// the edge does not come and go.
-const LEAVE_FACTOR: f32 = 1.15;
-/// Largest radius and coordinate accepted from a room.
-const MAX_EXTENT: f32 = 1.0e6;
-/// Grid cells a radius may span before the grid is made coarser.
-const MAX_CELLS_PER_RADIUS: f32 = 4.0;
+use engine_constants::wasm::{LEAVE_FACTOR, MAX_CELLS_PER_RADIUS, MAX_EXTENT};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Observer {

@@ -132,6 +132,12 @@ impl ClientState {
             }
             OP_REMOVE => {
                 self.smooth.remove_entity(id);
+                if let Some(local_id) = self.spawns.on_server_removed(id) {
+                    self.push_event(ClientEvent::SpawnRemoved {
+                        local_id,
+                        server_entity_id: id,
+                    });
+                }
                 let was_collection = self.remove_collection(id);
                 let entity = self.entities.remove(&id);
                 let existed = entity.is_some();
@@ -166,7 +172,7 @@ impl ClientState {
                 }
             }
             OP_ARRAY_SET => {
-                let index = u32::from_le_bytes(reader.word()?) as usize;
+                let index = reader.u32()? as usize;
                 let value = reader.value()?;
                 if index >= MAX_ARRAY_LEN {
                     return None;
@@ -187,7 +193,7 @@ impl ClientState {
                 items[index] = Some(value);
             }
             OP_ARRAY_LEN => {
-                let len = u32::from_le_bytes(reader.word()?) as usize;
+                let len = reader.u32()? as usize;
                 if len > MAX_ARRAY_LEN {
                     return None;
                 }
@@ -217,7 +223,7 @@ impl ClientState {
             }
             // The node id carries the server tick.
             OP_TIME => {
-                let server_ms = u32::from_le_bytes(reader.word()?);
+                let server_ms = reader.u32()?;
                 let time = self.stamp_state(id as u32, server_ms);
                 self.smooth.commit(time);
             }

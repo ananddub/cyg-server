@@ -15,7 +15,7 @@ use crate::error::ManagerError;
 pub type RoomId = SmolStr;
 
 /// Longest room name accepted from the network.
-pub const MAX_ROOM_NAME_LEN: usize = 64;
+pub use engine_constants::manager::MAX_ROOM_NAME_LEN;
 
 /// Room names that clients may use: short ASCII `[A-Za-z0-9_.:-]`.
 pub fn is_valid_room_name(name: &str) -> bool {

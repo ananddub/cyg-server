@@ -5,8 +5,7 @@ use smart_default::SmartDefault;
 
 use crate::game::{DEV_SEAT_SECRET, GameConfig};
 
-pub const CURRENT_KEY_ID: &str = "current";
-pub const PREVIOUS_KEY_ID: &str = "previous";
+pub use engine_constants::config::{CURRENT_KEY_ID, PREVIOUS_KEY_ID};
 
 /// Constant-time string comparison for server-issued secrets.
 pub fn constant_time_eq(a: &str, b: &str) -> bool {

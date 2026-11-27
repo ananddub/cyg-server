@@ -7,8 +7,7 @@ use tracing::{debug, info};
 use super::demux::PeerRoute;
 use super::state::{NetState, PeerKey, claim_token};
 
-/// WebSocket close code of a deliberate leave.
-const CLOSE_CONSENTED: u16 = 4000;
+use engine_constants::server::CLOSE_CONSENTED;
 
 /// Accept all pending non-blocking WebSocket TCP connections inside `cyg-net-mio`.
 pub(crate) fn accept_ws_connections(

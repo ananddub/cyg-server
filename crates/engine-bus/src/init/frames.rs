@@ -5,7 +5,7 @@ use smol_str::SmolStr;
 pub type PeerId = SmolStr;
 
 /// Largest client input accepted into the simulation.
-pub const MAX_INPUT_BYTES: usize = 16 * 1024;
+pub use engine_constants::bus::MAX_INPUT_BYTES;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Via {

@@ -1,15 +1,16 @@
 //! Wire constants and the frame header.
 
-use bytemuck::{Pod, Zeroable};
 use engine_webrtc_protocol::state::{op, tag};
+pub use engine_webrtc_protocol::{FrameHeader, Opcode};
+use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned, little_endian::{F32, I32, U16, U32}};
 
-pub const OPCODE_INPUT: u8 = 1;
-pub const OPCODE_DELTA: u8 = 3;
-pub const OPCODE_VOICE: u8 = 5;
-pub const OPCODE_JOIN: u8 = 8;
-pub const OPCODE_LEAVE: u8 = 9;
-pub const OPCODE_PING: u8 = 10;
-pub const OPCODE_COMMAND: u8 = 11;
+pub const OPCODE_INPUT: u8 = Opcode::Input as u8;
+pub const OPCODE_DELTA: u8 = Opcode::Delta as u8;
+pub const OPCODE_VOICE: u8 = Opcode::Voice as u8;
+pub const OPCODE_JOIN: u8 = Opcode::Join as u8;
+pub const OPCODE_LEAVE: u8 = Opcode::Leave as u8;
+pub const OPCODE_PING: u8 = Opcode::Ping as u8;
+pub const OPCODE_COMMAND: u8 = Opcode::Command as u8;
 
 pub const TAG_STATE: u8 = tag::STATE;
 pub const TAG_MESSAGE: u8 = tag::MESSAGE;
@@ -36,10 +37,35 @@ pub const OP_MAP_NEW: u8 = op::MAP_NEW;
 pub const OP_TIME: u8 = op::TIME;
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Pod, Zeroable)]
-pub struct FrameHeader {
-    pub opcode: u8,
-    pub flags: u8,
-    pub seq: u16,
-    pub tick: u32,
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+pub(super) struct CommandAckWire {
+    pub number: U32,
+    pub tick: U32,
+}
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+pub(super) struct TimedHeaderWire {
+    pub server_ms: U32,
+    pub input_seq: U32,
+}
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+pub(super) struct Vec3Wire {
+    pub x: F32,
+    pub y: F32,
+    pub z: F32,
+}
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+pub(super) struct JoinedWire {
+    pub player_id: I32,
+}
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+pub(super) struct U16Wire {
+    pub val: U16,
 }

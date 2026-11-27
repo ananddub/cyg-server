@@ -15,6 +15,7 @@ engine-manager = { path = "../engine-manager" }
 engine-nav = { path = "../engine-nav" }
 engine-physics = { path = "../engine-physics" }
 engine-spatial = { path = "../engine-spatial" }
+engine-schema = { path = "../engine-schema" }
 engine-voice = { path = "../engine-voice" }
 engine-wasm = { path = "../engine-wasm" }
 engine-webrtc-protocol = { path = "../engine-webrtc-protocol" }
@@ -58,4 +59,8 @@ harness = false
 
 [[bench]]
 name = "core"
+harness = false
+
+[[bench]]
+name = "view"
 harness = false

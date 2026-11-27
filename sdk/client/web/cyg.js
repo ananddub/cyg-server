@@ -545,6 +545,129 @@ class WasmBridge {
     return count ? this._readValues(count) : null;
   }
 
+  spawnPredict(kind, token, pos, vel) {
+    return this.w.cyg_client_spawn_predict(
+      this.ptr,
+      kind ?? 0,
+      BigInt(token ?? 0),
+      pos?.[0] ?? 0,
+      pos?.[1] ?? 0,
+      pos?.[2] ?? 0,
+      vel?.[0] ?? 0,
+      vel?.[1] ?? 0,
+      vel?.[2] ?? 0,
+    );
+  }
+
+  confirmSpawnFifo(kind, serverEntityId, serverBornMs = -1) {
+    return this.w.cyg_client_spawn_confirm_fifo(
+      this.ptr,
+      kind ?? -1,
+      serverEntityId,
+      serverBornMs,
+    );
+  }
+
+  confirmSpawnToken(token, serverEntityId, serverBornMs = -1) {
+    return this.w.cyg_client_spawn_confirm_token(
+      this.ptr,
+      BigInt(token ?? 0),
+      serverEntityId,
+      serverBornMs,
+    );
+  }
+
+  tickSpawns(nowMs, dtSec) {
+    this.w.cyg_client_spawn_tick(this.ptr, nowMs, dtSec);
+  }
+
+  spawnPos(localId) {
+    const at = this._valuesPtr;
+    if (!this.w.cyg_client_spawn_pos(this.ptr, localId, at)) return null;
+    return this._readValues(3);
+  }
+
+  spawnServerId(localId) {
+    const id = this.w.cyg_client_spawn_server_id(this.ptr, localId);
+    return id >= 0 ? id : null;
+  }
+
+  predictEvent(channelId, key = 0, simBorn = true, graceTicks = 0) {
+    return this.w.cyg_client_event_predict(
+      this.ptr,
+      channelId,
+      BigInt(key ?? 0),
+      simBorn ? 1 : 0,
+      graceTicks,
+    ) === 1;
+  }
+
+  confirmEvent(channelId, key) {
+    return key !== undefined
+      ? this.w.cyg_client_event_confirm(this.ptr, channelId, BigInt(key)) === 1
+      : this.w.cyg_client_event_confirm_channel(this.ptr, channelId) === 1;
+  }
+
+  rejectEvent(channelId, key = 0) {
+    return this.w.cyg_client_event_reject(this.ptr, channelId, BigInt(key ?? 0)) === 1;
+  }
+
+  tickPredictedEvents(nowMs) {
+    this.w.cyg_client_event_tick(this.ptr, nowMs);
+  }
+
+  hasPredictedEvent(channelId, key = 0) {
+    return this.w.cyg_client_event_has(this.ptr, channelId, BigInt(key ?? 0)) === 1;
+  }
+
+  driftStatus(tolerance = 0) {
+    return this.w.cyg_client_drift_status(this.ptr, tolerance);
+  }
+
+  driftMetrics() {
+    if (!this.w.cyg_client_drift_metrics(this.ptr, this.metaPtr, this.metaPtr + 4)) return null;
+    const dv = this._memDV();
+    return { ema: dv.getFloat32(this.metaPtr, true), peak: dv.getFloat32(this.metaPtr + 4, true) };
+  }
+
+  reckon(entityId, field, time, maxExtrapMs = 100) {
+    const length = this._writeName(field);
+    const v = this.w.cyg_client_reckon_f32(this.ptr, entityId, this.namePtr, length, time, maxExtrapMs);
+    return Number.isNaN(v) ? undefined : v;
+  }
+
+  simBind(entityId, field, angle = 0, snap = 0) {
+    const length = this._writeName(field);
+    return this.w.cyg_client_sim_bind(this.ptr, entityId, this.namePtr, length, angle, snap) === 1;
+  }
+
+  simClear() {
+    this.w.cyg_client_sim_clear(this.ptr);
+  }
+
+  simServer() {
+    const at = this._valuesPtr;
+    const count = this.w.cyg_client_sim_server(this.ptr, at, 32, this.metaPtr);
+    if (!count) return null;
+    return { values: this._readValues(count), revision: this._memDV().getUint32(this.metaPtr, true) };
+  }
+
+  simCorrect(values) {
+    this._writeValues(values);
+    this.w.cyg_client_sim_correct(this.ptr, this._valuesPtr, values.length);
+  }
+
+  simAdvance(values) {
+    this._writeValues(values);
+    this.w.cyg_client_sim_advance(this.ptr, this._valuesPtr, values.length);
+  }
+
+  simView(dt, rate) {
+    const at = this._valuesPtr;
+    const count = this.w.cyg_client_sim_view(this.ptr, dt, rate, at, 32);
+    return count ? this._readValues(count) : null;
+  }
+
   /**
    * Call a matchmaking function: `args` are strings (passed as pointer and
    * length) and numbers. Returns its text, or null if it has no answer.
@@ -1128,6 +1251,78 @@ export class Room {
     const names = rules.map((r) => r.name);
     this._prediction = new Prediction(this, names, step, smoothing, betweenTicks);
     return this._prediction;
+  }
+
+  spawnPredict({ kind = 0, token = 0, pos = [0, 0, 0], vel = [0, 0, 0] } = {}) {
+    return this.core.spawnPredict(kind, token, pos, vel);
+  }
+
+  confirmSpawn(serverEntityId, { kind = -1, token, serverBornMs = -1 } = {}) {
+    return token !== undefined
+      ? this.core.confirmSpawnToken(token, serverEntityId, serverBornMs)
+      : this.core.confirmSpawnFifo(kind, serverEntityId, serverBornMs);
+  }
+
+  tickSpawns(dtSec, nowMs = performance.now()) {
+    this.core.tickSpawns(nowMs, dtSec);
+  }
+
+  spawnPos(localId) {
+    return this.core.spawnPos(localId);
+  }
+
+  spawnServerId(localId) {
+    return this.core.spawnServerId(localId);
+  }
+
+  predictEvent(channelId, { key = 0, simBorn = true, graceTicks = 0 } = {}) {
+    return this.core.predictEvent(channelId, key, simBorn, graceTicks);
+  }
+
+  confirmEvent(channelId, key) {
+    return this.core.confirmEvent(channelId, key);
+  }
+
+  rejectEvent(channelId, key = 0) {
+    return this.core.rejectEvent(channelId, key);
+  }
+
+  tickPredictedEvents(nowMs = performance.now()) {
+    this.core.tickPredictedEvents(nowMs);
+  }
+
+  hasPredictedEvent(channelId, key = 0) {
+    return this.core.hasPredictedEvent(channelId, key);
+  }
+
+  driftStatus(tolerance = 0) {
+    const code = this.core.driftStatus(tolerance);
+    return code === 2 ? "diverging" : code === 1 ? "jitter" : "matched";
+  }
+
+  driftMetrics() {
+    return this.core.driftMetrics();
+  }
+
+  reckon(entity, field, time = this.renderTime, maxExtrapMs = 100) {
+    if (!this.core.ptr) return undefined;
+    const id = typeof entity === "number" ? entity : entity?.id;
+    if (id === undefined) return undefined;
+    return this.core.reckon(id, field, time ?? Number.MAX_VALUE, maxExtrapMs);
+  }
+
+  simBind(entity, field, { angle = 0, snap = 0 } = {}) {
+    const id = typeof entity === "number" ? entity : entity?.id;
+    if (id === undefined) return false;
+    return this.core.simBind(id, field, angle, snap);
+  }
+
+  simClear() {
+    this.core.simClear();
+  }
+
+  simView(dt = 0.016, rate = 12) {
+    return this.core.simView(dt, rate);
   }
 
   /**

@@ -11,24 +11,11 @@ use wasmtime::{StoreLimits, StoreLimitsBuilder};
 
 use crate::sync::SyncState;
 
-/// Webhook requests one room may have in progress.
-pub const MAX_PENDING_WEBHOOKS: usize = 32;
-/// Largest webhook payload.
-pub const MAX_WEBHOOK_DATA: usize = 64 * 1024;
-/// Longest webhook event name.
-pub const MAX_WEBHOOK_EVENT: usize = 128;
-/// Largest buffer a guest may pass to a host function.
-pub const MAX_GUEST_READ: usize = 1024 * 1024;
-/// Outbound messages a room may queue between two ticks.
-pub const MAX_OUTBOUND_MESSAGES: usize = 8_192;
-/// Outbound bytes a room may queue between two ticks.
-pub const MAX_OUTBOUND_BYTES: usize = 8 * 1024 * 1024;
-/// Bytes of synced strings per field.
-pub const MAX_FIELD_STRING: usize = 16 * 1024;
-/// Entries in each per-tick request list (kicks, voice changes).
-pub const MAX_PENDING_REQUESTS: usize = 4_096;
-/// Longest seat hold a room may request, in seconds.
-pub const MAX_RECONNECT_SECONDS: u32 = 3_600;
+pub use engine_constants::wasm::{
+    MAX_FIELD_STRING, MAX_GUEST_READ, MAX_OUTBOUND_BYTES, MAX_OUTBOUND_MESSAGES,
+    MAX_PENDING_REQUESTS, MAX_PENDING_WEBHOOKS, MAX_RECONNECT_SECONDS, MAX_WEBHOOK_DATA,
+    MAX_WEBHOOK_EVENT,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboundDelta {

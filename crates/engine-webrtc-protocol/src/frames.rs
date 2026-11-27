@@ -7,7 +7,7 @@ use strum::{AsRefStr, Display};
 
 use crate::error::ProtocolError;
 
-pub const MAX_FRAME: usize = 1200;
+pub use engine_constants::webrtc::MAX_FRAME;
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display, AsRefStr)]

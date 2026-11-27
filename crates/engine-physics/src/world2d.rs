@@ -233,4 +233,53 @@ impl PhysicsWorld2D {
             }
         }
     }
+
+    /// Snapshot all tracked 2D rigid-body poses & velocities into a reusable buffer (0 allocations).
+    pub fn snapshot_bodies_into(&self, out: &mut Vec<BodySnapshot2D>) {
+        out.clear();
+        out.extend(self.entity_bodies.iter().filter_map(|(&entity, &handle)| {
+            let body = self.rigid_body_set.get(handle)?;
+            let t = body.translation();
+            let v = body.linvel();
+            Some(BodySnapshot2D {
+                entity,
+                pos: [t.x, t.y],
+                rot: body.rotation().angle(),
+                linvel: [v.x, v.y],
+                angvel: body.angvel(),
+            })
+        }));
+    }
+
+    /// Snapshot all tracked 2D rigid-body poses & velocities for rollback/reconciliation.
+    pub fn snapshot_bodies(&self) -> Vec<BodySnapshot2D> {
+        let mut out = Vec::with_capacity(self.entity_bodies.len());
+        self.snapshot_bodies_into(&mut out);
+        out
+    }
+
+    /// Restore 2D rigid-body poses & velocities from a snapshot and wake affected bodies.
+    pub fn restore_bodies(&mut self, snapshot: &[BodySnapshot2D]) {
+        for s in snapshot {
+            if let Some(&handle) = self.entity_bodies.get(&s.entity)
+                && let Some(body) = self.rigid_body_set.get_mut(handle)
+            {
+                body.set_translation(r2d::Vector::new(s.pos[0], s.pos[1]), true);
+                body.set_rotation(r2d::Rotation::new(s.rot), true);
+                body.set_linvel(r2d::Vector::new(s.linvel[0], s.linvel[1]), true);
+                body.set_angvel(s.angvel, true);
+            }
+        }
+    }
+}
+
+/// Lightweight zero-copy snapshot of a 2D rigid body for `SimReconciler` rollback.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct BodySnapshot2D {
+    pub entity: u32,
+    pub pos: [f32; 2],
+    pub rot: f32,
+    pub linvel: [f32; 2],
+    pub angvel: f32,
 }

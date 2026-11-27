@@ -1,6 +1,6 @@
 //! Interpolated reading of the synced state (see the `interpolation` module).
 
-use super::read_slice;
+use super::{ffi_ref, read_slice};
 use crate::core::ClientState;
 use crate::interpolation::{Blend, FieldRule};
 
@@ -95,4 +95,23 @@ pub unsafe extern "C" fn cyg_client_sample(
         unsafe { *out_value = value };
     }
     1
+}
+
+/// Dead-reckon a numeric field forward up to `max_extrap_ms` when `time` is ahead of
+/// the newest server sample. Returns `NaN` if the entity or field is not present.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_reckon_f32(
+    ptr: *const ClientState,
+    entity_id: i32,
+    name_ptr: *const u8,
+    name_len: i32,
+    time: f64,
+    max_extrap_ms: f64,
+) -> f32 {
+    let st = ffi_ref!(ptr, f32::NAN);
+    let Some(name) = (unsafe { read_name(name_ptr, name_len) }) else {
+        return f32::NAN;
+    };
+    st.reckon_f32(entity_id, name, time, max_extrap_ms)
+        .unwrap_or(f32::NAN)
 }

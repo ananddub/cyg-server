@@ -53,6 +53,30 @@ pub enum ClientEvent {
         number: u32,
         tick: u32,
     },
+    /// An optimistic local spawn was matched with an authoritative server entity.
+    SpawnConfirmed {
+        local_id: u32,
+        server_entity_id: i32,
+    },
+    /// An optimistic local spawn expired without server confirmation (mispredict).
+    SpawnRejected {
+        local_id: u32,
+    },
+    /// A correlated authoritative entity was removed by the server.
+    SpawnRemoved {
+        local_id: u32,
+        server_entity_id: i32,
+    },
+    /// An optimistic predicted event was confirmed by the server.
+    PredictedEventConfirmed {
+        channel_id: u32,
+        key: u64,
+    },
+    /// An optimistic predicted event expired or was rejected (caller should roll back).
+    PredictedEventRejected {
+        channel_id: u32,
+        key: u64,
+    },
 }
 
 impl ClientState {

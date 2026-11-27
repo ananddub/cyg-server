@@ -77,6 +77,12 @@ impl ClientState {
         self.root = None;
         self.reset_time();
         self.commands.clear();
+        self.spawns.clear();
+        self.predicted_events.clear();
+        self.prediction.drift.reset();
+        if let Some(predictor) = self.predictor.as_mut() {
+            predictor.drift.reset();
+        }
     }
 
     pub fn get_field(&self, entity_id: i32, name: &str) -> Option<&EntityValue> {

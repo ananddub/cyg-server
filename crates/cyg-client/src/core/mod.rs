@@ -46,8 +46,11 @@ use crate::changes::Tracker;
 use crate::clock::ServerClock;
 use crate::interpolation::Interpolator;
 use crate::prediction::{InterpBuffer, PredictionState};
+use crate::predicted_events::PredictedEventStore;
 use crate::predictor::Predictor;
 use crate::session::Session;
+use crate::sim_reconciler::SimReconciler;
+use crate::spawns::SpawnStore;
 
 pub struct ClientState {
     seq: u16,
@@ -81,6 +84,10 @@ pub struct ClientState {
     /// The server values the prediction was last rebuilt from.
     replayed: u32,
     pub interp: InterpBuffer,
+    pub(crate) spawns: SpawnStore,
+    pub(crate) predicted_events: PredictedEventStore,
+    pub(crate) sim_reconciler: SimReconciler,
+    sim_replayed: u32,
     #[cfg(not(target_arch = "wasm32"))]
     socket: Option<transport::Socket>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -129,6 +136,10 @@ impl ClientState {
             predictor: None,
             replayed: 0,
             interp: InterpBuffer::default(),
+            spawns: SpawnStore::new(),
+            predicted_events: PredictedEventStore::new(),
+            sim_reconciler: SimReconciler::new(),
+            sim_replayed: 0,
             #[cfg(not(target_arch = "wasm32"))]
             socket: None,
             #[cfg(not(target_arch = "wasm32"))]

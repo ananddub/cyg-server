@@ -1,7 +1,7 @@
 //! Sans-I/O WebRTC session wrapper around `str0m` for DataChannel transport.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use str0m::change::SdpOffer;
 use str0m::channel::ChannelId;
@@ -11,7 +11,7 @@ use str0m::{Candidate, Event, Input, Output, Rtc};
 use crate::error::NetError;
 
 /// How often a peer reports its statistics, round trip included.
-const STATS_INTERVAL: Duration = Duration::from_secs(1);
+use engine_constants::net::NET_STATS_INTERVAL as STATS_INTERVAL;
 
 /// The address to advertise as an ICE candidate for a socket bound to `bound`.
 ///

@@ -1,7 +1,6 @@
 //! Fast fixed-point `f32` <-> `i16` quantization for positions and angles.
 
-pub const LEN_SCALE: f32 = 16.0;
-pub const ANGLE_SCALE: f32 = 32768.0;
+pub use engine_constants::webrtc::{ANGLE_SCALE, LEN_SCALE};
 
 #[inline]
 pub fn quantize_len(value: f32) -> i16 {

@@ -1,8 +1,7 @@
 //! Smoothing synced numbers: draw a little in the past, between two values the
 //! server sent. Times are server milliseconds; there is no clock or I/O here.
 
-use std::collections::VecDeque;
-
+use ringbuffer::{ConstGenericRingBuffer, RingBuffer};
 use rustc_hash::FxHashMap;
 use smol_str::SmolStr;
 
@@ -46,9 +45,9 @@ struct Sample {
 
 struct Track {
     rule: FieldRule,
-    samples: VecDeque<Sample>,
+    samples: ConstGenericRingBuffer<Sample, MAX_SAMPLES>,
     /// Latest gaps between this field's updates: a far object may get fewer.
-    gaps: VecDeque<f64>,
+    gaps: ConstGenericRingBuffer<f64, OWN_GAPS>,
 }
 
 impl Track {
@@ -86,7 +85,7 @@ pub struct Interpolator {
     pub max_extrapolation_ms: f64,
     /// Follow curves between values instead of straight lines.
     pub curved: bool,
-    gaps: VecDeque<f64>,
+    gaps: ConstGenericRingBuffer<f64, GAPS>,
     /// Time of the newest state seen.
     newest: Option<f64>,
     last_render: Option<f64>,
@@ -101,7 +100,7 @@ impl Default for Interpolator {
             delay_ms: DEFAULT_DELAY_MS,
             max_extrapolation_ms: DEFAULT_EXTRAPOLATION_MS,
             curved: false,
-            gaps: VecDeque::new(),
+            gaps: ConstGenericRingBuffer::new(),
             newest: None,
             last_render: None,
         }
@@ -144,8 +143,8 @@ impl Interpolator {
         for (entity, field, rule, value) in self.pending.drain(..) {
             let track = self.tracks.entry((entity, field)).or_insert_with(|| Track {
                 rule,
-                samples: VecDeque::new(),
-                gaps: VecDeque::new(),
+                samples: ConstGenericRingBuffer::new(),
+                gaps: ConstGenericRingBuffer::new(),
             });
             track.rule = rule;
             let spacing = track.spacing(general);
@@ -155,32 +154,25 @@ impl Interpolator {
                     continue;
                 }
                 if time == last.time {
-                    track.samples.pop_back();
-                } else {
-                    if value != last.value && time - last.time > standstill_after(spacing) {
-                        // Unchanged values are not sent: it stayed put until just now.
-                        track.samples.push_back(Sample {
-                            time: time - spacing,
-                            value: last.value,
-                        });
+                    if let Some(slot) = track.samples.back_mut() {
+                        slot.value = value;
                     }
-                    if track.gaps.len() >= OWN_GAPS {
-                        track.gaps.pop_front();
-                    }
-                    track.gaps.push_back(time - last.time);
+                    continue;
                 }
+                if value != last.value && time - last.time > standstill_after(spacing) {
+                    // Unchanged values are not sent: it stayed put until just now.
+                    track.samples.push(Sample {
+                        time: time - spacing,
+                        value: last.value,
+                    });
+                }
+                track.gaps.push(time - last.time);
             }
-            track.samples.push_back(Sample { time, value });
-            while track.samples.len() > MAX_SAMPLES {
-                track.samples.pop_front();
-            }
+            track.samples.push(Sample { time, value });
         }
         match self.newest {
             Some(newest) if time > newest => {
-                if self.gaps.len() >= GAPS {
-                    self.gaps.pop_front();
-                }
-                self.gaps.push_back(time - newest);
+                self.gaps.push(time - newest);
                 self.newest = Some(time);
             }
             Some(_) => {}
@@ -204,9 +196,13 @@ impl Interpolator {
         if time >= last.time {
             return Some(self.beyond(track, last, time));
         }
-        let after = track.samples.partition_point(|s| s.time <= time);
-        let b = track.samples[after];
-        let Some(a) = after.checked_sub(1).map(|i| track.samples[i]) else {
+        let after = track
+            .samples
+            .iter()
+            .position(|s| s.time > time)
+            .unwrap_or(track.samples.len());
+        let b = *track.samples.get(after)?;
+        let Some(a) = after.checked_sub(1).and_then(|i| track.samples.get(i).copied()) else {
             return Some(b.value);
         };
         if track.teleports(a.value, b.value) {
@@ -216,7 +212,7 @@ impl Interpolator {
         if !self.curved || b.time - a.time > standstill_after(track.spacing(self.spacing())) {
             return Some(a.value + track.delta(a.value, b.value) * part);
         }
-        let earlier = after.checked_sub(2).map(|i| track.samples[i]);
+        let earlier = after.checked_sub(2).and_then(|i| track.samples.get(i).copied());
         let later = track.samples.get(after + 1).copied();
         Some(a.value + curve(track, earlier, a, b, later, part))
     }
@@ -248,6 +244,26 @@ impl Interpolator {
             (2.0 * limit - late).max(0.0)
         };
         last.value + track.delta(before.value, last.value) * (moving / step) as f32
+    }
+
+    /// Dead-reckon a field forward from its newest two samples, capped at `max_extrap_ms`.
+    /// Safe for `Blend::Angle` and skips extrapolation across `snap` teleports.
+    pub fn reckon(&self, entity: i32, field: u8, time: f64, max_extrap_ms: f64) -> Option<f32> {
+        let track = self.tracks.get(&(entity, field))?;
+        let last = *track.samples.back()?;
+        if time <= last.time {
+            return self.sample(entity, field, time);
+        }
+        let Some(before) = track.samples.iter().rev().nth(1).copied() else {
+            return Some(last.value);
+        };
+        let step = last.time - before.time;
+        let limit = max_extrap_ms.max(0.0);
+        if step <= 0.0 || limit <= 0.0 || track.teleports(before.value, last.value) {
+            return Some(last.value);
+        }
+        let forward = (time - last.time).min(limit);
+        Some(last.value + track.delta(before.value, last.value) * (forward / step) as f32)
     }
 
     /// The server time to draw, given the server's clock now and how long state

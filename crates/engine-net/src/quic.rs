@@ -54,7 +54,7 @@ pub fn generate_self_signed_server_config(san: &str) -> Result<ServerConfig, Net
 }
 
 /// Largest message accepted on a single QUIC stream.
-pub const QUIC_MAX_STREAM_MESSAGE: usize = 64 * 1024;
+pub use engine_constants::net::QUIC_MAX_STREAM_MESSAGE;
 
 pub struct QuicEngine {
     endpoint: Endpoint,

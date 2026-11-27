@@ -23,6 +23,7 @@
 use std::collections::BTreeSet;
 use std::mem::take;
 
+use bytes::BufMut;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::core::{ClientState, Collection, EntityValue, write_str};
@@ -131,8 +132,8 @@ struct Batch {
 impl Batch {
     fn record(&mut self, kind: u8, id: i32) -> &mut Vec<u8> {
         self.count += 1;
-        self.bytes.push(kind);
-        self.bytes.extend_from_slice(&id.to_le_bytes());
+        self.bytes.put_u8(kind);
+        self.bytes.put_i32_le(id);
         &mut self.bytes
     }
 }
@@ -265,7 +266,7 @@ impl ClientState {
             {
                 batch
                     .record(CHANGE_ARRAY_LEN, id)
-                    .extend_from_slice(&(items.len() as u32).to_le_bytes());
+                    .put_u32_le(items.len() as u32);
             }
         }
         for slot in take(&mut tracker.slots) {
@@ -280,7 +281,7 @@ impl ClientState {
         if batch.count == 0 {
             return None;
         }
-        batch.bytes[..4].copy_from_slice(&batch.count.to_le_bytes());
+        (&mut batch.bytes[..4]).put_u32_le(batch.count);
         Some(batch.bytes)
     }
 
@@ -316,7 +317,7 @@ impl ClientState {
                     && let Some(item) = items.get(index as usize)
                 {
                     let out = batch.record(CHANGE_ARRAY_ENTRY, id);
-                    out.extend_from_slice(&index.to_le_bytes());
+                    out.put_u32_le(index);
                     write_value(out, self.visible(item.as_ref()));
                 }
             }

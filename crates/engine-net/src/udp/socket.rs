@@ -12,7 +12,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 
 use crate::error::NetError;
 
-pub const UDP_TOKEN: Token = Token(0);
+pub const UDP_TOKEN: Token = Token(engine_constants::net::UDP_TOKEN_ID);
 
 pub struct MioUdpTransport {
     socket: MioUdpSocket,

@@ -7,8 +7,7 @@ use rustc_hash::FxHashMap;
 use crate::error::ProtocolError;
 use crate::frames::{FrameFlags, FrameHeader, MAX_FRAME, Opcode, encode_frame};
 
-pub const MAX_FRAGMENTS: u16 = 64;
-pub const FRAGMENT_TTL_MS: u64 = 2_000;
+pub use engine_constants::webrtc::{FRAGMENT_TTL_MS, MAX_FRAGMENTS, MAX_PENDING_MESSAGES};
 
 /// 12-byte fragment header prepended to each MTU-sized chunk.
 #[repr(C)]
@@ -30,8 +29,6 @@ impl DeltaFragHeader {
 pub const MAX_FRAG_BODY: usize = MAX_FRAME - FrameHeader::SIZE - DeltaFragHeader::SIZE;
 /// Largest message that can be fragmented.
 pub const MAX_MESSAGE: usize = MAX_FRAGMENTS as usize * MAX_FRAG_BODY;
-/// Partially received messages kept per sender; the oldest is evicted beyond this.
-pub const MAX_PENDING_MESSAGES: usize = 64;
 
 /// Fragment `payload` into ready-to-send frames. Each fragment travels in its own
 /// [`FrameHeader`] flagged `FRAGMENTED`, with its own sequence number from

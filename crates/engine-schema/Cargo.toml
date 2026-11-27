@@ -9,7 +9,10 @@ description = "Dynamic Colyseus/WASM state-sync schema descriptors, field-patch 
 bitcode = "0.6"
 bitflags = "2"
 bytes = "1.10"
+engine-constants = { path = "../engine-constants" }
 lz4_flex = "0.11"
+ringbuffer = "0.15"
+rustc-hash = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 smol_str = { version = "0.3", features = ["serde"] }

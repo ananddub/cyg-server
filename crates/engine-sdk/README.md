@@ -1,0 +1,35 @@
+# `engine-sdk`
+
+Guest-side CYG game SDK for authoring authoritative Core WASM rooms (`Rust -> wasm32-unknown-unknown`) with native test stubs for fast `cargo test` execution.
+
+---
+
+## Architecture & Purpose
+
+`engine-sdk` gives game developers an ergonomic Rust API inside WASM rooms while keeping wire overhead minimal (`bytemuck`, `postcard`):
+- **Room Lifecycle (`room.rs`, `macros.rs`):** `GameRoom` trait and FFI export macros bridging guest callbacks (`on_create`, `on_join`, `on_tick`, `on_input`, `on_leave`) to the host.
+- **Typed Contexts (`ctx/`):** Ergonomic handles (`RoomContext`, `Physics2dCtx`, `Physics3dCtx`, `Spatial2dCtx`, `Spatial3dCtx`, `NavCtx`, `NetCtx`, `VoiceCtx`).
+- **Built-in Room Plugins (`plugins/`):** Ready-to-use `LobbyRoom`, `QueueRoom`, `RelayRoom`, and composable `PluginSet`.
+
+---
+
+## Module Breakdown
+
+| File | Responsibility |
+|---|---|
+| [`src/lib.rs`](src/lib.rs) | Crate root re-exporting `GameRoom`, contexts, plugins, ABI, state trackers, and `postcard`/`serde`. |
+| [`src/abi.rs`](src/abi.rs) | Raw `wasm32` `env` extern imports + native host stubs (`physics_raycast`, `spatial_upsert`, `nav_find_path`, `MAX_BLAST_HITS`). |
+| [`src/room.rs`](src/room.rs) | `GameRoom` trait definition for guest rooms. |
+| [`src/macros.rs`](src/macros.rs) | Guest entrypoint export macros. |
+| [`src/state.rs`](src/state.rs) | `StateSync`, `StateTracker`, `MapTracker`, `SplitPatch`, `schema_descriptor`, `OP_UPSERT`, `OP_REMOVE`. |
+| [`src/envelope.rs`](src/envelope.rs) | `Envelope`, `encode_state`, `encode_state_timed`, `encode_message`, `decode_envelope`. |
+| [`src/ctx/`](src/ctx/mod.rs) | Submodules `room.rs`, `net.rs`, `physics.rs`, `spatial.rs`, `nav.rs`, `voice.rs`. |
+| [`src/plugins/`](src/plugins/mod.rs) | `core.rs` (`RoomPlugin`, `PluginSet`), `lobby.rs`, `queue.rs`, `relay.rs`. |
+
+---
+
+## Testing
+
+```bash
+cargo test -p engine-sdk
+```

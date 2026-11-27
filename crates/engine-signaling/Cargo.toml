@@ -8,6 +8,7 @@ description = "WebRTC signaling hub (SDP/ICE) with scc concurrent maps and Axum 
 [dependencies]
 axum = { version = "0.8", features = ["ws", "json"] }
 engine-config = { path = "../engine-config" }
+engine-constants = { path = "../engine-constants" }
 scc = "3.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

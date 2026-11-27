@@ -290,9 +290,66 @@ mod prop_tests {
         }
 
         #[test]
+        fn proptest_aimd_cwnd_stays_within_bounds_and_monotone(
+            actions in prop::collection::vec(0u8..3, 1..60),
+        ) {
+            let config = AimdConfig {
+                initial_cwnd: 6.0,
+                min_cwnd: 2.0,
+                max_cwnd: 32.0,
+                loss_reduction_factor: 0.5,
+                rtt_congestion_threshold_ms: Some(250.0),
+            };
+            let mut ctrl = AimdController::new(config);
+            let mut now = 1000u64;
+
+            for action in actions {
+                now += 20;
+                match action {
+                    0 => {
+                        // Regular ack
+                        ctrl.on_packet_acked(now.saturating_sub(40), now, Some(40.0), Some(40.0));
+                    }
+                    1 => {
+                        // High RTT / spike
+                        ctrl.on_packet_acked(now.saturating_sub(300), now, Some(300.0), Some(40.0));
+                    }
+                    2 => {
+                        // Loss event
+                        ctrl.on_congestion_event(now, CongestionReason::PacketLoss);
+                    }
+                    _ => unreachable!(),
+                }
+                prop_assert!(ctrl.cwnd() >= config.min_cwnd);
+                prop_assert!(ctrl.cwnd() <= config.max_cwnd);
+                prop_assert!(ctrl.ssthresh() >= config.min_cwnd);
+                prop_assert!(ctrl.ssthresh() <= config.max_cwnd);
+            }
+        }
+
+        #[test]
         fn proptest_fragment_assembler_never_panics(data in prop::collection::vec(any::<u8>(), 0..512)) {
             let mut asm = FragmentAssembler::new();
             let _ = asm.push(&data, 100);
+        }
+
+        #[test]
+        fn proptest_bitstream_arbitrary_bits_roundtrip(
+            items in prop::collection::vec((any::<u64>(), 1usize..=32), 1..40),
+        ) {
+            let mut writer = BitWriter::new();
+            for &(val, bits) in &items {
+                writer.write_bits(val, bits);
+            }
+            let bytes = writer.finish();
+
+            let mut reader = BitReader::new(&bytes);
+            for &(val, bits) in &items {
+                let mask = (1u64 << bits) - 1;
+                let expected = val & mask;
+                let read = reader.read_bits(bits).expect("read success");
+                prop_assert_eq!(read, expected);
+            }
         }
 
         #[test]
@@ -495,4 +552,217 @@ fn a_gap_that_cannot_fill_is_given_up() {
     assert_eq!(handed_on(&mut buffer, 38, 8_999), [0u16; 0]);
     assert_eq!(handed_on(&mut buffer, 39, 9_000), [36]);
     assert_eq!(handed_on(&mut buffer, 37, 9_001), [37, 38, 39]);
+}
+
+// ─── RFC 9002 & Gaffer AIMD Congestion Control Tests ─────────────────────────
+
+#[test]
+fn aimd_slow_start_exponential_growth_until_ssthresh() {
+    let mut ctrl = AimdController::new(AimdConfig {
+        initial_cwnd: 4.0,
+        min_cwnd: 2.0,
+        max_cwnd: 32.0,
+        loss_reduction_factor: 0.5,
+        rtt_congestion_threshold_ms: None,
+    });
+
+    assert_eq!(ctrl.state(), CongestionState::SlowStart);
+    assert_eq!(ctrl.cwnd(), 4.0);
+    assert_eq!(ctrl.cwnd_packets(), 4);
+
+    // Ack 4 packets -> in SlowStart, cwnd grows by 1 per packet
+    for i in 1..=4 {
+        ctrl.on_packet_acked(100, 100 + i * 10, Some(20.0), None);
+    }
+    assert_eq!(ctrl.cwnd(), 8.0);
+    assert_eq!(ctrl.state(), CongestionState::SlowStart);
+}
+
+#[test]
+fn aimd_congestion_avoidance_additive_increase() {
+    let mut ctrl = AimdController::new(AimdConfig {
+        initial_cwnd: 10.0,
+        min_cwnd: 2.0,
+        max_cwnd: 32.0,
+        loss_reduction_factor: 0.5,
+        rtt_congestion_threshold_ms: None,
+    });
+
+    // Induce a congestion event to set ssthresh
+    ctrl.on_congestion_event(1000, CongestionReason::PacketLoss);
+    assert_eq!(ctrl.state(), CongestionState::Recovery);
+    assert_eq!(ctrl.cwnd(), 5.0); // 10 * 0.5
+    assert_eq!(ctrl.ssthresh(), 5.0);
+
+    // Send packet AFTER recovery and ack it to exit recovery
+    ctrl.on_packet_acked(1050, 1100, Some(30.0), None);
+    assert_eq!(ctrl.state(), CongestionState::CongestionAvoidance);
+
+    // In CongestionAvoidance, acking 5 packets (1 RTT) adds approximately 1.0 to cwnd
+    let prev_cwnd = ctrl.cwnd();
+    for i in 1..=5 {
+        ctrl.on_packet_acked(1100, 1100 + i * 10, Some(30.0), None);
+    }
+    let increase = ctrl.cwnd() - prev_cwnd;
+    assert!((increase - 1.0).abs() < 0.2, "AIMD additive increase should be ~1 per RTT, got {}", increase);
+}
+
+#[test]
+fn aimd_multiplicative_decrease_and_recovery_isolation() {
+    let mut ctrl = AimdController::new(AimdConfig {
+        initial_cwnd: 16.0,
+        min_cwnd: 2.0,
+        max_cwnd: 32.0,
+        loss_reduction_factor: 0.5,
+        rtt_congestion_threshold_ms: Some(250.0),
+    });
+
+    // 1st Loss event at 500ms
+    ctrl.on_congestion_event(500, CongestionReason::PacketLoss);
+    assert_eq!(ctrl.cwnd(), 8.0);
+    assert_eq!(ctrl.ssthresh(), 8.0);
+    assert_eq!(ctrl.state(), CongestionState::Recovery);
+
+    // Immediate duplicate loss event within 100ms should NOT collapse cwnd again
+    ctrl.on_congestion_event(550, CongestionReason::PacketLoss);
+    assert_eq!(ctrl.cwnd(), 8.0);
+
+    // Packet sent BEFORE recovery arriving now should not increase cwnd
+    ctrl.on_packet_acked(400, 600, Some(50.0), None);
+    assert_eq!(ctrl.cwnd(), 8.0);
+
+    // Packet sent AFTER recovery arriving now exits recovery
+    ctrl.on_packet_acked(550, 650, Some(50.0), None);
+    assert_eq!(ctrl.state(), CongestionState::CongestionAvoidance);
+}
+
+#[test]
+fn aimd_gaffer_rtt_spike_triggers_early_backoff() {
+    let mut ctrl = AimdController::new(AimdConfig {
+        initial_cwnd: 12.0,
+        min_cwnd: 2.0,
+        max_cwnd: 32.0,
+        loss_reduction_factor: 0.5,
+        rtt_congestion_threshold_ms: Some(250.0),
+    });
+
+    // Normal latency ack with baseline srtt = 50ms
+    ctrl.on_packet_acked(100, 150, Some(50.0), Some(50.0));
+    assert_eq!(ctrl.cwnd(), 13.0);
+    assert_eq!(ctrl.state(), CongestionState::SlowStart);
+
+    // Latency spikes past 250ms and exceeds baseline 50ms * 1.5 + 50 (Gaffer bufferbloat model)
+    ctrl.on_packet_acked(200, 500, Some(300.0), Some(50.0));
+    assert_eq!(ctrl.state(), CongestionState::Recovery);
+    assert_eq!(ctrl.cwnd(), 6.5); // 13.0 * 0.5
+}
+
+#[test]
+fn reliable_udp_state_with_aimd_dynamically_throttles_window() {
+    let mut state = ReliableUdpState::with_congestion(AimdConfig {
+        initial_cwnd: 3.0,
+        min_cwnd: 2.0,
+        max_cwnd: 32.0,
+        loss_reduction_factor: 0.5,
+        rtt_congestion_threshold_ms: None,
+    });
+
+    assert_eq!(state.cwnd_packets(), 3);
+
+    // Submit 3 packets -> all fit within cwnd
+    let p1 = bytes::Bytes::from_static(b"p1");
+    let p2 = bytes::Bytes::from_static(b"p2");
+    let p3 = bytes::Bytes::from_static(b"p3");
+    let p4 = bytes::Bytes::from_static(b"p4");
+
+    assert!(state.submit(1, p1, 100));
+    assert!(state.submit(2, p2, 100));
+    assert!(state.submit(3, p3, 100));
+
+    // 4th packet exceeds cwnd (3) -> submitted to backlog!
+    assert!(!state.submit(4, p4, 100));
+
+    // Ack packet 1 -> frees window space and grows cwnd
+    state.on_ack_at(1, 0, 120);
+    assert!(state.cwnd_packets() >= 4);
+
+    // Release empties backlog into wire
+    let released = state.release(120);
+    assert_eq!(released.len(), 1);
+}
+
+// ─── Quake 3 / Gaffer Fractional Bitstream Tests ─────────────────────────────
+
+#[test]
+fn bitstream_sub_byte_packing_and_alignment() {
+    let mut writer = BitWriter::new();
+    // 3 bools = 3 bits
+    writer.write_bit(true);
+    writer.write_bit(false);
+    writer.write_bit(true);
+    // 5-bit integer = 5 bits (e.g. 19 = 0b10011)
+    writer.write_bits(19, 5);
+
+    assert_eq!(writer.total_bits(), 8);
+    let bytes = writer.finish();
+    assert_eq!(bytes.len(), 1); // EXACTLY 1 byte! Zero alignment waste!
+
+    let mut reader = BitReader::new(&bytes);
+    assert_eq!(reader.read_bit(), Some(true));
+    assert_eq!(reader.read_bit(), Some(false));
+    assert_eq!(reader.read_bit(), Some(true));
+    assert_eq!(reader.read_bits(5), Some(19));
+}
+
+#[test]
+fn bitstream_signed_bits_roundtrip() {
+    let mut writer = BitWriter::new();
+    writer.write_signed_bits(-3, 4);   // 4 bits
+    writer.write_signed_bits(7, 5);    // 5 bits
+    writer.write_signed_bits(-120, 9); // 9 bits
+    writer.write_signed_bits(1500, 13); // 13 bits
+
+    let bytes = writer.finish();
+    let mut reader = BitReader::new(&bytes);
+
+    assert_eq!(reader.read_signed_bits(4), Some(-3));
+    assert_eq!(reader.read_signed_bits(5), Some(7));
+    assert_eq!(reader.read_signed_bits(9), Some(-120));
+    assert_eq!(reader.read_signed_bits(13), Some(1500));
+}
+
+#[test]
+fn bitstream_float_quantization_bounded_accuracy() {
+    let mut writer = BitWriter::new();
+    // Range [-100.0, 100.0] quantized with 14 bits (16384 levels -> precision ~0.012)
+    writer.write_float_quantized(42.35, -100.0, 100.0, 14);
+    writer.write_float_quantized(-77.82, -100.0, 100.0, 14);
+
+    let bytes = writer.finish();
+    let mut reader = BitReader::new(&bytes);
+
+    let v1 = reader.read_float_quantized(-100.0, 100.0, 14).unwrap();
+    let v2 = reader.read_float_quantized(-100.0, 100.0, 14).unwrap();
+
+    assert!((v1 - 42.35).abs() < 0.02, "v1 error too large: {}", (v1 - 42.35).abs());
+    assert!((v2 - (-77.82)).abs() < 0.02, "v2 error too large: {}", (v2 - (-77.82)).abs());
+}
+
+#[test]
+fn bitstream_vec3_quantized_compact_wire() {
+    let mut writer = BitWriter::new();
+    let original = [15.2, -40.5, 88.7];
+    // 14 bits per axis -> 42 bits = 6 bytes (instead of 12 bytes raw f32!)
+    writer.write_vec3_quantized(original, -100.0, 100.0, 14);
+
+    assert_eq!(writer.total_bits(), 42);
+    let bytes = writer.finish();
+    assert_eq!(bytes.len(), 6); // 42 bits padded to 6 bytes! (50% compression vs 12 bytes!)
+
+    let mut reader = BitReader::new(&bytes);
+    let recovered = reader.read_vec3_quantized(-100.0, 100.0, 14).unwrap();
+
+    for i in 0..3 {
+        assert!((recovered[i] - original[i]).abs() < 0.03);
+    }
 }

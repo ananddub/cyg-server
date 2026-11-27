@@ -82,6 +82,30 @@ impl SchemaDescriptor {
         }
     }
 
+    /// Returns precomputed `(private_mask, owner_only_mask, view_mask)` as `u64` bitmasks
+    /// for up to 64 schema fields. Each mask has bit `(1 << idx)` set if the field contains
+    /// that flag.
+    #[inline]
+    pub fn flag_masks(&self) -> (u64, u64, u64) {
+        let mut private_mask = 0u64;
+        let mut owner_only_mask = 0u64;
+        let mut view_mask = 0u64;
+        for (i, f) in self.fields.iter().enumerate().take(64) {
+            let flags = f.field_flags();
+            let bit = 1u64 << i;
+            if flags.contains(FieldFlags::PRIVATE) {
+                private_mask |= bit;
+            }
+            if flags.contains(FieldFlags::OWNER_ONLY) {
+                owner_only_mask |= bit;
+            }
+            if flags.contains(FieldFlags::VIEW) {
+                view_mask |= bit;
+            }
+        }
+        (private_mask, owner_only_mask, view_mask)
+    }
+
     pub fn validate_op(&self, field_idx: u8, op: &PatchOp) -> Result<(), SchemaError> {
         let field = self
             .fields

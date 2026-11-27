@@ -24,27 +24,12 @@ new_key_type! {
     pub struct PeerKey;
 }
 
-/// Messages buffered while the simulation is still seating a peer.
-const MAX_QUEUED_MESSAGES: usize = 32;
-/// Pause before asking again after the simulation refused a peer.
-const REFUSED_RETRY_MS: u64 = 1_000;
-/// Connections that never got a seat are dropped after this long without traffic.
-const UNBOUND_IDLE_TIMEOUT_MS: u64 = 10_000;
-/// A WebSocket ping unanswered for this long is replaced by a new one.
-const PROBE_GIVE_UP_MS: u64 = 10_000;
-/// Minimum spacing of round-trip reports to the simulation per peer.
-const RTT_REPORT_INTERVAL_MS: u64 = 250;
-/// Unfinished encrypted UDP handshakes kept at once, and for how long.
-const MAX_HANDSHAKES: usize = 4_096;
-const HANDSHAKE_TTL_MS: u64 = 10_000;
-/// How long a kicked address is ignored.
-const KICK_BAN_MS: u64 = 5_000;
-/// WebSocket close code for a removed player; clients must not reconnect.
-const CLOSE_KICKED: u16 = 4001;
-/// Close codes told to raw UDP peers, which may reconnect after these.
-pub(crate) const CLOSE_GOING_AWAY: u16 = 1001;
-const CLOSE_REFUSED: u16 = 1008;
-pub(crate) const CLOSE_FAILED: u16 = 1011;
+pub(crate) use engine_constants::server::{CLOSE_FAILED, CLOSE_GOING_AWAY};
+use engine_constants::server::{
+    CLOSE_KICKED, CLOSE_REFUSED, HANDSHAKE_TTL_MS, KICK_BAN_MS, MAX_QUEUED_MESSAGES,
+    NET_MAX_HANDSHAKES as MAX_HANDSHAKES, PROBE_GIVE_UP_MS, REFUSED_RETRY_MS,
+    RTT_REPORT_INTERVAL_MS, RTT_WINDOW, UNBOUND_IDLE_TIMEOUT_MS,
+};
 
 pub(crate) struct PeerEntry {
     pub peer_id: PeerId,
@@ -83,9 +68,6 @@ pub(crate) struct PeerEntry {
     pub webrtc: Option<WebRtcPeer>,
     pub ws: Option<MioWsConn>,
 }
-
-/// Round-trip samples a peer's figure is taken from.
-const RTT_WINDOW: usize = 8;
 
 /// A peer's round trip: the lowest of its latest samples. A client that answers
 /// late now and then, for instance only once per frame, or that stalls its

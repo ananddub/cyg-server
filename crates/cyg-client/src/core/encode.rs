@@ -1,6 +1,7 @@
 //! Outgoing frames.
 
 use bytemuck::bytes_of;
+use bytes::BufMut;
 use engine_webrtc_protocol::FrameFlags;
 use smallvec::SmallVec;
 
@@ -68,9 +69,10 @@ impl ClientState {
 
     /// A clock ping that also reports how far behind this client draws.
     pub(super) fn encode_view_ping(&mut self, nonce: u32, delay_ms: u16) -> SmallVec<[u8; 256]> {
-        let mut body = [0; 6];
-        body[..4].copy_from_slice(&nonce.to_le_bytes());
-        body[4..].copy_from_slice(&delay_ms.to_le_bytes());
+        let mut body = [0u8; 6];
+        let mut w = &mut body[..];
+        w.put_u32_le(nonce);
+        w.put_u16_le(delay_ms);
         let seq = self.next_seq();
         Self::encode_frame(OPCODE_PING, 0, seq, 0, &body)
     }

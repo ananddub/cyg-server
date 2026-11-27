@@ -4,15 +4,10 @@
 use engine_core::{PlayerInput, PlayerInputBuffer};
 use smallvec::SmallVec;
 
-/// Commands kept waiting; older ones are discarded beyond this.
-const MAX_BACKLOG: usize = 32;
-/// With more than this still waiting, an extra command runs to catch up.
-const TARGET_BACKLOG: usize = 2;
-/// Ticks a player may be ahead: one is earned each tick, so over time nobody runs
-/// more than one command a tick, however fast they send.
-const MAX_CREDIT: u32 = 8;
-/// Commands run in one tick at most.
-const MAX_PER_TICK: usize = 4;
+use engine_constants::server::{
+    MAX_COMMAND_BACKLOG as MAX_BACKLOG, MAX_COMMAND_CREDIT as MAX_CREDIT,
+    MAX_COMMANDS_PER_TICK as MAX_PER_TICK, TARGET_COMMAND_BACKLOG as TARGET_BACKLOG,
+};
 
 pub(crate) struct CommandQueue {
     buffer: PlayerInputBuffer,

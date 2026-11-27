@@ -26,15 +26,11 @@ use tokio::sync::broadcast;
 
 use crate::auth::verify_hs256;
 
-const DEFAULT_SEAT_TTL_MS: u64 = 15_000;
-/// Lobby events replayable through `?since=`.
-const LOBBY_HISTORY: usize = 1024;
-const DEFAULT_CREATE_RPS: u32 = 100;
-const DEFAULT_CREATE_BURST: u32 = 200;
-/// Largest join options body.
-const MAX_OPTIONS_BYTES: usize = 4 * 1024;
-/// Addresses whose request rate is remembered; beyond it the quiet are forgotten.
-const MAX_TRACKED_ADDRESSES: usize = 16 * 1024;
+use engine_constants::server::{
+    DEFAULT_CREATE_BURST, DEFAULT_CREATE_RPS, DEFAULT_SEAT_TTL_MS,
+    LOBBY_HISTORY_SIZE as LOBBY_HISTORY, MAX_JOIN_OPTIONS_BYTES as MAX_OPTIONS_BYTES,
+    MAX_TRACKED_ADDRESSES,
+};
 
 #[derive(Default)]
 struct LobbyLog {

@@ -1,6 +1,8 @@
 //! WebRTC DataChannel zero-copy framing, MTU fragmentation, and quantization.
 
+pub mod bitstream;
 pub mod command;
+pub mod congestion;
 pub mod error;
 pub mod fragment;
 pub mod frames;
@@ -12,9 +14,11 @@ pub mod state;
 
 #[cfg(feature = "schema")]
 pub use engine_schema::{WireMessage, decode_wire, encode_wire};
+pub use bitstream::{BitReader, BitWriter};
 pub use command::{
     MAX_COMMAND_BYTES, MAX_COMMANDS_PER_FRAME, decode_commands, encode_commands,
 };
+pub use congestion::{AimdConfig, AimdController, CongestionReason, CongestionState};
 pub use error::ProtocolError;
 pub use fragment::{
     DeltaFragHeader, FRAGMENT_TTL_MS, FragmentAssembler, MAX_FRAG_BODY, MAX_FRAGMENTS,

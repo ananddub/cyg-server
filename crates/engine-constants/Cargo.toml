@@ -1,0 +1,8 @@
+[package]
+name = "engine-constants"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Centralized tuning constants, physical bounds, protocol limits, and default configurations"
+
+[dependencies]

@@ -25,6 +25,12 @@ macro_rules! export_game_room {
 
         #[unsafe(no_mangle)]
         pub extern "C" fn on_create() {
+            let host_ver = $crate::abi_version();
+            assert!(
+                host_ver == $crate::WASM_ABI_VERSION,
+                "WASM ABI version mismatch: guest expects {}, host provides {host_ver}",
+                $crate::WASM_ABI_VERSION
+            );
             __cyg_with_room(|r| {
                 if let Some(p) = <$ty as $crate::GameRoom>::plugins(r) {
                     p.dispatch_create(&$crate::RoomContext);

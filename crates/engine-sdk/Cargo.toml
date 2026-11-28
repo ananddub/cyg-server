@@ -13,5 +13,6 @@ postcard = { version = "1", features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
+bolero = "0.13"
 cyg-client = { path = "../cyg-client" }
 proptest = "1"

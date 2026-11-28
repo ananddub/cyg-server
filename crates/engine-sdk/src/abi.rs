@@ -31,6 +31,7 @@ unsafe extern "C" {
     );
     #[link_name = "host_random_u32"]
     fn raw_random_u32() -> u32;
+    fn host_abi_version() -> u32;
     fn host_room_id(out_ptr: *mut u8, max_len: i32) -> i32;
     fn host_kick_player(player_id: i32);
     fn host_finish_match(winner_id: i32);
@@ -64,6 +65,24 @@ unsafe extern "C" {
         radius: f32,
     ) -> i32;
     fn host_physics3d_step(dt: f32);
+    fn host_physics_raycast(
+        ox: f32,
+        oy: f32,
+        dx: f32,
+        dy: f32,
+        max_toi: f32,
+        out_ptr: *mut u8,
+    ) -> i32;
+    fn host_physics3d_raycast(
+        ox: f32,
+        oy: f32,
+        oz: f32,
+        dx: f32,
+        dy: f32,
+        dz: f32,
+        max_toi: f32,
+        out_ptr: *mut u8,
+    ) -> i32;
     fn host_nav_init_grid(w: i32, h: i32) -> i32;
     fn host_nav_set_blocked(x: i32, y: i32, blocked: i32);
     fn host_nav_find_path(
@@ -207,6 +226,9 @@ mod stubs {
     pub(super) unsafe fn host_sync_timed(_: i32, _: u32, _: u32, _: i32, _: *const u8, _: i32) {}
     pub(super) unsafe fn raw_random_u32() -> u32 {
         0
+    }
+    pub(super) unsafe fn host_abi_version() -> u32 {
+        engine_constants::wasm::WASM_ABI_VERSION
     }
     pub(super) unsafe fn host_room_id(_: *mut u8, _: i32) -> i32 {
         0
@@ -405,6 +427,29 @@ mod stubs {
     pub(super) unsafe fn host_physics3d_position(_: i32, _: *mut f32) -> i32 {
         0
     }
+    pub(super) unsafe fn host_physics_raycast(
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: *mut u8,
+    ) -> i32 {
+        0
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn host_physics3d_raycast(
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: *mut u8,
+    ) -> i32 {
+        0
+    }
     pub(super) unsafe fn host_voice_set_position(_: i32, _: f32, _: f32, _: f32) {}
     pub(super) unsafe fn host_voice_set_mute(_: i32, _: i32) {}
     pub(super) unsafe fn host_voice_set_deafened(_: i32, _: i32) {}
@@ -473,14 +518,24 @@ pub fn host_random_u32() -> u32 {
     unsafe { raw_random_u32() }
 }
 
+#[inline]
+pub fn abi_version() -> u32 {
+    unsafe { host_abi_version() }
+}
+
 pub fn room_id() -> String {
     let mut buf = vec![0u8; 128];
-    let n = unsafe { host_room_id(buf.as_mut_ptr(), buf.len() as i32) };
-    if n <= 0 {
-        return String::new();
+    loop {
+        let len = unsafe { host_room_id(buf.as_mut_ptr(), buf.len() as i32) };
+        let Ok(len) = usize::try_from(len) else {
+            return String::new();
+        };
+        if len <= buf.len() {
+            buf.truncate(len);
+            return String::from_utf8_lossy(&buf).into_owned();
+        }
+        buf.resize(len, 0);
     }
-    buf.truncate(n as usize);
-    String::from_utf8_lossy(&buf).into_owned()
 }
 
 #[inline]
@@ -534,8 +589,16 @@ pub fn physics_step(dt: f32) {
 }
 
 #[inline]
-pub fn physics_raycast(_ox: f32, _oy: f32, _dx: f32, _dy: f32, _max_toi: f32) -> RayHit {
-    RayHit::default()
+pub fn physics_raycast(ox: f32, oy: f32, dx: f32, dy: f32, max_toi: f32) -> RayHit {
+    let mut out = [0u8; 8];
+    if unsafe { host_physics_raycast(ox, oy, dx, dy, max_toi, out.as_mut_ptr()) } == 0 {
+        return RayHit::default();
+    }
+    RayHit {
+        hit: true,
+        entity_id: i32::from_le_bytes([out[0], out[1], out[2], out[3]]),
+        toi: f32::from_le_bytes([out[4], out[5], out[6], out[7]]),
+    }
 }
 
 #[inline]
@@ -557,15 +620,23 @@ pub fn physics3d_step(dt: f32) {
 
 #[inline]
 pub fn physics3d_raycast(
-    _ox: f32,
-    _oy: f32,
-    _oz: f32,
-    _dx: f32,
-    _dy: f32,
-    _dz: f32,
-    _max_toi: f32,
+    ox: f32,
+    oy: f32,
+    oz: f32,
+    dx: f32,
+    dy: f32,
+    dz: f32,
+    max_toi: f32,
 ) -> RayHit {
-    RayHit::default()
+    let mut out = [0u8; 8];
+    if unsafe { host_physics3d_raycast(ox, oy, oz, dx, dy, dz, max_toi, out.as_mut_ptr()) } == 0 {
+        return RayHit::default();
+    }
+    RayHit {
+        hit: true,
+        entity_id: i32::from_le_bytes([out[0], out[1], out[2], out[3]]),
+        toi: f32::from_le_bytes([out[4], out[5], out[6], out[7]]),
+    }
 }
 
 #[inline]

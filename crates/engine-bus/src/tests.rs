@@ -238,4 +238,44 @@ mod shuttle_tests {
             100,
         );
     }
+
+    #[test]
+    fn send_delta_backpressure_and_drain_and_seat_claim_token() {
+        use crate::bus::global::{DELTA_HARD_LIMIT, DELTA_SOFT_LIMIT};
+        use crate::init::frames::{FrameKind, OutFrame};
+        use crate::init::msg::SeatClaim;
+
+        let bus = Bus::new(16, 16);
+        assert!(!bus.is_draining());
+        bus.request_drain();
+        assert!(bus.is_draining());
+
+        let make_frame = |kind| OutFrame {
+            peer_id: "p1".into(),
+            kind,
+            bytes: bytes::Bytes::from_static(b"x"),
+        };
+
+        // Below soft limit: both Unreliable and Reliable accepted
+        for _ in 0..DELTA_SOFT_LIMIT {
+            assert!(bus.send_delta(make_frame(FrameKind::Unreliable)));
+        }
+        assert_eq!(bus.deltas.tx.len(), DELTA_SOFT_LIMIT);
+
+        // At soft limit: Unreliable is shed (false), Reliable is still accepted (true)
+        assert!(!bus.send_delta(make_frame(FrameKind::Unreliable)));
+        assert!(bus.send_delta(make_frame(FrameKind::Reliable)));
+
+        // Fill up to hard limit with Reliable
+        while bus.deltas.tx.len() < DELTA_HARD_LIMIT {
+            assert!(bus.send_delta(make_frame(FrameKind::Reliable)));
+        }
+        // At hard limit: even Reliable is shed (false)
+        assert!(!bus.send_delta(make_frame(FrameKind::Reliable)));
+
+        // SeatClaim::token variants
+        assert_eq!(SeatClaim::Open.token(), None);
+        assert_eq!(SeatClaim::Reserved("tk-res".into()).token(), Some(&"tk-res".into()));
+        assert_eq!(SeatClaim::Resume("tk-old".into()).token(), Some(&"tk-old".into()));
+    }
 }

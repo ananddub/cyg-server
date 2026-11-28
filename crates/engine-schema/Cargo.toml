@@ -20,4 +20,6 @@ thiserror = "2"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [dev-dependencies]
+bolero = "0.13"
+dhat = "0.3"
 proptest = "1"

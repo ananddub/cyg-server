@@ -1005,3 +1005,240 @@ proptest::proptest! {
         proptest::prop_assert!(wire_size <= budgeter.available_payload_budget());
     }
 }
+
+
+// ─── SNAPSHOT HISTORY & BUDGETER EDGE-CASE TESTS ──────────────────────────────
+
+#[test]
+fn snapshot_history_invalid_and_missing_ticks_fallback_gracefully() {
+    let mut history = SnapshotHistory::new(4);
+    let mut s1 = FxHashMap::default();
+    let mut e1 = FxHashMap::default();
+    e1.insert(0, WireValue::U32(42));
+    s1.insert(1, e1);
+    history.record(10, s1.clone(), FxHashMap::default());
+
+    let mut batch = BaselineDeltaBatch {
+        base_tick: 0,
+        target_tick: 0,
+        ack_seq: 1,
+        updated: Vec::new(),
+        spawned: Vec::new(),
+        despawned: Vec::new(),
+    };
+
+    // Missing target_tick returns false without panicking
+    assert!(!history.diff_baseline_into(10, 999, 1, &mut batch));
+
+    // base_tick >= target_tick falls back to full snapshot of target_tick
+    assert!(!history.diff_baseline_into(20, 10, 1, &mut batch));
+    assert!(batch.is_full_snapshot());
+    assert_eq!(batch.spawned.len(), 1);
+    assert_eq!(batch.spawned[0].entity_id, 1);
+}
+
+#[test]
+fn bandwidth_budgeter_zero_and_tiny_budget_never_underflows() {
+    // Budget smaller than header + preamble + margin -> available_payload_budget == 0
+    let config = BandwidthBudgetConfig {
+        max_packet_bytes: 10,
+        packet_header_overhead_bytes: 28,
+        batch_preamble_bytes: 16,
+        safety_margin_bytes: 16,
+        max_entities_per_packet: 64,
+    };
+    let mut budgeter = BandwidthBudgeter::new(config);
+    assert_eq!(budgeter.available_payload_budget(), 0);
+
+    let mut acc = PriorityAccumulator::new();
+    acc.accumulate(1, 500.0);
+
+    let batch = DynamicDeltaBatch {
+        tick: 1,
+        ack_seq: 1,
+        updated: vec![EntityPatch {
+            entity_id: 1,
+            patches: vec![FieldPatch {
+                field_idx: 0,
+                op: PatchOp::Set(WireValue::U32(99)),
+            }],
+        }],
+        removed: vec![2],
+    };
+
+    let out = budgeter.budget_delta_batch(&batch, &mut acc, Some(1));
+    assert!(out.updated.is_empty());
+    // Skipped entity keeps its priority
+    assert_eq!(acc.get_priority(1), 500.0);
+
+    // Zero tick_rate / kbps in from_target_rate must not divide by zero
+    let safe = BandwidthBudgeter::from_target_rate(0, 0, 1200);
+    assert!(safe.current_budget_bytes() >= 128);
+}
+
+
+// ─── MUTATION-HARDENED TESTS (SNAPSHOT HISTORY & PRIORITY BUDGETER) ──────────
+
+#[test]
+fn snapshot_history_mutation_hardening_accessors_and_clear() {
+    let mut history = SnapshotHistory::new(4);
+    assert!(history.is_empty());
+    assert_eq!(history.len(), 0);
+    assert_eq!(history.capacity(), 4);
+    assert_eq!(history.oldest_tick(), None);
+    assert_eq!(history.newest_tick(), None);
+
+    for t in 10..=15u64 {
+        let mut s = FxHashMap::default();
+        let mut e = FxHashMap::default();
+        e.insert(0, WireValue::U32(t as u32));
+        s.insert(1, e);
+        history.record(t, s, FxHashMap::default());
+    }
+
+    assert!(!history.is_empty());
+    assert_eq!(history.len(), 4);
+    assert_eq!(history.oldest_tick(), Some(12));
+    assert_eq!(history.newest_tick(), Some(15));
+
+    history.clear();
+    assert!(history.is_empty());
+    assert_eq!(history.len(), 0);
+    assert_eq!(history.oldest_tick(), None);
+    assert_eq!(history.newest_tick(), None);
+}
+
+#[test]
+fn priority_and_budgeter_mutation_hardening_all_methods() {
+    // 1. PriorityAccumulator helpers: accumulate_distance_sq, remove, retain, len, is_empty, clear, invalid inputs
+    let mut acc = PriorityAccumulator::with_capacity(16);
+    assert!(acc.is_empty());
+    assert_eq!(acc.len(), 0);
+
+    // Invalid / non-positive priorities are ignored
+    acc.accumulate(1, 0.0);
+    acc.accumulate(1, -5.0);
+    acc.accumulate(1, f32::NAN);
+    acc.accumulate_distance(1, f32::NAN, 100.0);
+    acc.accumulate_distance(1, 10.0, 0.0);
+    acc.accumulate_distance_sq(1, -1.0, 100.0);
+    acc.accumulate_distance_sq(1, f32::NAN, 100.0);
+    assert!(acc.is_empty());
+
+    acc.accumulate_distance_sq(1, 100.0, 200.0); // sqrt(100) = 10 -> 20.0
+    assert!((acc.get_priority(1) - 20.0).abs() < 1e-4);
+    acc.accumulate(2, 5.0);
+    acc.accumulate(3, 50.0);
+    assert_eq!(acc.len(), 3);
+    assert!(!acc.is_empty());
+
+    assert_eq!(acc.remove(2), Some(5.0));
+    assert_eq!(acc.remove(999), None);
+    assert_eq!(acc.len(), 2);
+
+    acc.retain(|&id, _| id != 1);
+    assert_eq!(acc.len(), 1);
+    assert_eq!(acc.get_priority(1), 0.0);
+    assert_eq!(acc.get_priority(3), 50.0);
+
+    acc.clear();
+    assert!(acc.is_empty());
+
+    // 2. BandwidthBudgetConfig::lan & from_target_rate exact arithmetic
+    let lan = BandwidthBudgetConfig::lan();
+    assert_eq!(lan.max_packet_bytes, 1400);
+    assert_eq!(lan.max_entities_per_packet, 256);
+
+    // 256 kbps @ 64 Hz -> (256 * 1000 / 8) / 64 = 32000 / 64 = 500 bytes/tick
+    let rate_cfg = BandwidthBudgetConfig::from_target_rate(256, 64, 1200);
+    assert_eq!(rate_cfg.max_packet_bytes, 500);
+
+    // 3. budget_patches_into & tight baseline delta budget truncation
+    let mut budgeter = BandwidthBudgeter::new(BandwidthBudgetConfig {
+        max_packet_bytes: 95, // ~35 bytes payload budget -> fits 1-2 patches
+        packet_header_overhead_bytes: 28,
+        batch_preamble_bytes: 16,
+        safety_margin_bytes: 16,
+        max_entities_per_packet: 2,
+    });
+    assert_eq!(budgeter.available_payload_budget(), 35);
+
+    acc.set_priority(1, 10.0);
+    acc.set_priority(2, 20.0);
+    acc.set_priority(3, 30.0);
+
+    let patches = vec![
+        EntityPatch {
+            entity_id: 1,
+            patches: vec![FieldPatch {
+                field_idx: 0,
+                op: PatchOp::Set(WireValue::U32(1)),
+            }],
+        },
+        EntityPatch {
+            entity_id: 2,
+            patches: vec![FieldPatch {
+                field_idx: 0,
+                op: PatchOp::Set(WireValue::U32(2)),
+            }],
+        },
+        EntityPatch {
+            entity_id: 3,
+            patches: vec![FieldPatch {
+                field_idx: 0,
+                op: PatchOp::Set(WireValue::U32(3)),
+            }],
+        },
+    ];
+
+    let mut out_patches = Vec::new();
+    let used = budgeter.budget_patches_into(&patches, &mut acc, Some(1), &mut out_patches);
+    assert!(used > 0 && used <= budgeter.available_payload_budget());
+    assert!(!out_patches.is_empty() && out_patches.len() <= 2);
+    assert_eq!(out_patches[0].entity_id, 1); // Owner promoted first
+
+    // Tight baseline delta batch budgeting (tests remaining_payload_budget subtraction for spawns & updates)
+    acc.set_priority(10, 100.0);
+    acc.set_priority(11, 50.0);
+    let baseline_batch = BaselineDeltaBatch {
+        base_tick: 1,
+        target_tick: 2,
+        ack_seq: 1,
+        spawned: vec![
+            EntityPatch {
+                entity_id: 20,
+                patches: vec![FieldPatch {
+                    field_idx: 0,
+                    op: PatchOp::Set(WireValue::U32(20)),
+                }],
+            },
+            EntityPatch {
+                entity_id: 21,
+                patches: vec![FieldPatch {
+                    field_idx: 0,
+                    op: PatchOp::Set(WireValue::U32(21)),
+                }],
+            },
+        ],
+        updated: vec![
+            EntityPatch {
+                entity_id: 10,
+                patches: vec![FieldPatch {
+                    field_idx: 0,
+                    op: PatchOp::Set(WireValue::U32(10)),
+                }],
+            },
+            EntityPatch {
+                entity_id: 11,
+                patches: vec![FieldPatch {
+                    field_idx: 0,
+                    op: PatchOp::Set(WireValue::U32(11)),
+                }],
+            },
+        ],
+        despawned: vec![99],
+    };
+    let budgeted_base = budgeter.budget_baseline_delta_batch(&baseline_batch, &mut acc, None);
+    let total_included = budgeted_base.spawned.len() + budgeted_base.updated.len();
+    assert!(total_included >= 1 && total_included <= 2);
+}

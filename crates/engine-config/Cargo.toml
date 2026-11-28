@@ -17,4 +17,5 @@ thiserror = "2"
 toml = "0.8"
 
 [dev-dependencies]
+bolero = "0.13"
 figment = { version = "0.10", features = ["toml", "env", "test"] }

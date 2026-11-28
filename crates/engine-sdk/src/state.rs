@@ -3,8 +3,8 @@
 //! The wire format is the one `cyg-client` decodes: a stream of
 //! `[OP_UPSERT][entity i32][field u8][kind u8][value]` and `[OP_REMOVE][entity i32]`.
 
-use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use engine_webrtc_protocol::state::{kind, op};
 
@@ -22,6 +22,8 @@ pub const KIND_STR: u8 = kind::STR;
 pub trait SyncField {
     const KIND: u8;
     fn encode_value(&self, out: &mut Vec<u8>);
+    /// Bitwise/value equality used by delta diffing (treats identical `NaN` bit patterns as equal).
+    fn field_eq(&self, other: &Self) -> bool;
 }
 
 macro_rules! int_sync_field {
@@ -30,6 +32,9 @@ macro_rules! int_sync_field {
             const KIND: u8 = KIND_I32;
             fn encode_value(&self, out: &mut Vec<u8>) {
                 out.extend_from_slice(&i32::from(*self).to_le_bytes());
+            }
+            fn field_eq(&self, other: &Self) -> bool {
+                self == other
             }
         }
     )*};
@@ -42,12 +47,18 @@ impl SyncField for u32 {
     fn encode_value(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.to_le_bytes());
     }
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
 }
 
 impl SyncField for f32 {
     const KIND: u8 = KIND_F32;
     fn encode_value(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.to_le_bytes());
+    }
+    fn field_eq(&self, other: &Self) -> bool {
+        self.to_bits() == other.to_bits()
     }
 }
 
@@ -56,11 +67,20 @@ impl SyncField for bool {
     fn encode_value(&self, out: &mut Vec<u8>) {
         out.push(u8::from(*self));
     }
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
 }
 
 impl SyncField for String {
     const KIND: u8 = KIND_STR;
     fn encode_value(&self, out: &mut Vec<u8>) {
+        debug_assert!(
+            self.len() <= u16::MAX as usize,
+            "synced string truncated from {} to {} bytes",
+            self.len(),
+            u16::MAX
+        );
         let mut len = self.len().min(u16::MAX as usize);
         while !self.is_char_boundary(len) {
             len -= 1;
@@ -68,39 +88,67 @@ impl SyncField for String {
         out.extend_from_slice(&(len as u16).to_le_bytes());
         out.extend_from_slice(&self.as_bytes()[..len]);
     }
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
 }
 
-/// Field ids shared by every state type of the room: one id per `(name, kind)`.
-static FIELD_REGISTRY: Mutex<Vec<(&'static str, u8)>> = Mutex::new(Vec::new());
+#[derive(Default)]
+struct FieldRegistry {
+    by_key: HashMap<(&'static str, u8), u8>,
+    by_id: BTreeMap<u8, (&'static str, u8)>,
+}
+
+/// Deterministic FNV-1a hash of `(name, kind)` folded into `0..=255`.
+fn hash_field_slot(name: &str, kind: u8) -> u8 {
+    let mut h: u32 = 0x811c_9dc5;
+    for &b in name.as_bytes() {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h ^= u32::from(kind);
+    h = h.wrapping_mul(0x0100_0193);
+    ((h ^ (h >> 8) ^ (h >> 16) ^ (h >> 24)) & 0xFF) as u8
+}
+
+/// Field ids shared by every state type of the room: deterministic `(name, kind)` hash
+/// with linear probing on collision so IDs never shift with plugin registration order.
+static FIELD_REGISTRY: LazyLock<Mutex<FieldRegistry>> =
+    LazyLock::new(|| Mutex::new(FieldRegistry::default()));
 
 /// Wire id of a field, assigning (and announcing to the host) new ones.
 pub fn field_id(name: &'static str, kind: u8) -> u8 {
-    let mut fields = FIELD_REGISTRY
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if let Some(id) = fields.iter().position(|&f| f == (name, kind)) {
-        return id as u8;
-    }
-    assert!(fields.len() < 256, "more than 256 distinct synced fields");
-    fields.push((name, kind));
-    let descriptor = describe(&fields);
+    let (id, descriptor) = {
+        let mut reg = FIELD_REGISTRY
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(&id) = reg.by_key.get(&(name, kind)) {
+            return id;
+        }
+        assert!(reg.by_id.len() < 256, "more than 256 distinct synced fields");
+        let mut slot = hash_field_slot(name, kind);
+        while reg.by_id.contains_key(&slot) {
+            slot = slot.wrapping_add(1);
+        }
+        reg.by_key.insert((name, kind), slot);
+        reg.by_id.insert(slot, (name, kind));
+        (slot, describe(&reg.by_id))
+    };
     crate::abi::register_schema(&descriptor);
-    (fields.len() - 1) as u8
+    id
 }
 
 /// The schema descriptor sent to clients: `id:kind:name,...`.
 pub fn schema_descriptor() -> String {
-    describe(
-        &FIELD_REGISTRY
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
-    )
+    let reg = FIELD_REGISTRY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    describe(&reg.by_id)
 }
 
-fn describe(fields: &[(&'static str, u8)]) -> String {
+fn describe(fields: &BTreeMap<u8, (&'static str, u8)>) -> String {
     fields
         .iter()
-        .enumerate()
         .map(|(id, (name, kind))| format!("{id}:{kind}:{name}"))
         .collect::<Vec<_>>()
         .join(",")
@@ -203,8 +251,8 @@ impl<T: StateSync> StateTracker<T> {
 #[derive(Debug, Clone)]
 pub struct MapTracker<T: StateSync> {
     entries: BTreeMap<i32, StateTracker<T>>,
-    pending_adds: Vec<i32>,
-    pending_removes: Vec<i32>,
+    pending_adds: HashSet<i32>,
+    pending_removes: HashSet<i32>,
 }
 
 impl<T: StateSync> Default for MapTracker<T> {
@@ -218,26 +266,22 @@ impl<T: StateSync> MapTracker<T> {
         T::register();
         Self {
             entries: BTreeMap::new(),
-            pending_adds: Vec::new(),
-            pending_removes: Vec::new(),
+            pending_adds: HashSet::new(),
+            pending_removes: HashSet::new(),
         }
     }
 
     pub fn insert(&mut self, id: i32, initial: T) {
-        self.pending_removes.retain(|&r| r != id);
-        if !self.pending_adds.contains(&id) {
-            self.pending_adds.push(id);
-        }
+        self.pending_removes.remove(&id);
+        self.pending_adds.insert(id);
         self.entries.insert(id, StateTracker::for_entity(id, initial));
     }
 
     pub fn remove(&mut self, id: i32) -> Option<T> {
         let removed = self.entries.remove(&id).map(|t| t.state);
         if removed.is_some() {
-            self.pending_adds.retain(|&a| a != id);
-            if !self.pending_removes.contains(&id) {
-                self.pending_removes.push(id);
-            }
+            self.pending_adds.remove(&id);
+            self.pending_removes.insert(id);
         }
         removed
     }
@@ -263,7 +307,7 @@ impl<T: StateSync> MapTracker<T> {
         let mut rel = Vec::new();
         let mut unrel = Vec::new();
 
-        for id in self.pending_removes.drain(..) {
+        for id in self.pending_removes.drain() {
             rel.push(OP_REMOVE);
             rel.extend_from_slice(&id.to_le_bytes());
         }
@@ -355,7 +399,7 @@ macro_rules! define_state {
                 let mut rel = Vec::new();
                 let mut unrel = Vec::new();
                 $(
-                    if self.$field != prev.$field {
+                    if !$crate::state::SyncField::field_eq(&self.$field, &prev.$field) {
                         let dst = if $crate::__is_reliable_mode!($mode) {
                             &mut rel
                         } else {

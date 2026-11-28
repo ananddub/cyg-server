@@ -20,15 +20,16 @@
 //!    Limbs) with specialized damage multipliers (e.g. 2.5x headshot, 1.0x chest, 0.75x limbs).
 //! 5. Zero heap allocations are required during ray tracing queries.
 
+use std::sync::Arc;
+
 use glam::{Quat, Vec3};
 use rustc_hash::FxHashMap;
 
 pub use engine_constants::physics::{
-    BONE_CHEST, BONE_HEAD, BONE_LEFT_CALF, BONE_LEFT_FOREARM, BONE_LEFT_THIGH,
-    BONE_LEFT_UPPER_ARM, BONE_NECK, BONE_PELVIS, BONE_RIGHT_CALF, BONE_RIGHT_FOREARM,
-    BONE_RIGHT_THIGH, BONE_RIGHT_UPPER_ARM, BONE_ROOT, BONE_SPINE,
-    CHEST_DAMAGE_MULTIPLIER, DEFAULT_HISTORY_SECONDS, DEFAULT_SKELETON_HISTORY_CAPACITY,
-    HEADSHOT_DAMAGE_MULTIPLIER, LIMB_DAMAGE_MULTIPLIER,
+    BONE_CHEST, BONE_HEAD, BONE_LEFT_CALF, BONE_LEFT_FOREARM, BONE_LEFT_THIGH, BONE_LEFT_UPPER_ARM,
+    BONE_NECK, BONE_PELVIS, BONE_RIGHT_CALF, BONE_RIGHT_FOREARM, BONE_RIGHT_THIGH,
+    BONE_RIGHT_UPPER_ARM, BONE_ROOT, BONE_SPINE, CHEST_DAMAGE_MULTIPLIER, DEFAULT_HISTORY_SECONDS,
+    DEFAULT_SKELETON_HISTORY_CAPACITY, HEADSHOT_DAMAGE_MULTIPLIER, LIMB_DAMAGE_MULTIPLIER,
 };
 
 /// 3D affine transform for an individual skeletal bone.
@@ -134,9 +135,10 @@ impl HitboxShape {
     ) -> Option<(f32, Vec3)> {
         match *self {
             HitboxShape::Sphere { radius } => intersect_sphere_local(origin, dir, radius, max_toi),
-            HitboxShape::CapsuleY { radius, half_height } => {
-                intersect_capsule_y_local(origin, dir, radius, half_height, max_toi)
-            }
+            HitboxShape::CapsuleY {
+                radius,
+                half_height,
+            } => intersect_capsule_y_local(origin, dir, radius, half_height, max_toi),
             HitboxShape::Box { half_extents } => {
                 intersect_box_local(origin, dir, half_extents, max_toi)
             }
@@ -155,6 +157,23 @@ pub struct BoneHitbox {
 }
 
 impl BoneHitbox {
+    /// Generic hitbox constructor for any custom skeleton, vehicle, boss, or object.
+    pub fn new(
+        bone_id: u8,
+        name: impl Into<String>,
+        shape: HitboxShape,
+        local_offset: Vec3,
+        damage_multiplier: f32,
+    ) -> Self {
+        Self {
+            bone_id,
+            name: name.into(),
+            shape,
+            local_offset,
+            damage_multiplier,
+        }
+    }
+
     pub fn head(radius: f32, multiplier: f32) -> Self {
         Self {
             bone_id: BONE_HEAD,
@@ -169,7 +188,10 @@ impl BoneHitbox {
         Self {
             bone_id: BONE_CHEST,
             name: "chest".into(),
-            shape: HitboxShape::CapsuleY { radius, half_height },
+            shape: HitboxShape::CapsuleY {
+                radius,
+                half_height,
+            },
             local_offset: Vec3::ZERO,
             damage_multiplier: 1.0,
         }
@@ -179,7 +201,10 @@ impl BoneHitbox {
         Self {
             bone_id,
             name: name.into(),
-            shape: HitboxShape::CapsuleY { radius, half_height },
+            shape: HitboxShape::CapsuleY {
+                radius,
+                half_height,
+            },
             local_offset: Vec3::ZERO,
             damage_multiplier: 0.75,
         }
@@ -357,8 +382,10 @@ pub struct BoneRayHit {
 /// Authoritative server-side skeletal lag compensation and rewind manager.
 pub struct SkeletalLagCompensator {
     histories: FxHashMap<u32, BoneHistoryBuffer>,
-    hitbox_defs: FxHashMap<u32, Vec<BoneHitbox>>,
-    default_hitboxes: Vec<BoneHitbox>,
+    archetypes: FxHashMap<u32, Arc<[BoneHitbox]>>,
+    entity_archetypes: FxHashMap<u32, u32>,
+    hitbox_defs: FxHashMap<u32, Arc<[BoneHitbox]>>,
+    default_hitboxes: Arc<[BoneHitbox]>,
     history_capacity: usize,
 }
 
@@ -369,29 +396,99 @@ impl Default for SkeletalLagCompensator {
 }
 
 impl SkeletalLagCompensator {
-    /// Construct a new skeletal lag compensator with a given history capacity per entity.
+    /// Construct a generic skeletal lag compensator with no hardcoded hitbox preset.
+    ///
+    /// Games should register archetypes (`register_archetype` + `assign_archetype`),
+    /// per-entity hitboxes (`register_hitboxes`), or use [`Self::humanoid`] /
+    /// [`Self::with_default_hitboxes`] if a shared fallback is desired.
     pub fn new(history_capacity: usize) -> Self {
-        // Build standard humanoid hitboxes as default
-        let default_hitboxes = vec![
-            BoneHitbox::head(0.18, 2.5),
-            BoneHitbox::chest(0.35, 0.22),
-            BoneHitbox::limb(BONE_LEFT_UPPER_ARM, "left_arm", 0.28, 0.12),
-            BoneHitbox::limb(BONE_RIGHT_UPPER_ARM, "right_arm", 0.28, 0.12),
-            BoneHitbox::limb(BONE_LEFT_THIGH, "left_leg", 0.38, 0.15),
-            BoneHitbox::limb(BONE_RIGHT_THIGH, "right_leg", 0.38, 0.15),
-        ];
-
         Self {
             histories: FxHashMap::default(),
+            archetypes: FxHashMap::default(),
+            entity_archetypes: FxHashMap::default(),
             hitbox_defs: FxHashMap::default(),
-            default_hitboxes,
+            default_hitboxes: Arc::from([]),
             history_capacity,
         }
     }
 
-    /// Register custom hitboxes for a specific entity or archetype.
+    /// Construct a lag compensator with a custom shared fallback hitbox layout.
+    pub fn with_default_hitboxes(history_capacity: usize, hitboxes: Vec<BoneHitbox>) -> Self {
+        Self {
+            histories: FxHashMap::default(),
+            archetypes: FxHashMap::default(),
+            entity_archetypes: FxHashMap::default(),
+            hitbox_defs: FxHashMap::default(),
+            default_hitboxes: Arc::from(hitboxes),
+            history_capacity,
+        }
+    }
+
+    /// Opt-in preset constructor with standard Valve-style humanoid hitboxes
+    /// (head `2.5x`, chest `1.0x`, arms/legs `0.75x`).
+    pub fn humanoid(history_capacity: usize) -> Self {
+        Self::with_default_hitboxes(
+            history_capacity,
+            vec![
+                BoneHitbox::head(0.18, HEADSHOT_DAMAGE_MULTIPLIER),
+                BoneHitbox::chest(0.35, 0.22),
+                BoneHitbox::limb(BONE_LEFT_UPPER_ARM, "left_arm", 0.28, 0.12),
+                BoneHitbox::limb(BONE_RIGHT_UPPER_ARM, "right_arm", 0.28, 0.12),
+                BoneHitbox::limb(BONE_LEFT_THIGH, "left_leg", 0.38, 0.15),
+                BoneHitbox::limb(BONE_RIGHT_THIGH, "right_leg", 0.38, 0.15),
+            ],
+        )
+    }
+
+    /// Register a shared hitbox layout under `archetype_id` (zero-copy sharing via `Arc`).
+    pub fn register_archetype(&mut self, archetype_id: u32, hitboxes: Vec<BoneHitbox>) {
+        self.archetypes.insert(archetype_id, Arc::from(hitboxes));
+    }
+
+    /// Bind an entity to a previously registered `archetype_id`.
+    pub fn assign_archetype(&mut self, entity_id: u32, archetype_id: u32) {
+        self.entity_archetypes.insert(entity_id, archetype_id);
+    }
+
+    /// Register custom hitboxes for a specific entity (overrides any assigned archetype).
     pub fn register_hitboxes(&mut self, entity_id: u32, hitboxes: Vec<BoneHitbox>) {
-        self.hitbox_defs.insert(entity_id, hitboxes);
+        self.hitbox_defs.insert(entity_id, Arc::from(hitboxes));
+    }
+
+    /// Resolve active hitboxes for `entity_id`: per-entity override -> archetype -> default.
+    #[inline]
+    fn hitboxes_for(&self, entity_id: u32) -> &[BoneHitbox] {
+        if let Some(custom) = self.hitbox_defs.get(&entity_id) {
+            return custom;
+        }
+        if let Some(arch_id) = self.entity_archetypes.get(&entity_id)
+            && let Some(arch) = self.archetypes.get(arch_id)
+        {
+            return arch;
+        }
+        &self.default_hitboxes
+    }
+
+    /// Resolve world-space transform for a hitbox against a rewound skeleton pose.
+    #[inline]
+    fn resolve_bone_transform(rewound_pose: &SkeletonPose, hitbox: &BoneHitbox) -> BoneTransform {
+        let bone_idx = hitbox.bone_id as usize;
+        if bone_idx < rewound_pose.bones.len() {
+            let bone = &rewound_pose.bones[bone_idx];
+            let world_pos = rewound_pose.root_rot * bone.pos + rewound_pose.root_pos;
+            let world_rot = rewound_pose.root_rot * bone.rot;
+            BoneTransform {
+                pos: world_pos + world_rot * hitbox.local_offset,
+                rot: world_rot,
+                scale: bone.scale,
+            }
+        } else {
+            BoneTransform {
+                pos: rewound_pose.root_rot * hitbox.local_offset + rewound_pose.root_pos,
+                rot: rewound_pose.root_rot,
+                scale: Vec3::ONE,
+            }
+        }
     }
 
     /// Record a skeletal pose sample for an entity at the specified tick and timestamp.
@@ -432,6 +529,13 @@ impl SkeletalLagCompensator {
         rewind_time_secs: f64,
         attacker_id: Option<u32>,
     ) -> Option<BoneRayHit> {
+        if !origin.is_finite()
+            || !dir.is_finite()
+            || !max_dist.is_finite()
+            || !rewind_time_secs.is_finite()
+        {
+            return None;
+        }
         let d = dir.normalize_or_zero();
         if d == Vec3::ZERO || max_dist <= 0.0 {
             return None;
@@ -449,31 +553,8 @@ impl SkeletalLagCompensator {
                 continue;
             };
 
-            let hitboxes = self
-                .hitbox_defs
-                .get(&entity_id)
-                .unwrap_or(&self.default_hitboxes);
-
-            for hitbox in hitboxes {
-                let bone_idx = hitbox.bone_id as usize;
-                let bone_transform = if bone_idx < rewound_pose.bones.len() {
-                    // Combine root pose and bone transform
-                    let bone = &rewound_pose.bones[bone_idx];
-                    let world_pos = rewound_pose.root_rot * bone.pos + rewound_pose.root_pos;
-                    let world_rot = rewound_pose.root_rot * bone.rot;
-                    BoneTransform {
-                        pos: world_pos + world_rot * hitbox.local_offset,
-                        rot: world_rot,
-                        scale: bone.scale,
-                    }
-                } else {
-                    // Fall back to root transform if bone index exceeds bones array
-                    BoneTransform {
-                        pos: rewound_pose.root_rot * hitbox.local_offset + rewound_pose.root_pos,
-                        rot: rewound_pose.root_rot,
-                        scale: Vec3::ONE,
-                    }
-                };
+            for hitbox in self.hitboxes_for(entity_id) {
+                let bone_transform = Self::resolve_bone_transform(&rewound_pose, hitbox);
 
                 // Transform ray into bone local space
                 let local_origin = bone_transform.inverse_transform_point(origin);
@@ -483,23 +564,24 @@ impl SkeletalLagCompensator {
                 }
 
                 if let Some((toi, local_normal)) =
-                    hitbox.shape.intersect_ray_local(local_origin, local_dir, min_toi)
+                    hitbox
+                        .shape
+                        .intersect_ray_local(local_origin, local_dir, min_toi)
+                    && toi < min_toi
                 {
-                    if toi < min_toi {
-                        min_toi = toi;
-                        let hit_pt = origin + d * toi;
-                        let world_normal = (bone_transform.rot * local_normal).normalize_or_zero();
+                    min_toi = toi;
+                    let hit_pt = origin + d * toi;
+                    let world_normal = (bone_transform.rot * local_normal).normalize_or_zero();
 
-                        closest_hit = Some(BoneRayHit {
-                            entity_id,
-                            bone_id: hitbox.bone_id,
-                            bone_name: hitbox.name.clone(),
-                            toi,
-                            point: hit_pt,
-                            normal: world_normal,
-                            damage_multiplier: hitbox.damage_multiplier,
-                        });
-                    }
+                    closest_hit = Some(BoneRayHit {
+                        entity_id,
+                        bone_id: hitbox.bone_id,
+                        bone_name: hitbox.name.clone(),
+                        toi,
+                        point: hit_pt,
+                        normal: world_normal,
+                        damage_multiplier: hitbox.damage_multiplier,
+                    });
                 }
             }
         }
@@ -516,6 +598,13 @@ impl SkeletalLagCompensator {
         rewind_time_secs: f64,
         attacker_id: Option<u32>,
     ) -> Vec<BoneRayHit> {
+        if !origin.is_finite()
+            || !dir.is_finite()
+            || !max_dist.is_finite()
+            || !rewind_time_secs.is_finite()
+        {
+            return Vec::new();
+        }
         let d = dir.normalize_or_zero();
         if d == Vec3::ZERO || max_dist <= 0.0 {
             return Vec::new();
@@ -532,29 +621,8 @@ impl SkeletalLagCompensator {
                 continue;
             };
 
-            let hitboxes = self
-                .hitbox_defs
-                .get(&entity_id)
-                .unwrap_or(&self.default_hitboxes);
-
-            for hitbox in hitboxes {
-                let bone_idx = hitbox.bone_id as usize;
-                let bone_transform = if bone_idx < rewound_pose.bones.len() {
-                    let bone = &rewound_pose.bones[bone_idx];
-                    let world_pos = rewound_pose.root_rot * bone.pos + rewound_pose.root_pos;
-                    let world_rot = rewound_pose.root_rot * bone.rot;
-                    BoneTransform {
-                        pos: world_pos + world_rot * hitbox.local_offset,
-                        rot: world_rot,
-                        scale: bone.scale,
-                    }
-                } else {
-                    BoneTransform {
-                        pos: rewound_pose.root_rot * hitbox.local_offset + rewound_pose.root_pos,
-                        rot: rewound_pose.root_rot,
-                        scale: Vec3::ONE,
-                    }
-                };
+            for hitbox in self.hitboxes_for(entity_id) {
+                let bone_transform = Self::resolve_bone_transform(&rewound_pose, hitbox);
 
                 let local_origin = bone_transform.inverse_transform_point(origin);
                 let local_dir = bone_transform.inverse_transform_dir(d).normalize_or_zero();
@@ -563,7 +631,9 @@ impl SkeletalLagCompensator {
                 }
 
                 if let Some((toi, local_normal)) =
-                    hitbox.shape.intersect_ray_local(local_origin, local_dir, max_dist)
+                    hitbox
+                        .shape
+                        .intersect_ray_local(local_origin, local_dir, max_dist)
                 {
                     let hit_pt = origin + d * toi;
                     let world_normal = (bone_transform.rot * local_normal).normalize_or_zero();
@@ -581,13 +651,18 @@ impl SkeletalLagCompensator {
             }
         }
 
-        hits.sort_by(|a, b| a.toi.partial_cmp(&b.toi).unwrap_or(std::cmp::Ordering::Equal));
+        hits.sort_by(|a, b| {
+            a.toi
+                .partial_cmp(&b.toi)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         hits
     }
 
     /// Remove an entity from tracking (e.g. upon disconnect or despawn).
     pub fn remove_entity(&mut self, entity_id: u32) {
         self.histories.remove(&entity_id);
+        self.entity_archetypes.remove(&entity_id);
         self.hitbox_defs.remove(&entity_id);
     }
 
@@ -641,11 +716,7 @@ fn intersect_sphere_local(
 
     if t >= 0.0 && t <= max_toi {
         let pt = origin + dir * t;
-        let normal = if radius > 1e-6 {
-            pt / radius
-        } else {
-            Vec3::Y
-        };
+        let normal = if radius > 1e-6 { pt / radius } else { Vec3::Y };
         Some((t, normal))
     } else {
         None

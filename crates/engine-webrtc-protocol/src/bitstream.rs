@@ -44,6 +44,15 @@ impl BitWriter {
         (self.total_bits + 7) / 8
     }
 
+    /// Reset the bit writer for reuse without releasing its allocated capacity.
+    #[inline]
+    pub fn clear(&mut self) {
+        self.buffer.clear();
+        self.scratch = 0;
+        self.scratch_bits = 0;
+        self.total_bits = 0;
+    }
+
     /// Write a single boolean bit (`1` or `0`).
     #[inline]
     pub fn write_bit(&mut self, bit: bool) {
@@ -172,7 +181,7 @@ impl BitWriter {
 pub struct BitReader<'a> {
     buffer: &'a [u8],
     cursor: usize,
-    scratch: u64,
+    scratch: u128,
     scratch_bits: usize,
     total_bits_read: usize,
 }
@@ -211,9 +220,10 @@ impl<'a> BitReader<'a> {
             return None;
         }
 
-        // Pull bytes from buffer into scratch until we have at least num_bits or hit EOF
+        // Pull bytes from buffer into 128-bit scratch until we have at least num_bits or hit EOF.
+        // Using u128 prevents bit loss when scratch_bits (up to 63) + 8 exceeds 64 bits.
         while self.scratch_bits < num_bits && self.cursor < self.buffer.len() {
-            self.scratch |= (self.buffer[self.cursor] as u64) << self.scratch_bits;
+            self.scratch |= (self.buffer[self.cursor] as u128) << self.scratch_bits;
             self.cursor += 1;
             self.scratch_bits += 8;
         }
@@ -227,14 +237,9 @@ impl<'a> BitReader<'a> {
         } else {
             (1u64 << num_bits) - 1
         };
-        let val = self.scratch & mask;
-        if num_bits == 64 {
-            self.scratch = 0;
-            self.scratch_bits = 0;
-        } else {
-            self.scratch >>= num_bits;
-            self.scratch_bits -= num_bits;
-        }
+        let val = (self.scratch & (mask as u128)) as u64;
+        self.scratch >>= num_bits;
+        self.scratch_bits -= num_bits;
         self.total_bits_read += num_bits;
         Some(val)
     }

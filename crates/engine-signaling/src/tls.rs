@@ -83,6 +83,12 @@ impl Drop for Share {
     }
 }
 
+fn counted_for_handshake(limits: &LimitsConfig, ip: IpAddr) -> Option<IpAddr> {
+    limits
+        .counted_address(ip)
+        .filter(|_| limits.connections_per_ip > 0)
+}
+
 async fn accept(
     listener: TcpListener,
     tls: TlsAcceptor,
@@ -104,9 +110,7 @@ async fn accept(
                 continue;
             }
         };
-        let counted = limits
-            .counted_address(address.ip())
-            .filter(|_| limits.connections_per_ip > 0);
+        let counted = counted_for_handshake(&limits, address.ip());
         let share = match counted {
             Some(counted) => match Share::take(&pending, counted, limits.connections_per_ip) {
                 Some(share) => Some(share),
@@ -145,5 +149,102 @@ impl Listener for TlsListener {
 impl Connected<IncomingStream<'_, TlsListener>> for ClientAddr {
     fn connect_info(stream: IncomingStream<'_, TlsListener>) -> Self {
         Self(*stream.remote_addr())
+    }
+}
+
+#[cfg(test)]
+mod tls_tests {
+    use super::*;
+
+    #[test]
+    fn share_take_and_drop_enforces_limit_and_cleans_map() {
+        let pending = Pending::default();
+        let ip: IpAddr = "203.0.113.9".parse().unwrap();
+
+        let s1 = Share::take(&pending, ip, 2).expect("first share");
+        let s2 = Share::take(&pending, ip, 2).expect("second share");
+        assert!(Share::take(&pending, ip, 2).is_none(), "limit 2 reached");
+        assert_eq!(*pending.lock().unwrap().get(&ip).unwrap(), 2);
+
+        drop(s1);
+        assert_eq!(*pending.lock().unwrap().get(&ip).unwrap(), 1);
+        // Dropping s1 frees 1 slot without removing the map entry
+        let s3 = Share::take(&pending, ip, 2).expect("slot freed");
+        assert!(Share::take(&pending, ip, 2).is_none());
+
+        drop(s2);
+        drop(s3);
+        assert!(!pending.lock().unwrap().contains_key(&ip), "map entry cleaned at 0");
+    }
+
+    #[test]
+    fn counted_for_handshake_respects_zero_and_positive_limits() {
+        let public_ip: IpAddr = "203.0.113.5".parse().unwrap();
+        let mut limits = LimitsConfig::default();
+        limits.connections_per_ip = 0;
+        assert_eq!(counted_for_handshake(&limits, public_ip), None);
+        limits.connections_per_ip = 1;
+        assert_eq!(counted_for_handshake(&limits, public_ip), Some(public_ip));
+    }
+
+    #[tokio::test]
+    async fn tls_listener_accepts_handshake_and_drop_aborts_acceptor() {
+        use tokio_rustls::TlsConnector;
+        use tokio_rustls::rustls::crypto::ring::default_provider;
+        use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+        use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+
+        let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let cert_der = CertificateDer::from(certified.cert.der().to_vec());
+        let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            certified.signing_key.serialize_der(),
+        ));
+
+        let provider = Arc::new(default_provider());
+        let server_cfg = Arc::new(
+            ServerConfig::builder_with_provider(provider.clone())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert_der.clone()], key_der)
+                .unwrap(),
+        );
+
+        let mut roots = RootCertStore::empty();
+        roots.add(cert_der).unwrap();
+        let client_cfg = Arc::new(
+            ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        );
+
+        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut tls_listener = TlsListener::new(tcp, server_cfg, LimitsConfig::default()).unwrap();
+        let addr = tls_listener.local_addr().unwrap();
+
+        let connector = TlsConnector::from(client_cfg);
+        let client_task = tokio::spawn(async move {
+            let stream = TcpStream::connect(addr).await.unwrap();
+            connector
+                .connect(ServerName::try_from("localhost").unwrap(), stream)
+                .await
+                .unwrap()
+        });
+
+        let (_server_stream, peer_addr) =
+            tokio::time::timeout(Duration::from_secs(3), tls_listener.accept())
+                .await
+                .expect("TLS accept timed out");
+        assert_eq!(peer_addr.ip(), addr.ip());
+        client_task.await.unwrap();
+
+        drop(tls_listener);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(
+            TcpStream::connect(addr).await.is_err(),
+            "dropping TlsListener must abort acceptor and close TCP listener"
+        );
     }
 }

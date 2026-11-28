@@ -67,6 +67,7 @@ pub struct HostState {
     pub peer_rtt_ms: FxHashMap<i32, f32>,
     pub peer_jitter_ms: FxHashMap<i32, f32>,
     pub schema_descriptor: Option<Vec<u8>>,
+    pub schema_dirty: bool,
     pub spatial2d: Option<SpatialIndex2D>,
     pub spatial3d: Option<SpatialIndex3D>,
     pub physics2d: Option<PhysicsWorld2D>,
@@ -187,6 +188,7 @@ impl HostState {
             peer_rtt_ms: FxHashMap::default(),
             peer_jitter_ms: FxHashMap::default(),
             schema_descriptor: None,
+            schema_dirty: false,
             spatial2d: features.spatial_2d.then(SpatialIndex2D::new),
             spatial3d: features.spatial_3d.then(SpatialIndex3D::new),
             physics2d: features

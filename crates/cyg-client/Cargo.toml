@@ -41,6 +41,7 @@ webpki-roots = { version = "1", optional = true }
 csbindgen = "1"
 
 [dev-dependencies]
+bolero = "0.13"
 proptest = "1"
 tokio = { version = "1", features = ["rt", "macros", "time"] }
 turmoil = "0.6"

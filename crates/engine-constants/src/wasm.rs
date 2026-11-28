@@ -3,6 +3,9 @@
 /// WASM import module namespace name.
 pub const ENV_MODULE: &str = "env";
 
+/// Guest/host ABI version checked by `engine-sdk` on `on_create`.
+pub const WASM_ABI_VERSION: u32 = 1;
+
 /// Maximum number of navigation grid cells loaded into WASM memory.
 pub const MAX_NAV_CELLS: usize = 1024 * 1024;
 

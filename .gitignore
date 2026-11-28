@@ -8,3 +8,8 @@ fuzz/target/
 sdk/server/assemblyscript/node_modules/
 sdk/server/assemblyscript/build/
 crates/engine-wasm/tests/fixtures/*/target/
+
+/mutants.*
+/fuzz
+/.claude
+**/dhat-heap.json

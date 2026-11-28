@@ -676,6 +676,21 @@ impl SimState {
                 continue;
             }
             self.trap_counts.remove(room_id);
+            if let Some(desc) = wr.take_schema_update()
+                && let Some(peers) = self.room_peers.get(room_id)
+            {
+                let mut frame = Vec::with_capacity(1 + desc.len());
+                frame.push(tag::SCHEMA);
+                frame.extend_from_slice(&desc);
+                let bytes = Bytes::from(frame);
+                for peer_id in peers {
+                    ctx.bus.send_delta(OutFrame {
+                        peer_id: peer_id.clone(),
+                        kind: FrameKind::Reliable,
+                        bytes: bytes.clone(),
+                    });
+                }
+            }
             let deltas = wr.take_outbound();
             dispatch_wasm_deltas(
                 &ctx.bus,

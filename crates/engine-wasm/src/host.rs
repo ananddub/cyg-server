@@ -618,18 +618,16 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
 
     linker.func_wrap(
         ENV,
+        "host_abi_version",
+        |_caller: Caller<'_, HostState>| -> u32 { engine_constants::wasm::WASM_ABI_VERSION },
+    )?;
+
+    linker.func_wrap(
+        ENV,
         "host_room_id",
         |mut caller: Caller<'_, HostState>, out_ptr: i32, max_len: i32| -> i32 {
-            if max_len <= 0 {
-                return caller.data().room_id.len() as i32;
-            }
-            let bytes = caller.data().room_id.as_bytes().to_vec();
-            let n = bytes.len().min(max_len as usize);
-            if write_guest(&mut caller, out_ptr, &bytes[..n]) {
-                n as i32
-            } else {
-                -1
-            }
+            let id = caller.data().room_id.clone();
+            write_guest_text(&mut caller, out_ptr, max_len, &id)
         },
     )?;
 
@@ -904,6 +902,60 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
                 }
                 p.step();
             }
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_physics_raycast",
+        |mut caller: Caller<'_, HostState>,
+         ox: f32,
+         oy: f32,
+         dx: f32,
+         dy: f32,
+         max_toi: f32,
+         out_ptr: i32|
+         -> i32 {
+            let hit = caller
+                .data()
+                .physics2d
+                .as_ref()
+                .and_then(|p| p.raycast(Vec2::new(ox, oy), Vec2::new(dx, dy), max_toi, true));
+            let Some(hit) = hit else {
+                return 0;
+            };
+            let mut bytes = [0u8; 8];
+            let entity_id = hit.entity_id.map_or(-1, |id| id as i32);
+            bytes[0..4].copy_from_slice(&entity_id.to_le_bytes());
+            bytes[4..8].copy_from_slice(&hit.toi.to_le_bytes());
+            i32::from(write_guest(&mut caller, out_ptr, &bytes))
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_physics3d_raycast",
+        |mut caller: Caller<'_, HostState>,
+         ox: f32,
+         oy: f32,
+         oz: f32,
+         dx: f32,
+         dy: f32,
+         dz: f32,
+         max_toi: f32,
+         out_ptr: i32|
+         -> i32 {
+            let hit = caller.data().physics3d.as_ref().and_then(|p| {
+                p.raycast(Vec3::new(ox, oy, oz), Vec3::new(dx, dy, dz), max_toi, true)
+            });
+            let Some(hit) = hit else {
+                return 0;
+            };
+            let mut bytes = [0u8; 8];
+            let entity_id = hit.entity_id.map_or(-1, |id| id as i32);
+            bytes[0..4].copy_from_slice(&entity_id.to_le_bytes());
+            bytes[4..8].copy_from_slice(&hit.toi.to_le_bytes());
+            i32::from(write_guest(&mut caller, out_ptr, &bytes))
         },
     )?;
 
@@ -1468,7 +1520,12 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         "host_register_schema",
         |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| {
             if let Some(bytes) = read_guest(&mut caller, ptr, len) {
-                caller.data_mut().schema_descriptor = Some(bytes.into_vec());
+                let next = bytes.into_vec();
+                let data = caller.data_mut();
+                if data.schema_descriptor.as_deref() != Some(next.as_slice()) {
+                    data.schema_descriptor = Some(next);
+                    data.schema_dirty = true;
+                }
             }
         },
     )?;

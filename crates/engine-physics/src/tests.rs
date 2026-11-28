@@ -373,7 +373,7 @@ fn skeletal_lag_compensation_headshot_rewind_detection() {
     // Attacker fires at enemy head at client timestamp 10.0s.
     // Packet travels over network and reaches server at 10.2s.
     // In that time, enemy ran from X = 5.0 to X = 9.0!
-    let mut comp = SkeletalLagCompensator::new(64);
+    let mut comp = SkeletalLagCompensator::humanoid(64);
 
     let target_id = 42;
     let attacker_id = 99;
@@ -430,7 +430,7 @@ fn skeletal_lag_compensation_headshot_rewind_detection() {
 
 #[test]
 fn skeletal_lag_compensation_attacker_self_hit_ignored() {
-    let mut comp = SkeletalLagCompensator::new(64);
+    let mut comp = SkeletalLagCompensator::humanoid(64);
     let attacker_id = 7;
 
     let mut bones = vec![BoneTransform::IDENTITY; 14];
@@ -459,7 +459,7 @@ fn skeletal_lag_compensation_attacker_self_hit_ignored() {
 
 #[test]
 fn skeletal_lag_compensation_piercing_raycast_order() {
-    let mut comp = SkeletalLagCompensator::new(64);
+    let mut comp = SkeletalLagCompensator::humanoid(64);
     let target1 = 1;
     let target2 = 2;
 
@@ -497,7 +497,7 @@ proptest::proptest! {
         dz in -1.0f32..1.0,
         t in 0.5f64..2.5,
     ) {
-        let mut comp = SkeletalLagCompensator::new(16);
+        let mut comp = SkeletalLagCompensator::humanoid(16);
         let mut bones = vec![BoneTransform::IDENTITY; 14];
         bones[BONE_HEAD as usize] = BoneTransform::from_translation(Vec3::new(0.0, 1.8, 0.0));
         bones[BONE_CHEST as usize] = BoneTransform::from_translation(Vec3::new(0.0, 1.0, 0.0));
@@ -515,4 +515,250 @@ proptest::proptest! {
             proptest::prop_assert!(h.normal.is_finite());
         }
     }
+}
+
+
+#[test]
+fn skeletal_lag_compensation_custom_archetype_and_empty_default() {
+    // 1. Generic `new()` does NOT force humanoid hitboxes
+    let mut comp = SkeletalLagCompensator::new(32);
+    comp.record_pose(
+        1,
+        1,
+        1.0,
+        Vec3::ZERO,
+        Quat::IDENTITY,
+        vec![BoneTransform::from_translation(Vec3::new(0.0, 1.8, 0.0))],
+    );
+    let miss = comp.raycast_rewound(
+        Vec3::new(0.0, 1.8, -5.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        20.0,
+        1.0,
+        None,
+    );
+    assert!(miss.is_none());
+
+    // 2. Register a custom non-humanoid archetype (e.g. Vehicle / Boss weakspot)
+    const VEHICLE_ARCHETYPE: u32 = 100;
+    comp.register_archetype(
+        VEHICLE_ARCHETYPE,
+        vec![BoneHitbox::new(
+            0,
+            "engine_core",
+            HitboxShape::Box {
+                half_extents: Vec3::new(0.5, 0.5, 0.5),
+            },
+            Vec3::ZERO,
+            3.0,
+        )],
+    );
+
+    // Two entities share the same archetype without cloning Vec<BoneHitbox>
+    comp.assign_archetype(10, VEHICLE_ARCHETYPE);
+    comp.assign_archetype(11, VEHICLE_ARCHETYPE);
+    comp.record_pose(
+        10,
+        1,
+        1.0,
+        Vec3::new(10.0, 0.0, 0.0),
+        Quat::IDENTITY,
+        vec![BoneTransform::from_translation(Vec3::new(0.0, 0.5, 0.0))],
+    );
+    comp.record_pose(
+        11,
+        1,
+        1.0,
+        Vec3::new(20.0, 0.0, 0.0),
+        Quat::IDENTITY,
+        vec![BoneTransform::from_translation(Vec3::new(0.0, 0.5, 0.0))],
+    );
+
+    let hit = comp
+        .raycast_rewound(
+            Vec3::new(20.0, 0.5, -5.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            20.0,
+            1.0,
+            None,
+        )
+        .unwrap();
+    assert_eq!(hit.entity_id, 11);
+    assert_eq!(hit.bone_name, "engine_core");
+    assert_eq!(hit.damage_multiplier, 3.0);
+
+    // 3. Per-entity override takes precedence over archetype
+    comp.register_hitboxes(
+        10,
+        vec![BoneHitbox::new(
+            0,
+            "armored_plate",
+            HitboxShape::Sphere { radius: 1.0 },
+            Vec3::ZERO,
+            0.2,
+        )],
+    );
+    let override_hit = comp
+        .raycast_rewound(
+            Vec3::new(10.0, 0.5, -5.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            20.0,
+            1.0,
+            None,
+        )
+        .unwrap();
+    assert_eq!(override_hit.entity_id, 10);
+    assert_eq!(override_hit.bone_name, "armored_plate");
+    assert_eq!(override_hit.damage_multiplier, 0.2);
+}
+
+
+// ─── SKELETAL LAG COMPENSATION EDGE-CASE & ADVERSARIAL TESTS ──────────────────
+
+#[test]
+fn skeletal_lag_compensation_adversarial_rays_and_inside_hitboxes() {
+    let mut comp = SkeletalLagCompensator::new(8);
+    comp.register_archetype(
+        1,
+        vec![
+            BoneHitbox::new(0, "sphere", HitboxShape::Sphere { radius: 1.0 }, Vec3::ZERO, 1.0),
+            BoneHitbox::new(
+                1,
+                "capsule",
+                HitboxShape::CapsuleY {
+                    radius: 0.5,
+                    half_height: 1.0,
+                },
+                Vec3::new(5.0, 0.0, 0.0),
+                1.0,
+            ),
+            BoneHitbox::new(
+                2,
+                "box",
+                HitboxShape::Box {
+                    half_extents: Vec3::ONE,
+                },
+                Vec3::new(10.0, 0.0, 0.0),
+                1.0,
+            ),
+        ],
+    );
+    comp.assign_archetype(42, 1);
+    // Empty bones array -> resolves against root_pos / root_rot
+    comp.record_pose(42, 1, 1.0, Vec3::ZERO, Quat::IDENTITY, Vec::new());
+
+    // Zero direction, negative max_dist, NaN origin/dir -> None, never panics
+    assert!(comp.raycast_rewound(Vec3::ZERO, Vec3::ZERO, 10.0, 1.0, None).is_none());
+    assert!(comp.raycast_rewound(Vec3::ZERO, Vec3::Z, -5.0, 1.0, None).is_none());
+    assert!(comp.raycast_rewound(Vec3::NAN, Vec3::Z, 10.0, 1.0, None).is_none());
+    assert!(comp.raycast_rewound(Vec3::ZERO, Vec3::NAN, 10.0, 1.0, None).is_none());
+
+    // Ray originating INSIDE sphere, capsule, and box must still register exit hit cleanly
+    let hit_sphere = comp.raycast_rewound(Vec3::ZERO, Vec3::Z, 5.0, 1.0, None);
+    assert!(hit_sphere.is_some());
+    assert_eq!(hit_sphere.unwrap().bone_name, "sphere");
+
+    let hit_capsule = comp.raycast_rewound(Vec3::new(5.0, 0.0, 0.0), Vec3::Z, 5.0, 1.0, None);
+    assert!(hit_capsule.is_some());
+    assert_eq!(hit_capsule.unwrap().bone_name, "capsule");
+
+    let hit_box = comp.raycast_rewound(Vec3::new(10.0, 0.0, 0.0), Vec3::Z, 5.0, 1.0, None);
+    assert!(hit_box.is_some());
+    assert_eq!(hit_box.unwrap().bone_name, "box");
+
+    // remove_entity cleans up history, archetype, and hitboxes
+    comp.remove_entity(42);
+    assert_eq!(comp.tracked_count(), 0);
+    assert!(comp.raycast_rewound(Vec3::ZERO, Vec3::Z, 10.0, 1.0, None).is_none());
+}
+
+#[test]
+fn bone_history_ring_buffer_wraparound_and_clamping() {
+    // Minimum capacity enforced is 8
+    let mut buf = BoneHistoryBuffer::new(4);
+    for t in 1..=20u64 {
+        buf.record(SkeletonPose {
+            entity_id: 1,
+            tick: t,
+            time_secs: t as f64,
+            root_pos: Vec3::new(t as f32, 0.0, 0.0),
+            root_rot: Quat::IDENTITY,
+            bones: Vec::new(),
+        });
+    }
+    assert_eq!(buf.len(), 8);
+    assert_eq!(buf.oldest().unwrap().tick, 13);
+    assert_eq!(buf.latest().unwrap().tick, 20);
+
+    // Before oldest clamps to oldest (13)
+    let before = buf.sample_rewound(1.0).unwrap();
+    assert!((before.root_pos.x - 13.0).abs() < 1e-4);
+
+    // After latest clamps to latest (20)
+    let after = buf.sample_rewound(99.0).unwrap();
+    assert!((after.root_pos.x - 20.0).abs() < 1e-4);
+}
+
+
+#[test]
+fn skeleton_mutation_hardening_scale_caps_and_clear() {
+    // 1. Non-unit scale & from_pos_rot
+    let rot = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+    let b = BoneTransform {
+        pos: Vec3::new(1.0, 2.0, 3.0),
+        rot,
+        scale: Vec3::new(2.0, 4.0, 2.0),
+    };
+    let b2 = BoneTransform::from_pos_rot(Vec3::new(1.0, 2.0, 3.0), rot);
+    assert_ne!(b, b2);
+
+    let local = Vec3::new(1.0, -0.5, 2.0);
+    let world = b.transform_point(local);
+    assert!((b.inverse_transform_point(world) - local).length() < 1e-4);
+
+    let dir = Vec3::new(0.5, 1.0, -0.5);
+    let wdir = b.rot * (dir * b.scale);
+    assert!((b.inverse_transform_dir(wdir) - dir).length() < 1e-4);
+
+    // 2. BoneHistoryBuffer::is_empty & clear
+    let mut hist = BoneHistoryBuffer::new(8);
+    assert!(hist.is_empty());
+    hist.record(SkeletonPose {
+        entity_id: 1,
+        tick: 1,
+        time_secs: 1.0,
+        root_pos: Vec3::ZERO,
+        root_rot: Quat::IDENTITY,
+        bones: Vec::new(),
+    });
+    assert!(!hist.is_empty());
+    hist.clear();
+    assert!(hist.is_empty());
+    assert_eq!(hist.len(), 0);
+
+    // 3. Capsule bottom hemisphere cap & miss, Box miss & normal
+    let cap = HitboxShape::CapsuleY {
+        radius: 0.5,
+        half_height: 1.0,
+    };
+    let bot_hit = cap
+        .intersect_ray_local(Vec3::new(0.0, -5.0, 0.0), Vec3::new(0.0, 1.0, 0.0), 10.0)
+        .unwrap();
+    assert!((bot_hit.0 - 3.5).abs() < 1e-4);
+    assert!((bot_hit.1 - Vec3::new(0.0, -1.0, 0.0)).length() < 1e-4);
+    assert!(cap
+        .intersect_ray_local(Vec3::new(5.0, 0.0, 0.0), Vec3::Y, 10.0)
+        .is_none());
+
+    let bx = HitboxShape::Box {
+        half_extents: Vec3::new(1.0, 2.0, 1.0),
+    };
+    let bx_hit = bx
+        .intersect_ray_local(Vec3::new(-4.0, 0.0, 0.0), Vec3::X, 10.0)
+        .unwrap();
+    assert!((bx_hit.0 - 3.0).abs() < 1e-4);
+    assert!((bx_hit.1 - Vec3::new(-1.0, 0.0, 0.0)).length() < 1e-4);
+    assert!(bx
+        .intersect_ray_local(Vec3::new(5.0, 5.0, 0.0), Vec3::Z, 10.0)
+        .is_none());
 }

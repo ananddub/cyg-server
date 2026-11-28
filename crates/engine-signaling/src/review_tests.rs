@@ -123,3 +123,41 @@ async fn the_router_tells_the_hub_where_sockets_come_from() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(hub.address_of("peer").await, Some(addr.ip()));
 }
+
+#[tokio::test]
+async fn credentials_zero_limit_and_partial_slot_release() {
+    let hub = SignalHub::new();
+    assert!(hub.admits("any", None));
+
+    hub.require_credentials(Arc::new(|room, token| {
+        room == "vip" && token == Some("secret-1")
+    }));
+    assert!(hub.admits("vip", Some("secret-1")));
+    assert!(!hub.admits("vip", None));
+    assert!(!hub.admits("other", Some("secret-1")));
+
+    // connections_per_ip == 0 disables per-IP limit (kills > -> >= in counted)
+    let hub_unlimited = SignalHub::new();
+    hub_unlimited.set_limits(LimitsConfig {
+        connections_per_ip: 0,
+        ..LimitsConfig::default()
+    });
+    let ip: std::net::IpAddr = "203.0.113.42".parse().unwrap();
+    let _p1 = hub_unlimited.register_from("p1".into(), "r".into(), 8, Some(ip)).await.unwrap();
+    let _p2 = hub_unlimited.register_from("p2".into(), "r".into(), 8, Some(ip)).await.unwrap();
+
+    // Partial release: 2 slots, a & b take them, a leaves (1 still held), c takes 2nd, d rejected
+    let hub_lim = SignalHub::new();
+    hub_lim.set_limits(LimitsConfig {
+        connections_per_ip: 2,
+        ..LimitsConfig::default()
+    });
+    let _a = hub_lim.register_from("a".into(), "r".into(), 8, Some(ip)).await.unwrap();
+    let _b = hub_lim.register_from("b".into(), "r".into(), 8, Some(ip)).await.unwrap();
+    hub_lim.unregister("a", "r").await;
+    let _c = hub_lim.register_from("c".into(), "r".into(), 8, Some(ip)).await.unwrap();
+    assert_eq!(
+        hub_lim.register_from("d".into(), "r".into(), 8, Some(ip)).await.unwrap_err(),
+        SignalError::TooManyFromAddress
+    );
+}

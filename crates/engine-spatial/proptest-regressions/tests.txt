@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc e35b1cb2b39f9e189058ab3d6c51a7992886c4bfc45b8897ba7074f2b59979f4 # shrinks to positions = [(1, [0.0, 0.0])]
+cc 806fd9f19f5286ad2cbbad376a0992bf613d24d674612eb8e87212daebd76199 # shrinks to ops = [(15, Some([0.0, 0.0, 0.0])), (15, Some([-5451.922988109304, 7322.020398887294, -6737.085904537975]))], center = [-9327.771258880275, 8644.791274100531, -5070.847329219169], radius = 4628.012691570842
+cc 6c2a30e459344a89112ad4588d91045abf9fe6332b84abb602f318b3078620ab # shrinks to entities = [(89, [-6643.328457660518, 0.0, -5009.585821217314]), (89, [0.0, 0.0, 0.0])], query = [-6080.697905185267, 0.0, 0.0]
+cc ad74a066ca8eaa4da60a14dfe494eed340398c39c45440665e6bbc413d1f0683 # shrinks to ops = [(35, Some([0.0, 5058.60134611448, -5181.886551356638])), (35, None)], center = [0.0, 5710.447751294246, -6016.837215028978], radius = 3918.7332043535744

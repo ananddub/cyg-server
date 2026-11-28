@@ -152,3 +152,84 @@ fn addresses_are_counted_by_host_or_ipv6_subnet() {
     assert_eq!(count("2001:db8:1:2:aaaa::1"), count("2001:db8:1:2:bbbb::2"));
     assert_ne!(count("2001:db8:1:2::1"), count("2001:db8:1:3::1"));
 }
+
+#[test]
+fn mutation_killing_config_clamp_security_tls_and_rates() {
+    use std::path::PathBuf;
+    use std::time::Duration;
+    use crate::transports::Lane;
+
+    // 1. to_toml & patch_rate_ms
+    let mut cfg = GameConfig::default();
+    cfg.patch_rate = 0;
+    assert_eq!(cfg.patch_rate_ms(), 0);
+    cfg.patch_rate = 20;
+    assert_eq!(cfg.patch_rate_ms(), 50);
+    let toml_str = cfg.to_toml().unwrap();
+    assert!(toml_str.contains("tick_rate"));
+
+    // 2. GameConfig::clamp delegates to all sub-configs
+    cfg.lifecycle.room_max_seconds = u64::MAX;
+    cfg.lifecycle.peer_idle_ms = u64::MAX;
+    cfg.lifecycle.reap_idle_secs = 0;
+    cfg.lifecycle.persistent_rooms = vec!["  ".into(), "lobby".into()];
+    cfg.netcode.aoi.cell_size = 0.0;
+    cfg.netcode.aoi.view_radius = 99_999.0;
+    cfg.netcode.rollback.history_ticks = 0;
+    cfg.netcode.rollback.max_rewind_ms = 99_999;
+    cfg.webhook.timeout_ms = 1;
+    cfg.webhook.max_in_flight = 99_999;
+    cfg.control.workers = 0;
+    cfg.clamp();
+
+    assert!(cfg.lifecycle.room_max_seconds < u64::MAX);
+    assert_eq!(cfg.lifecycle.peer_idle(), Duration::from_millis(10 * 60 * 1000));
+    assert_eq!(cfg.lifecycle.reap_idle(), Duration::from_secs(1));
+    assert_eq!(cfg.lifecycle.persistent_rooms, vec!["lobby"]);
+    assert_eq!(cfg.netcode.aoi.cell_size, 1.0);
+    assert_eq!(cfg.netcode.aoi.view_radius, 16_384.0);
+    assert_eq!(cfg.netcode.rollback.history_ticks, 1);
+    assert_eq!(cfg.netcode.rollback.max_rewind_ms, 2_000);
+    assert_eq!(cfg.webhook.timeout_ms, 100);
+    assert_eq!(cfg.webhook.max_in_flight, 1024);
+    assert_eq!(cfg.control.workers, 1);
+
+    // 3. WatchdogConfig::epoch_period
+    cfg.watchdog.tick_budget_ms = 1000;
+    cfg.watchdog.epoch_deadline_ticks = 4;
+    assert_eq!(cfg.watchdog.epoch_period(), Duration::from_micros(250_000));
+
+    // 4. TlsConfig::is_off
+    let mut tls = crate::TlsConfig::default();
+    assert!(tls.is_off());
+    tls.cert_file = PathBuf::from("cert.pem");
+    assert!(!tls.is_off());
+    tls.key_file = PathBuf::from("key.pem");
+    assert!(!tls.is_off());
+
+    // 5. TransportsConfig::is_enabled & Lane::purpose
+    assert!(cfg.transports.is_enabled(Lane::Udp));
+    assert!(!cfg.transports.is_enabled(Lane::Quic));
+    for lane in [Lane::WebRtc, Lane::WebSocket, Lane::Udp, Lane::Quic] {
+        let p = lane.purpose();
+        assert!(!p.is_empty() && p != "xyzzy");
+    }
+
+    // 6. Security: loopback bind & 16-char boundary
+    let mut sec_cfg = GameConfig::default();
+    sec_cfg.control.dev_mode = false;
+    sec_cfg.control.bind_addr = "localhost".into();
+    assert!(audit_secrets(&sec_cfg).is_empty());
+
+    sec_cfg.control.bind_addr = "0.0.0.0".into();
+    // 16 chars strong key passes, 15 chars weak key fails
+    sec_cfg.seat_secret = "1234567890123456".into();
+    sec_cfg.control.seat_secret = "1234567890123456".into();
+    sec_cfg.control.session.signing_key = "1234567890123456".into();
+    sec_cfg.control.session.refresh_signing_key = "1234567890123456".into();
+    sec_cfg.control.session.server_key = "1234567890123456".into();
+    assert!(audit_secrets(&sec_cfg).is_empty());
+
+    sec_cfg.seat_secret = "123456789012345".into(); // 15 chars
+    assert!(!audit_secrets(&sec_cfg).is_empty());
+}

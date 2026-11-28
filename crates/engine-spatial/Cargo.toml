@@ -13,4 +13,6 @@ serde = { version = "1.0", features = ["derive"] }
 smallvec = "1"
 
 [dev-dependencies]
+bolero = "0.13"
+dhat = "0.3"
 proptest = "1"

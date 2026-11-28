@@ -280,7 +280,7 @@ mod prop_tests {
         fn proptest_state_tracker_and_map_tracker_split_invariants(
             ops in prop::collection::vec((0i32..200, -500.0f32..500.0f32), 1..30)
         ) {
-            let mut tracker = StateTracker::new(PropPlayer { hp: 100, x: 0.0 });
+            let mut tracker = StateTracker::new(prop_tests::PropPlayer { hp: 100, x: 0.0 });
             for (new_hp, new_x) in ops {
                 let hp_changed = tracker.state.hp != new_hp;
                 let x_changed = tracker.state.x != new_x;
@@ -296,4 +296,26 @@ mod prop_tests {
             }
         }
     }
+}
+
+#[test]
+fn deterministic_hash_field_id_nan_guard_and_abi_version() {
+    assert_eq!(crate::abi_version(), crate::WASM_ABI_VERSION);
+
+    let id_a = crate::state::field_id("det_alpha", crate::state::KIND_I32);
+    let id_b = crate::state::field_id("det_beta", crate::state::KIND_F32);
+    assert_eq!(id_a, crate::state::field_id("det_alpha", crate::state::KIND_I32));
+    assert_ne!(id_a, id_b);
+    assert!(crate::schema_descriptor().contains(&format!("{id_a}:{}:det_alpha", crate::state::KIND_I32)));
+
+    // NaN in f32 must not cause infinite delta spam on unchanged ticks
+    let mut tracker = StateTracker::new(prop_tests::PropPlayer {
+        hp: 100,
+        x: f32::NAN,
+    });
+    let _ = tracker.take_split(); // initial
+    tracker.state.x = f32::NAN;
+    assert!(tracker.take_split().is_empty(), "unchanged NaN must not emit delta");
+    tracker.state.x = 1.5;
+    assert!(!tracker.take_split().is_empty(), "NaN -> finite must emit delta");
 }

@@ -245,6 +245,17 @@ impl WasmRoom {
         self.store.data().schema_descriptor.as_deref()
     }
 
+    /// Take the latest schema descriptor if updated since the last call (for in-band sync).
+    pub fn take_schema_update(&mut self) -> Option<Vec<u8>> {
+        let data = self.store.data_mut();
+        if data.schema_dirty {
+            data.schema_dirty = false;
+            data.schema_descriptor.clone()
+        } else {
+            None
+        }
+    }
+
     pub fn call_on_input(&mut self, player_id: i32, payload: &[u8]) -> Result<(), WasmError> {
         let Some(on_input) = self.on_input_fn.clone() else {
             return Ok(());

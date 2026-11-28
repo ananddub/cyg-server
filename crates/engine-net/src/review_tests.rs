@@ -221,3 +221,225 @@ fn webrtc_answer_on_wildcard_bind_reports_candidates() {
     let (_, answer) = WebRtcPeer::from_offer(&offer, &[wildcard]).unwrap();
     assert!(answer.contains("a=candidate"), "no usable candidate:\n{answer}");
 }
+
+#[test]
+fn quic_probe_remote_addr_datagram_and_max_stream_bounds() {
+    let mut pair = Pair::connect();
+    pair.run(200);
+
+    let h = pair.server_handle();
+    assert_eq!(pair.server.connection_count(), 1);
+    assert!(pair.server.remote_address(h).is_some());
+    assert!(pair.server.probe(h).is_some());
+    pair.run(20);
+
+    // Client -> Server datagram & Server -> Client datagram
+    pair.conn.datagrams().send(Bytes::from_static(b"c2s"), true).unwrap();
+    pair.server.send_datagram(h, Bytes::from_static(b"s2c")).unwrap();
+    pair.run(30);
+
+    assert!(pair.server_events.iter().any(|e| matches!(
+        e,
+        QuicEvent::Datagram { bytes, .. } if bytes.as_ref() == b"c2s"
+    )));
+    assert_eq!(pair.conn.datagrams().recv(), Some(Bytes::from_static(b"s2c")));
+
+    // Exact QUIC_MAX_STREAM_MESSAGE is accepted; +1 is rejected
+    let max_len = engine_constants::net::QUIC_MAX_STREAM_MESSAGE;
+    let exact = vec![0xABu8; max_len];
+    let id_ok = pair.conn.streams().open(Dir::Uni).unwrap();
+    let mut sent = 0;
+    while sent < exact.len() {
+        sent += pair.conn.send_stream(id_ok).write(&exact[sent..]).unwrap_or(0);
+        pair.run(2);
+    }
+    pair.conn.send_stream(id_ok).finish().unwrap();
+    pair.run(400);
+    assert!(pair.server_events.iter().any(|e| matches!(
+        e,
+        QuicEvent::StreamData { bytes, .. } if bytes.len() == max_len
+    )));
+
+    pair.server_events.clear();
+    let too_big = vec![0xCDu8; max_len + 1];
+    let id_bad = pair.conn.streams().open(Dir::Uni).unwrap();
+    let mut sent_bad = 0;
+    while sent_bad < too_big.len() {
+        sent_bad += pair.conn.send_stream(id_bad).write(&too_big[sent_bad..]).unwrap_or(0);
+        pair.run(2);
+    }
+    let _ = pair.conn.send_stream(id_bad).finish();
+    pair.run(400);
+    assert!(!pair.server_events.iter().any(|e| matches!(e, QuicEvent::StreamData { .. })));
+
+    pair.server.close(h, Instant::now());
+    pair.run(50);
+    assert!(pair.lost);
+}
+
+#[test]
+fn udp_transport_and_poller_roundtrip_batch_gso_and_deregister() {
+    use crate::udp::{MioPoller, MioUdpTransport, UDP_TOKEN};
+    use quinn_udp::RecvMeta;
+    use std::io::IoSliceMut;
+
+    let a = MioUdpTransport::bind("127.0.0.1:0".parse().unwrap(), 0, 0, false).unwrap();
+    let mut b = MioUdpTransport::bind("127.0.0.1:0".parse().unwrap(), 4096, 4096, false).unwrap();
+
+    let mut buf = [0u8; 64];
+    assert_eq!(b.try_recv_from(&mut buf).unwrap(), None);
+    let mut io_buf = [0u8; 64];
+    let mut iovs = [IoSliceMut::new(&mut io_buf)];
+    let mut meta = [RecvMeta::default()];
+    assert_eq!(b.try_recv_batch(&mut iovs, &mut meta).unwrap(), 0);
+
+    let mut poller = MioPoller::new(16).unwrap();
+    poller.register_udp(&mut b).unwrap();
+
+    assert_eq!(a.try_send_to(b.local_addr(), b"ping").unwrap(), Some(4));
+    assert!(poller.poll_readable(Some(Duration::from_millis(100))).unwrap());
+
+    let (n, from) = b.try_recv_from(&mut buf).unwrap().unwrap();
+    assert_eq!(&buf[..n], b"ping");
+    assert_eq!(from, a.local_addr());
+
+    // Edge-triggered mio: send another packet to trigger poll_tokens
+    assert_eq!(a.try_send_to(b.local_addr(), b"tok").unwrap(), Some(3));
+    let mut saw_udp = false;
+    poller
+        .poll_tokens(Some(Duration::from_millis(100)), |tok, readable, _| {
+            if tok == UDP_TOKEN && readable {
+                saw_udp = true;
+            }
+        })
+        .unwrap();
+    assert!(saw_udp);
+    assert_eq!(b.try_recv_from(&mut buf).unwrap().unwrap().0, 3);
+
+    // GSO & batch send
+    assert!(a.try_send_gso(b.local_addr(), b"gso-ok", None).unwrap());
+    let mut recv_buf = [0u8; 64];
+    let mut recv_iovs = [IoSliceMut::new(&mut recv_buf)];
+    let mut recv_meta = [RecvMeta::default()];
+    assert!(b.try_recv_batch(&mut recv_iovs, &mut recv_meta).unwrap() >= 1);
+
+    assert_eq!(a.try_send_batch(&[(b.local_addr(), b"b1"), (b.local_addr(), b"b2")]), 2);
+    // Drain batch
+    while b.try_recv_from(&mut buf).unwrap().is_some() {}
+
+    // Deregister stops readiness events
+    poller.deregister_source(b.socket_mut()).unwrap();
+    assert_eq!(a.try_send_to(b.local_addr(), b"after-dereg").unwrap(), Some(11));
+    assert!(!poller.poll_readable(Some(Duration::from_millis(10))).unwrap());
+}
+
+#[test]
+fn webrtc_peer_rejects_bad_candidate_non_stun_and_unopened_send() {
+    let offer = {
+        let mut rtc = str0m::Rtc::builder().build(Instant::now());
+        let mut api = rtc.sdp_api();
+        api.add_channel("reliable".into());
+        api.apply().expect("offer").0.to_sdp_string()
+    };
+    let loopback: SocketAddr = "127.0.0.1:9999".parse().unwrap();
+    let (mut peer, _) = WebRtcPeer::from_offer(&offer, &[loopback]).unwrap();
+
+    assert!(peer.add_remote_candidate("not-valid").is_err());
+    peer.add_remote_candidate("candidate:1 1 UDP 2130706431 127.0.0.1 9999 typ host")
+        .unwrap();
+    assert!(!peer
+        .accepts_and_handle(loopback, loopback, b"garbage-not-stun", Instant::now())
+        .unwrap());
+    assert!(!peer.send_data(true, b"hello").unwrap());
+    peer.handle_timeout(Instant::now()).unwrap();
+}
+
+#[test]
+fn ws_mio_handshake_frames_probe_and_close_roundtrip() {
+    use crate::ws_mio::{MioWsConn, MioWsListener};
+    use tungstenite::Message;
+    use tungstenite::protocol::CloseFrame;
+    use tungstenite::protocol::frame::coding::CloseCode;
+
+    let listener = MioWsListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = listener.local_addr();
+    assert!(listener.try_accept().unwrap().is_none());
+
+    let client = std::thread::spawn(move || {
+        let url = format!("ws://{addr}/ws/arena?seatToken=tok9");
+        let (mut ws, _) = tungstenite::connect(url).unwrap();
+        assert_eq!(ws.read().unwrap(), Message::Binary(Bytes::from_static(b"srv")));
+        ws.send(Message::Binary(Bytes::from_static(b"cli"))).unwrap();
+
+        // Expect Ping(42) and reply with Pong(42)
+        let ping = ws.read().unwrap();
+        let Message::Ping(payload) = ping else {
+            panic!("expected Ping, got {ping:?}");
+        };
+        assert_eq!(payload.as_ref(), &42u64.to_le_bytes());
+        ws.send(Message::Pong(payload)).unwrap();
+
+        ws.close(Some(CloseFrame {
+            code: CloseCode::from(4001),
+            reason: "bye".into(),
+        }))
+        .unwrap();
+        let _ = ws.flush();
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let (stream, _) = loop {
+        if let Some(accepted) = listener.try_accept().unwrap() {
+            break accepted;
+        }
+        assert!(Instant::now() < deadline, "accept timeout");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+
+    let mut conn = MioWsConn::accept(stream);
+    assert!(conn.stream_mut().is_some());
+    assert!(!conn.is_closed());
+    assert!(!conn.has_pending_write());
+
+    while !conn.poll_handshake() {
+        assert!(Instant::now() < deadline, "handshake timeout");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(conn.is_ready());
+    assert!(conn.stream_mut().is_some());
+    assert_eq!(conn.room_and_token(), ("arena".into(), Some("tok9".into())));
+
+    assert!(conn.send_binary(Bytes::from_static(b"srv")));
+    conn.flush();
+    assert!(!conn.has_pending_write());
+
+    let mut got_cli = false;
+    while !got_cli && Instant::now() < deadline {
+        conn.drain_messages_with(|msg| {
+            if msg.as_ref() == b"cli" {
+                got_cli = true;
+            }
+        });
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(got_cli);
+    assert!(conn.take_activity());
+    assert!(!conn.take_activity());
+
+    assert!(!conn.is_probing());
+    conn.probe(42);
+    assert!(conn.is_probing());
+
+    while !conn.is_closed() && Instant::now() < deadline {
+        conn.drain_messages_with(|_| {});
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!conn.is_probing());
+    assert!(conn.take_probe_reply());
+    assert!(!conn.take_probe_reply());
+    assert!(conn.is_closed());
+    assert_eq!(conn.peer_close_code(), Some(4001));
+    assert!(!conn.has_pending_write());
+
+    client.join().unwrap();
+}

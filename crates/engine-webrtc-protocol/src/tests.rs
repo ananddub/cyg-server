@@ -766,3 +766,172 @@ fn bitstream_vec3_quantized_compact_wire() {
         assert!((recovered[i] - original[i]).abs() < 0.03);
     }
 }
+
+
+// ─── BITSTREAM & AIMD ADVERSARIAL / EDGE-CASE TESTS ──────────────────────────
+
+#[test]
+fn bitstream_edge_cases_eof_zero_bits_64_bits_and_reuse() {
+    let mut writer = BitWriter::new();
+    // 0-bit write should be a no-op
+    writer.write_bits(0xFFFF, 0);
+    assert_eq!(writer.total_bits(), 0);
+
+    // Full 64-bit write + signed extremes
+    writer.write_bits(u64::MAX, 64);
+    writer.write_signed_bits(-1, 1);
+    writer.write_signed_bits(i64::MIN >> 32, 32);
+    writer.write_signed_bits(i64::MAX >> 32, 32);
+
+    let buf = writer.flush().to_vec();
+    let mut reader = BitReader::new(&buf);
+    assert_eq!(reader.read_bits(0), Some(0));
+    assert_eq!(reader.read_bits(64), Some(u64::MAX));
+    assert_eq!(reader.read_signed_bits(1), Some(-1));
+    assert_eq!(reader.read_signed_bits(32), Some(i64::MIN >> 32));
+    assert_eq!(reader.read_signed_bits(32), Some(i64::MAX >> 32));
+
+    // Reading past EOF must return None cleanly, never panic
+    assert_eq!(reader.read_bits(16), None);
+    assert_eq!(reader.read_u8(), None);
+    assert_eq!(reader.read_vec3_quantized(-10.0, 10.0, 8), None);
+
+    // Clear and reuse writer
+    writer.clear();
+    assert_eq!(writer.total_bits(), 0);
+    writer.write_u16(0x123, 10);
+    let reused = writer.finish();
+    let mut r2 = BitReader::new(&reused);
+    assert_eq!(r2.read_u16(10), Some(0x123));
+}
+
+#[test]
+fn bitstream_quantize_clamps_out_of_range_and_nan() {
+    let mut writer = BitWriter::new();
+    writer.write_float_quantized(-9999.0, -10.0, 10.0, 12);
+    writer.write_float_quantized(9999.0, -10.0, 10.0, 12);
+    writer.write_float_quantized(f32::NAN, -10.0, 10.0, 12);
+
+    let bytes = writer.finish();
+    let mut reader = BitReader::new(&bytes);
+    let lo = reader.read_float_quantized(-10.0, 10.0, 12).unwrap();
+    let hi = reader.read_float_quantized(-10.0, 10.0, 12).unwrap();
+    let nan_rec = reader.read_float_quantized(-10.0, 10.0, 12).unwrap();
+
+    assert!((lo - (-10.0)).abs() < 0.01);
+    assert!((hi - 10.0).abs() < 0.01);
+    assert!(nan_rec.is_finite());
+}
+
+#[test]
+#[should_panic(expected = "max must be strictly greater than min")]
+fn bitstream_quantize_rejects_degenerate_bounds() {
+    let mut writer = BitWriter::new();
+    writer.write_float_quantized(5.0, 5.0, 5.0, 8);
+}
+
+#[test]
+fn aimd_recovery_floor_and_explicit_signal_edge_cases() {
+    let mut ctrl = AimdController::new(AimdConfig {
+        initial_cwnd: 4.0,
+        min_cwnd: 2.0,
+        max_cwnd: 16.0,
+        loss_reduction_factor: 0.5,
+        rtt_congestion_threshold_ms: None,
+    });
+
+    // Repeated explicit congestion events must never push cwnd below min_cwnd
+    for i in 0..10u64 {
+        ctrl.on_congestion_event(i * 1000, CongestionReason::ExplicitSignal);
+        assert!(ctrl.cwnd_packets() >= 2);
+    }
+    assert_eq!(ctrl.cwnd_packets(), 2);
+
+    // With rtt_congestion_threshold_ms = None, high RTT acks do NOT trigger backoff
+    ctrl.on_packet_acked(10_100, 11_000, Some(900.0), Some(50.0));
+    assert!(ctrl.cwnd_packets() >= 2);
+}
+
+
+// ─── MUTATION-HARDENED TESTS (BITSTREAM & AIMD) ─────────────────────────────
+
+#[test]
+fn bitstream_mutation_hardening_all_helpers_and_cross_boundary() {
+    let mut w = BitWriter::with_capacity(64);
+    assert_eq!(w.flushed_bytes(), 0);
+    assert_eq!(w.total_bytes(), 0);
+
+    // Cross-64-bit write boundary: 5 bits + 63 bits = 68 bits (> 64!)
+    w.write_bits(0b10101, 5);
+    w.write_bits(0x5555_AAAA_1234_5678 & ((1u64 << 63) - 1), 63);
+    assert_eq!(w.total_bits(), 68);
+    assert_eq!(w.total_bytes(), 9); // (68 + 7) / 8 = 9
+    assert!(w.flushed_bytes() >= 8);
+
+    // write_u8, write_u32, write_bytes
+    w.write_u8(0xAB);
+    w.write_u32(0xDEAD_BEEF, 32);
+    w.write_bytes(&[1, 2, 3, 4]);
+
+    let bytes = w.finish();
+    let mut r = BitReader::new(&bytes);
+    assert_eq!(r.total_bits_read(), 0);
+    let initial_rem = r.bits_remaining();
+    assert_eq!(initial_rem, bytes.len() * 8);
+
+    assert_eq!(r.read_bits(5), Some(0b10101));
+    assert_eq!(r.total_bits_read(), 5);
+    assert_eq!(r.bits_remaining(), initial_rem - 5);
+
+    assert_eq!(
+        r.read_bits(63),
+        Some(0x5555_AAAA_1234_5678 & ((1u64 << 63) - 1))
+    );
+    assert_eq!(r.read_u8(), Some(0xAB));
+    assert_eq!(r.read_u32(32), Some(0xDEAD_BEEF));
+    assert_eq!(r.read_bytes(4), Some(vec![1, 2, 3, 4]));
+
+    // Degenerate read_float_quantized cases return None
+    let mut r_bad = BitReader::new(&[0xFF; 4]);
+    assert_eq!(r_bad.read_float_quantized(0.0, 10.0, 0), None);
+    assert_eq!(r_bad.read_float_quantized(0.0, 10.0, 33), None);
+    assert_eq!(r_bad.read_float_quantized(10.0, 10.0, 8), None);
+    assert_eq!(r_bad.read_float_quantized(10.0, 5.0, 8), None);
+}
+
+#[test]
+fn aimd_mutation_hardening_in_recovery_reset_and_thresholds() {
+    let mut ctrl = AimdController::new(AimdConfig {
+        initial_cwnd: 16.0,
+        min_cwnd: 2.0,
+        max_cwnd: 32.0,
+        loss_reduction_factor: 0.5,
+        rtt_congestion_threshold_ms: Some(250.0),
+    });
+    assert!(!ctrl.in_recovery());
+
+    // Enter recovery via loss at t = 1000
+    ctrl.on_congestion_event(1000, CongestionReason::PacketLoss);
+    assert!(ctrl.in_recovery());
+    assert_eq!(ctrl.cwnd_packets(), 8);
+
+    // Ack for a packet sent BEFORE recovery (sent=900 < 1000) stays in recovery
+    ctrl.on_packet_acked(900, 1050, Some(20.0), Some(20.0));
+    assert!(ctrl.in_recovery());
+
+    // Ack for a packet sent AFTER recovery (sent=1050 >= 1000) exits recovery into CongestionAvoidance
+    ctrl.on_packet_acked(1050, 1100, Some(20.0), Some(20.0));
+    assert!(!ctrl.in_recovery());
+
+    // Boundary RTT spike check: 251ms vs srtt=100ms (100*1.5+50 = 200ms) -> triggers backoff!
+    let cwnd_before = ctrl.cwnd_packets();
+    ctrl.on_packet_acked(1100, 1351, Some(251.0), Some(100.0));
+    assert!(ctrl.in_recovery());
+    assert!(ctrl.cwnd_packets() < cwnd_before);
+
+    // Reset restores initial state and exits recovery
+    ctrl.reset();
+    assert!(!ctrl.in_recovery());
+    assert_eq!(ctrl.state(), CongestionState::SlowStart);
+    assert_eq!(ctrl.cwnd_packets(), 16);
+}

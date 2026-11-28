@@ -18,4 +18,9 @@ impl NavCtx {
     pub fn path(&self, sx: i32, sy: i32, gx: i32, gy: i32) -> Vec<i32> {
         nav_find_path(sx, sy, gx, gy)
     }
+
+    #[inline]
+    pub fn path_into(&self, sx: i32, sy: i32, gx: i32, gy: i32, out: &mut Vec<i32>) {
+        crate::abi::nav_find_path_into(sx, sy, gx, gy, out);
+    }
 }

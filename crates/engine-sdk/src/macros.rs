@@ -1,5 +1,31 @@
 //! Core WASM export macro (`export_game_room!`) with single-thread WASM cell wrapper.
 
+/// Dispatch a `msg_type` + `payload` to typed `postcard`-decoded handlers without boilerplate.
+///
+/// ```ignore
+/// engine_sdk::dispatch_msg!(ctx, msg_type, payload, {
+///     "shoot" => |cmd: ShootCmd| self.fire(pid, cmd),
+/// });
+/// ```
+#[macro_export]
+macro_rules! dispatch_msg {
+    ($ctx:expr, $msg_type:expr, $payload:expr, { $($name:literal => |$arg:ident : $ty:ty| $body:expr),* $(,)? }) => {{
+        match $msg_type {
+            $(
+                $name => {
+                    if let Some($arg) = $ctx.net().decode::<$ty>($payload) {
+                        $body;
+                        true
+                    } else {
+                        false
+                    }
+                }
+            )*
+            _ => false,
+        }
+    }};
+}
+
 /// Export a [`crate::GameRoom`] implementation as Core WASM `on_*` + `alloc` entrypoints.
 #[macro_export]
 macro_rules! export_game_room {

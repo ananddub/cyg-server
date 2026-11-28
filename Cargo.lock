@@ -2083,7 +2083,9 @@ dependencies = [
  "engine-webrtc-protocol",
  "postcard",
  "proptest",
+ "rustc-hash 2.1.3",
  "serde",
+ "smallvec",
 ]
 
 [[package]]

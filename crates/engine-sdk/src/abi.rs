@@ -1197,13 +1197,20 @@ pub fn nav_set_blocked(x: i32, y: i32, blocked: bool) {
     unsafe { host_nav_set_blocked(x, y, i32::from(blocked)) };
 }
 
-pub fn nav_find_path(sx: i32, sy: i32, gx: i32, gy: i32) -> Vec<i32> {
-    let mut buf = vec![0i32; 256];
-    let pts = unsafe { host_nav_find_path(sx, sy, gx, gy, buf.as_mut_ptr(), 128) };
+pub fn nav_find_path_into(sx: i32, sy: i32, gx: i32, gy: i32, out: &mut Vec<i32>) {
+    out.clear();
+    out.resize(256, 0);
+    let pts = unsafe { host_nav_find_path(sx, sy, gx, gy, out.as_mut_ptr(), 128) };
     if pts <= 0 {
-        return Vec::new();
+        out.clear();
+    } else {
+        out.truncate((pts as usize) * 2);
     }
-    buf.truncate((pts as usize) * 2);
+}
+
+pub fn nav_find_path(sx: i32, sy: i32, gx: i32, gy: i32) -> Vec<i32> {
+    let mut buf = Vec::new();
+    nav_find_path_into(sx, sy, gx, gy, &mut buf);
     buf
 }
 

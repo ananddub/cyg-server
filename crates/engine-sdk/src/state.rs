@@ -3,10 +3,11 @@
 //! The wire format is the one `cyg-client` decodes: a stream of
 //! `[OP_UPSERT][entity i32][field u8][kind u8][value]` and `[OP_REMOVE][entity i32]`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use engine_webrtc_protocol::state::{kind, op};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::ctx::NetCtx;
 
@@ -95,7 +96,7 @@ impl SyncField for String {
 
 #[derive(Default)]
 struct FieldRegistry {
-    by_key: HashMap<(&'static str, u8), u8>,
+    by_key: FxHashMap<(&'static str, u8), u8>,
     by_id: BTreeMap<u8, (&'static str, u8)>,
 }
 
@@ -154,14 +155,19 @@ fn describe(fields: &BTreeMap<u8, (&'static str, u8)>) -> String {
         .join(",")
 }
 
-/// Append one field upsert operation.
-pub fn push_field<V: SyncField>(buf: &mut Vec<u8>, entity_id: i32, name: &'static str, val: &V) {
-    let id = field_id(name, V::KIND);
+/// Append one field upsert operation using a pre-resolved wire ID (zero lock overhead).
+#[inline]
+pub fn push_field_id<V: SyncField>(buf: &mut Vec<u8>, entity_id: i32, id: u8, val: &V) {
     buf.push(OP_UPSERT);
     buf.extend_from_slice(&entity_id.to_le_bytes());
     buf.push(id);
     buf.push(V::KIND);
     val.encode_value(buf);
+}
+
+/// Append one field upsert operation.
+pub fn push_field<V: SyncField>(buf: &mut Vec<u8>, entity_id: i32, name: &'static str, val: &V) {
+    push_field_id(buf, entity_id, field_id(name, V::KIND), val);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -181,6 +187,20 @@ pub trait StateSync: Clone + Default + PartialEq + 'static {
     fn descriptor() -> &'static [(&'static str, bool)];
     /// Announce every field to the host so clients can resolve names.
     fn register();
+    /// Append changed fields of entity `entity_id` into caller-provided scratch buffers.
+    fn diff_into(&self, entity_id: i32, prev: &Self, rel: &mut Vec<u8>, unrel: &mut Vec<u8>) {
+        let patch = self.diff_for(entity_id, prev);
+        if let Some(r) = patch.reliable {
+            rel.extend_from_slice(&r);
+        }
+        if let Some(u) = patch.unreliable {
+            unrel.extend_from_slice(&u);
+        }
+    }
+    /// Append all fields of entity `entity_id` into `buf`.
+    fn snapshot_into(&self, entity_id: i32, buf: &mut Vec<u8>) {
+        buf.extend_from_slice(&self.snapshot_for(entity_id));
+    }
     /// Changed fields of entity `entity_id`.
     fn diff_for(&self, entity_id: i32, prev: &Self) -> SplitPatch;
     /// All fields of entity `entity_id`.
@@ -251,8 +271,10 @@ impl<T: StateSync> StateTracker<T> {
 #[derive(Debug, Clone)]
 pub struct MapTracker<T: StateSync> {
     entries: BTreeMap<i32, StateTracker<T>>,
-    pending_adds: HashSet<i32>,
-    pending_removes: HashSet<i32>,
+    pending_adds: FxHashSet<i32>,
+    pending_removes: FxHashSet<i32>,
+    rel_scratch: Vec<u8>,
+    unrel_scratch: Vec<u8>,
 }
 
 impl<T: StateSync> Default for MapTracker<T> {
@@ -266,8 +288,10 @@ impl<T: StateSync> MapTracker<T> {
         T::register();
         Self {
             entries: BTreeMap::new(),
-            pending_adds: HashSet::new(),
-            pending_removes: HashSet::new(),
+            pending_adds: FxHashSet::default(),
+            pending_removes: FxHashSet::default(),
+            rel_scratch: Vec::new(),
+            unrel_scratch: Vec::new(),
         }
     }
 
@@ -302,11 +326,8 @@ impl<T: StateSync> MapTracker<T> {
         self.entries.is_empty()
     }
 
-    /// Collect all pending removes, adds, and per-entity field deltas split by reliability.
-    pub fn take_split(&mut self) -> SplitPatch {
-        let mut rel = Vec::new();
-        let mut unrel = Vec::new();
-
+    /// Collect all pending removes, adds, and per-entity field deltas into caller buffers (zero-alloc steady state).
+    pub fn take_split_into(&mut self, rel: &mut Vec<u8>, unrel: &mut Vec<u8>) {
         for id in self.pending_removes.drain() {
             rel.push(OP_REMOVE);
             rel.extend_from_slice(&id.to_le_bytes());
@@ -315,35 +336,46 @@ impl<T: StateSync> MapTracker<T> {
         let adds = std::mem::take(&mut self.pending_adds);
         for (&id, tracker) in &mut self.entries {
             if adds.contains(&id) {
-                rel.extend(tracker.state.snapshot_for(id));
+                tracker.state.snapshot_into(id, rel);
                 tracker.prev = tracker.state.clone();
             } else {
-                let patch = tracker.take_split();
-                if let Some(r) = patch.reliable {
-                    rel.extend(r);
-                }
-                if let Some(u) = patch.unreliable {
-                    unrel.extend(u);
+                let rel_before = rel.len();
+                let unrel_before = unrel.len();
+                tracker.state.diff_into(id, &tracker.prev, rel, unrel);
+                if rel.len() != rel_before || unrel.len() != unrel_before {
+                    tracker.prev = tracker.state.clone();
                 }
             }
         }
+    }
 
+    /// Collect all pending removes, adds, and per-entity field deltas split by reliability.
+    pub fn take_split(&mut self) -> SplitPatch {
+        let mut rel = Vec::new();
+        let mut unrel = Vec::new();
+        self.take_split_into(&mut rel, &mut unrel);
         SplitPatch {
             reliable: (!rel.is_empty()).then_some(rel),
             unreliable: (!unrel.is_empty()).then_some(unrel),
         }
     }
 
-    /// Flush reliable `Remove`/`Add`/reliable fields first, then unreliable field updates.
+    /// Flush reliable `Remove`/`Add`/reliable fields first, then unreliable field updates (zero-alloc scratch reuse).
     pub fn flush(&mut self, net: &NetCtx) -> bool {
-        let patch = self.take_split();
-        let changed = !patch.is_empty();
-        if let Some(rel) = patch.reliable {
+        let mut rel = std::mem::take(&mut self.rel_scratch);
+        let mut unrel = std::mem::take(&mut self.unrel_scratch);
+        rel.clear();
+        unrel.clear();
+        self.take_split_into(&mut rel, &mut unrel);
+        let changed = !rel.is_empty() || !unrel.is_empty();
+        if !rel.is_empty() {
             net.sync_reliable(&rel);
         }
-        if let Some(unrel) = patch.unreliable {
+        if !unrel.is_empty() {
             net.sync(&unrel);
         }
+        self.rel_scratch = rel;
+        self.unrel_scratch = unrel;
         changed
     }
 
@@ -395,19 +427,51 @@ macro_rules! define_state {
                 )*
             }
 
+            fn diff_into(
+                &self,
+                entity_id: i32,
+                prev: &Self,
+                rel: &mut Vec<u8>,
+                unrel: &mut Vec<u8>,
+            ) {
+                $(
+                    if !$crate::state::SyncField::field_eq(&self.$field, &prev.$field) {
+                        static FIELD_ID: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+                        let id = *FIELD_ID.get_or_init(|| {
+                            $crate::state::field_id(
+                                stringify!($field),
+                                <$ty as $crate::state::SyncField>::KIND,
+                            )
+                        });
+                        let dst = if $crate::__is_reliable_mode!($mode) {
+                            &mut *rel
+                        } else {
+                            &mut *unrel
+                        };
+                        $crate::state::push_field_id(dst, entity_id, id, &self.$field);
+                    }
+                )*
+            }
+
+            fn snapshot_into(&self, entity_id: i32, buf: &mut Vec<u8>) {
+                $(
+                    {
+                        static FIELD_ID: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+                        let id = *FIELD_ID.get_or_init(|| {
+                            $crate::state::field_id(
+                                stringify!($field),
+                                <$ty as $crate::state::SyncField>::KIND,
+                            )
+                        });
+                        $crate::state::push_field_id(buf, entity_id, id, &self.$field);
+                    }
+                )*
+            }
+
             fn diff_for(&self, entity_id: i32, prev: &Self) -> $crate::SplitPatch {
                 let mut rel = Vec::new();
                 let mut unrel = Vec::new();
-                $(
-                    if !$crate::state::SyncField::field_eq(&self.$field, &prev.$field) {
-                        let dst = if $crate::__is_reliable_mode!($mode) {
-                            &mut rel
-                        } else {
-                            &mut unrel
-                        };
-                        $crate::state::push_field(dst, entity_id, stringify!($field), &self.$field);
-                    }
-                )*
+                self.diff_into(entity_id, prev, &mut rel, &mut unrel);
                 $crate::SplitPatch {
                     reliable: (!rel.is_empty()).then_some(rel),
                     unreliable: (!unrel.is_empty()).then_some(unrel),
@@ -416,9 +480,7 @@ macro_rules! define_state {
 
             fn snapshot_for(&self, entity_id: i32) -> Vec<u8> {
                 let mut buf = Vec::new();
-                $(
-                    $crate::state::push_field(&mut buf, entity_id, stringify!($field), &self.$field);
-                )*
+                self.snapshot_into(entity_id, &mut buf);
                 buf
             }
         }

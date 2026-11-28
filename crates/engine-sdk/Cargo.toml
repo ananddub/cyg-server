@@ -10,7 +10,9 @@ bytemuck = { version = "1", features = ["derive"] }
 engine-constants = { path = "../engine-constants" }
 engine-webrtc-protocol = { path = "../engine-webrtc-protocol", default-features = false }
 postcard = { version = "1", features = ["alloc"] }
+rustc-hash = "2"
 serde = { version = "1", features = ["derive"] }
+smallvec = "1"
 
 [dev-dependencies]
 bolero = "0.13"

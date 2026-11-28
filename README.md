@@ -12,6 +12,7 @@ cyg-server/
 │   ├── cyg-client/             # Shared client core (.so C-ABI + .wasm): UDP ARQ, schema, prediction, interp
 │   ├── engine-bus/             # Lock-free inter-thread bus (crossbeam + rtrb SpscChannel)
 │   ├── engine-config/          # GameConfig & optional per-room FeaturesConfig
+│   ├── engine-constants/       # Zero-dependency shared limits, ABI version, & protocol constants
 │   ├── engine-core/            # FixedClock, RoomRng, RateLimiter, RewindManager
 │   ├── engine-manager/         # RoomRegistry, seat reservations, lock/capacity, idle reaping
 │   ├── engine-nav/             # 2D/3D NavMesh A* pathfinding
@@ -46,19 +47,23 @@ flowchart TD
     SERVER --> BUS["engine-bus (Lock-free Bus & SPSC Channels)"]
     SERVER --> CORE["engine-core (FixedClock, RoomRng, RateLimiter, Rewind)"]
     SERVER --> CFG["engine-config (GameConfig & FeaturesConfig)"]
+    SERVER --> CONST["engine-constants (Shared Limits & WASM_ABI_VERSION)"]
     SERVER --> PROTO["engine-webrtc-protocol (8B FrameHeader, Fragmentation)"]
 
     %% Sub-crate dependencies
     NET --> BUS
     NET --> CFG
+    NET --> CONST
     NET --> PROTO
 
     MGR --> BUS
     MGR --> CFG
+    MGR --> CONST
 
     PROTO --> SCHEMA["engine-schema (Schema Descriptors, Dirty Masks)"]
 
     WASM --> CFG
+    WASM --> CONST
     WASM --> CORE
     WASM --> NAV["engine-nav (2D/3D A* Pathfinding)"]
     WASM --> PHYS["engine-physics (Rapier 2D & 3D)"]
@@ -71,8 +76,9 @@ flowchart TD
     %% Guest Room SDKs & Client SDKs
     subgraph GUEST["Guest Room Modules (Compiled to .wasm)"]
         AS["sdk/server/assemblyscript/cyg.ts (defineRoom, RoomPlugin, Schema)"]
-        RSDK["engine-sdk (Rust GameRoom, Relay/Queue/Lobby, PluginSet)"]
+        RSDK["engine-sdk (Rust GameRoom, Hash Schema, Physics Raycasts, PluginSet)"]
     end
+    RSDK --> CONST
     AS -. "runs inside" .-> WASM
     RSDK -. "runs inside" .-> WASM
 
@@ -94,8 +100,9 @@ flowchart TD
 | **`engine-manager`** | Concurrent `RoomRegistry` (`scc::HashMap`), `SeatTicket` TTLs, `RoomEvent` listener stream, idle reaping, `ThreadSupervisor`, `TickTelemetry` | `engine-bus`, `engine-config` |
 | **`engine-net`** | Multi-transport networking: `mio` UDP (`recvmmsg`/`sendmmsg` + ARQ), `str0m` WebRTC DataChannels, `quinn-proto` QUIC, WebSocket fallback | `engine-bus`, `engine-config`, `engine-webrtc-protocol` |
 | **`engine-wasm`** | Wasmtime sandboxed Core WASM runtime, `.cwasm` AOT cache, epoch watchdog, feature-gated host ABI bindings | `engine-config`, `engine-core`, `engine-nav`, `engine-physics`, `engine-spatial` |
-| **`engine-bus`** | Lock-free inter-thread message bus (`crossbeam` + `rtrb` SPSC queues) | None |
-| **`engine-core`** | `FixedClock`, deterministic `RoomRng`, `RateLimiter`, `RewindManager` (RTT lag compensation) | None |
+| **`engine-bus`** | Lock-free inter-thread message bus (`crossbeam` + `rtrb` SPSC queues) | `engine-constants` |
+| **`engine-constants`** | Zero-dependency shared limits, buffer caps, timeouts, and `WASM_ABI_VERSION` | None |
+| **`engine-core`** | `FixedClock`, deterministic `RoomRng`, `RateLimiter`, `RewindManager` (RTT lag compensation) | `engine-constants` |
 | **`engine-config`** | `GameConfig`, `LifecycleConfig`, and per-room `FeaturesConfig` (`spatial_2d`, `physics_2d`, `nav_2d`, `rewind`, etc.) | None |
 | **`engine-schema`** | Field descriptors (`t.number`, `t.int32`, `t.string`, `t.array`, `t.map`), dirty masks, reliable/unreliable split | None |
 | **`engine-webrtc-protocol`** | Zero-copy 8-byte `FrameHeader`, packet fragmentation, quantization | `engine-schema` |
@@ -133,6 +140,30 @@ sequenceDiagram
     WASM-->>SIM: Outbound deltas (reliable state/msgs + unreliable transforms)
     SIM->>NET: Push outbound frames via engine-bus
     NET-->>C: Deliver deltas (ARQ reliable or raw unreliable)
+```
+
+### WASM ABI Handshake & In-Band Schema Sync Flow
+
+```mermaid
+sequenceDiagram
+    participant SDK as engine-sdk (Guest WASM)
+    participant HOST as engine-wasm (HostState)
+    participant SIM as engine-server (Sim Loop)
+    participant CLI as cyg-client (Decoder)
+
+    SDK->>HOST: on_create() -> host_abi_version()
+    HOST-->>SDK: WASM_ABI_VERSION (1)
+    Note over SDK,HOST: Panics cleanly on ABI mismatch
+
+    SDK->>SDK: field_id(name, kind) -> FNV-1a u8 + linear probe
+    SDK->>HOST: host_register_schema("id:kind:name,...")
+    HOST->>HOST: Update schema_descriptor & set schema_dirty = true
+
+    SIM->>HOST: on_tick(tick, dt)
+    SIM->>HOST: take_schema_update()
+    HOST-->>SIM: Some(desc) when schema changed mid-match
+    SIM-->>CLI: Reliable [tag::SCHEMA | desc] before tick deltas
+    CLI->>CLI: apply_schema_descriptor(desc)
 ```
 
 ---
@@ -632,9 +663,31 @@ Also: `create`, `join`, `joinById`, `getAvailableRooms`, `consumeSeatReservation
 
 ## Build, Test & Verification
 
+### Verification Layers
+
+| Layer | Tooling | What It Proves |
+|---|---|---|
+| **Unit & Property Tests** | `cargo test` + `proptest` | Core invariants, bounds, and state-machine correctness |
+| **Fuzzing** | `bolero` (`--test bolero_fuzz`) | Zero-panic guarantees on untrusted wire bytes, JWTs, TOML configs, and bitstreams |
+| **Heap Allocation Profiling** | `dhat` (`--test dhat_alloc`) | **0 heap allocations** on hot paths (`engine-bus`, `engine-core`, `engine-physics`, `engine-schema`, `engine-spatial`, `engine-voice`, `engine-webrtc-protocol`) |
+| **Mutation Testing** | `cargo-mutants` | Verifies unit tests actually catch injected logic/boundary faults |
+| **Concurrency & Sim Network** | `turmoil`, `loom`, `shuttle` | Packet loss/jitter/partitions (`engine-net`, `engine-signaling`, `engine-server`) and lock-free race safety |
+
 ```bash
 # Run workspace tests
 cargo test -p cyg-client -p engine-manager -p engine-sdk -p engine-wasm -p engine-server
+
+# Run Bolero fuzz harnesses across engine crates
+cargo test --workspace --test bolero_fuzz
+
+# Verify zero-allocation hot paths with DHAT
+for crate in engine-bus engine-core engine-physics engine-schema engine-spatial engine-voice engine-webrtc-protocol; do
+  cargo test -p "$crate" --test dhat_alloc
+done
+
+# Run mutation testing on a specific crate or file
+cargo mutants --in-place -p engine-bus -- --lib
+cargo mutants --in-place -p engine-signaling --file tls.rs -- --lib
 
 # Install the AssemblyScript compiler (needed by the AssemblyScript tests)
 (cd sdk/server/assemblyscript && npm install)

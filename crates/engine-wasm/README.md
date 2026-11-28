@@ -10,7 +10,7 @@ Wasmtime Core WASM sandbox runtime with pooling memory allocator, asynchronous *
 - **Multi-Tenant Safety (`runtime.rs`, `room.rs`):**
   - **Epoch Interruption Watchdog:** `wasmtime_cfg.epoch_interruption(true)` + per-call `store.set_epoch_deadline(epoch_deadline)` ensures infinite loops or runaway guest ticks are trapped (`wasmtime::Trap::Interrupt`) without blocking the host thread.
   - **Pooling Allocator:** Pre-allocates bounded room memories (`wasm_max_memory_mb`) to prevent OOM and minimize instantiation latency.
-- **Host Bridges (`host.rs`, `state.rs`):** Exposes `env` host functions for messaging, delta sync, physics raycasts/stepping, spatial queries, navmesh pathfinding, and async webhooks.
+- **Host Bridges (`host.rs`, `state.rs`):** Exposes `env` host functions for `host_abi_version`, messaging, delta & in-band schema sync (`schema_dirty`), 2D/3D physics stepping & raycasts (`host_physics_raycast`, `host_physics3d_raycast`), spatial queries, navmesh pathfinding, and async webhooks.
 - **State Sync & Interest (`sync/`):** Tracks entity fields, collections, dirty unreliable refreshes, view graphs, and spatial AOI hysteresis (`LEAVE_FACTOR = 1.15`).
 
 ---

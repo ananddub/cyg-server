@@ -18,10 +18,10 @@ Guest-side CYG game SDK for authoring authoritative Core WASM rooms (`Rust -> wa
 | File | Responsibility |
 |---|---|
 | [`src/lib.rs`](src/lib.rs) | Crate root re-exporting `GameRoom`, contexts, plugins, ABI, state trackers, and `postcard`/`serde`. |
-| [`src/abi.rs`](src/abi.rs) | Raw `wasm32` `env` extern imports + native host stubs (`physics_raycast`, `spatial_upsert`, `nav_find_path`, `MAX_BLAST_HITS`). |
+| [`src/abi.rs`](src/abi.rs) | Raw `wasm32` `env` extern imports (`host_abi_version`, `host_physics_raycast`, `host_physics3d_raycast`, `host_room_id` resize-retry) + native host stubs. |
 | [`src/room.rs`](src/room.rs) | `GameRoom` trait definition for guest rooms. |
-| [`src/macros.rs`](src/macros.rs) | Guest entrypoint export macros. |
-| [`src/state.rs`](src/state.rs) | `StateSync`, `StateTracker`, `MapTracker`, `SplitPatch`, `schema_descriptor`, `OP_UPSERT`, `OP_REMOVE`. |
+| [`src/macros.rs`](src/macros.rs) | Guest entrypoint export macros (`export_game_room!` with `WASM_ABI_VERSION` check in `on_create`). |
+| [`src/state.rs`](src/state.rs) | Deterministic FNV-1a hash `field_id`, lock-free `register_schema`, `f32` `to_bits()` `NaN` diff guard, `HashSet`-backed `MapTracker`, `SplitPatch`. |
 | [`src/envelope.rs`](src/envelope.rs) | `Envelope`, `encode_state`, `encode_state_timed`, `encode_message`, `decode_envelope`. |
 | [`src/ctx/`](src/ctx/mod.rs) | Submodules `room.rs`, `net.rs`, `physics.rs`, `spatial.rs`, `nav.rs`, `voice.rs`. |
 | [`src/plugins/`](src/plugins/mod.rs) | `core.rs` (`RoomPlugin`, `PluginSet`), `lobby.rs`, `queue.rs`, `relay.rs`. |
@@ -32,4 +32,5 @@ Guest-side CYG game SDK for authoring authoritative Core WASM rooms (`Rust -> wa
 
 ```bash
 cargo test -p engine-sdk
+cargo test -p engine-sdk --test bolero_fuzz
 ```

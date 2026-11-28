@@ -216,7 +216,7 @@ unsafe extern "C" {
     fn host_voice_set_peer_mute(listener_id: i32, speaker_id: i32, muted: i32);
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(test)))]
 mod stubs {
     pub(super) unsafe fn host_send_to(_: i32, _: i32, _: *const u8, _: i32) {}
     pub(super) unsafe fn host_broadcast(_: i32, _: *const u8, _: i32) {}
@@ -455,6 +455,554 @@ mod stubs {
     pub(super) unsafe fn host_voice_set_deafened(_: i32, _: i32) {}
     pub(super) unsafe fn host_voice_set_peer_mute(_: i32, _: i32, _: i32) {}
 }
+
+#[cfg(all(not(target_arch = "wasm32"), test))]
+mod stubs {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    #[derive(Debug, Clone)]
+    pub(crate) struct MockHost {
+        pub abi_version: u32,
+        pub random_u32: u32,
+        pub room_id: String,
+        pub options: HashMap<(i32, i32, String), String>,
+        pub spatial_count: i32,
+        pub spatial3d_count: i32,
+        pub physics_spawn_ok: bool,
+        pub physics3d_spawn_ok: bool,
+        pub physics_pos: Option<[f32; 2]>,
+        pub physics3d_pos: Option<[f32; 3]>,
+        pub physics_hit: Option<(i32, f32)>,
+        pub physics3d_hit: Option<(i32, f32)>,
+        pub nav_init_ok: bool,
+        pub nav_path: Vec<i32>,
+        pub clock_ticks: i32,
+        pub clock_ms: f64,
+        pub client_rtt: f32,
+        pub client_jitter: f32,
+        pub rewind_sample: Option<[f32; 3]>,
+        pub rewind_at_rtt: Option<[f32; 3]>,
+        pub rewind_hit: Option<[u32; 6]>,
+        pub rewind_sweep: Option<(i32, [u32; 6])>,
+        pub rewind_blast: Vec<[u32; 6]>,
+        pub webhook_ok: bool,
+        // Recorded calls
+        pub sent_to: Vec<(i32, bool, Vec<u8>)>,
+        pub broadcasts: Vec<(bool, Vec<u8>)>,
+        pub sent_msgs: Vec<(i32, String, Vec<u8>)>,
+        pub emitted_msgs: Vec<(String, Vec<u8>)>,
+        pub synced_states: Vec<(bool, Vec<u8>)>,
+        pub synced_timed: Vec<(i32, u32, u32, bool, Vec<u8>)>,
+        pub kicked: Vec<i32>,
+        pub winners: Vec<i32>,
+        pub schemas: Vec<String>,
+        pub reconnections: Vec<(i32, i32)>,
+        pub webhooks: Vec<(i32, String, String)>,
+        pub ops: Vec<String>,
+    }
+
+    impl Default for MockHost {
+        fn default() -> Self {
+            Self {
+                abi_version: engine_constants::wasm::WASM_ABI_VERSION,
+                random_u32: 0,
+                room_id: String::new(),
+                options: HashMap::new(),
+                spatial_count: 0,
+                spatial3d_count: 0,
+                physics_spawn_ok: true,
+                physics3d_spawn_ok: true,
+                physics_pos: None,
+                physics3d_pos: None,
+                physics_hit: None,
+                physics3d_hit: None,
+                nav_init_ok: true,
+                nav_path: Vec::new(),
+                clock_ticks: 0,
+                clock_ms: 0.0,
+                client_rtt: 0.0,
+                client_jitter: 0.0,
+                rewind_sample: None,
+                rewind_at_rtt: None,
+                rewind_hit: None,
+                rewind_sweep: None,
+                rewind_blast: Vec::new(),
+                webhook_ok: true,
+                sent_to: Vec::new(),
+                broadcasts: Vec::new(),
+                sent_msgs: Vec::new(),
+                emitted_msgs: Vec::new(),
+                synced_states: Vec::new(),
+                synced_timed: Vec::new(),
+                kicked: Vec::new(),
+                winners: Vec::new(),
+                schemas: Vec::new(),
+                reconnections: Vec::new(),
+                webhooks: Vec::new(),
+                ops: Vec::new(),
+            }
+        }
+    }
+
+    thread_local! {
+        static MOCK_HOST: RefCell<MockHost> = RefCell::new(MockHost::default());
+    }
+
+    pub(crate) fn with_mock_host<R>(f: impl FnOnce(&mut MockHost) -> R) -> R {
+        MOCK_HOST.with(|cell| f(&mut cell.borrow_mut()))
+    }
+
+    pub(crate) fn reset_mock_host() {
+        MOCK_HOST.with(|cell| *cell.borrow_mut() = MockHost::default());
+    }
+
+    unsafe fn slice_bytes<'a>(ptr: *const u8, len: i32) -> Vec<u8> {
+        if ptr.is_null() || len <= 0 {
+            Vec::new()
+        } else {
+            unsafe { std::slice::from_raw_parts(ptr, len as usize).to_vec() }
+        }
+    }
+
+    unsafe fn slice_str(ptr: *const u8, len: i32) -> String {
+        String::from_utf8_lossy(&unsafe { slice_bytes(ptr, len) }).into_owned()
+    }
+
+    pub(super) unsafe fn host_send_to(pid: i32, rel: i32, ptr: *const u8, len: i32) {
+        let bytes = unsafe { slice_bytes(ptr, len) };
+        with_mock_host(|h| h.sent_to.push((pid, rel != 0, bytes)));
+    }
+    pub(super) unsafe fn host_broadcast(rel: i32, ptr: *const u8, len: i32) {
+        let bytes = unsafe { slice_bytes(ptr, len) };
+        with_mock_host(|h| h.broadcasts.push((rel != 0, bytes)));
+    }
+    pub(super) unsafe fn host_send_msg(
+        pid: i32,
+        kptr: *const u8,
+        klen: i32,
+        ptr: *const u8,
+        len: i32,
+    ) {
+        let kind = unsafe { slice_str(kptr, klen) };
+        let bytes = unsafe { slice_bytes(ptr, len) };
+        with_mock_host(|h| h.sent_msgs.push((pid, kind, bytes)));
+    }
+    pub(super) unsafe fn host_emit_msg(kptr: *const u8, klen: i32, ptr: *const u8, len: i32) {
+        let kind = unsafe { slice_str(kptr, klen) };
+        let bytes = unsafe { slice_bytes(ptr, len) };
+        with_mock_host(|h| h.emitted_msgs.push((kind, bytes)));
+    }
+    pub(super) unsafe fn host_sync_state(rel: i32, ptr: *const u8, len: i32) {
+        let bytes = unsafe { slice_bytes(ptr, len) };
+        with_mock_host(|h| h.synced_states.push((rel != 0, bytes)));
+    }
+    pub(super) unsafe fn host_sync_timed(
+        pid: i32,
+        s_now_ms: u32,
+        seq: u32,
+        rel: i32,
+        ptr: *const u8,
+        len: i32,
+    ) {
+        let bytes = unsafe { slice_bytes(ptr, len) };
+        with_mock_host(|h| h.synced_timed.push((pid, s_now_ms, seq, rel != 0, bytes)));
+    }
+    pub(super) unsafe fn raw_random_u32() -> u32 {
+        with_mock_host(|h| h.random_u32)
+    }
+    pub(super) unsafe fn host_abi_version() -> u32 {
+        with_mock_host(|h| h.abi_version)
+    }
+    pub(super) unsafe fn host_room_id(out_ptr: *mut u8, max_len: i32) -> i32 {
+        with_mock_host(|h| {
+            let bytes = h.room_id.as_bytes();
+            let cap = max_len.max(0) as usize;
+            let n = bytes.len().min(cap);
+            if !out_ptr.is_null() && n > 0 {
+                unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_ptr, n) };
+            }
+            bytes.len() as i32
+        })
+    }
+    pub(super) unsafe fn host_kick_player(pid: i32) {
+        with_mock_host(|h| h.kicked.push(pid));
+    }
+    pub(super) unsafe fn host_finish_match(winner: i32) {
+        with_mock_host(|h| h.winners.push(winner));
+    }
+    pub(super) unsafe fn host_spatial_upsert(id: i32, x: f32, y: f32) {
+        with_mock_host(|h| h.ops.push(format!("spatial_upsert:{id}:{x}:{y}")));
+    }
+    pub(super) unsafe fn host_spatial_remove(id: i32) {
+        with_mock_host(|h| h.ops.push(format!("spatial_remove:{id}")));
+    }
+    pub(super) unsafe fn host_spatial_query(_: f32, _: f32, _: f32, _: *mut i32, _: i32) -> i32 {
+        with_mock_host(|h| h.spatial_count)
+    }
+    pub(super) unsafe fn host_spatial3d_upsert(id: i32, x: f32, y: f32, z: f32) {
+        with_mock_host(|h| h.ops.push(format!("spatial3d_upsert:{id}:{x}:{y}:{z}")));
+    }
+    pub(super) unsafe fn host_spatial3d_remove(id: i32) {
+        with_mock_host(|h| h.ops.push(format!("spatial3d_remove:{id}")));
+    }
+    pub(super) unsafe fn host_spatial3d_query(
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: *mut i32,
+        _: i32,
+    ) -> i32 {
+        with_mock_host(|h| h.spatial3d_count)
+    }
+    pub(super) unsafe fn host_physics_spawn_body(
+        id: i32,
+        kind: i32,
+        x: f32,
+        y: f32,
+        r: f32,
+    ) -> i32 {
+        with_mock_host(|h| {
+            h.ops.push(format!("physics_spawn:{id}:{kind}:{x}:{y}:{r}"));
+            i32::from(h.physics_spawn_ok)
+        })
+    }
+    pub(super) unsafe fn host_physics_step(dt: f32) {
+        with_mock_host(|h| h.ops.push(format!("physics_step:{dt}")));
+    }
+    pub(super) unsafe fn host_physics_raycast(
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        out_ptr: *mut u8,
+    ) -> i32 {
+        with_mock_host(|h| {
+            let Some((eid, toi)) = h.physics_hit else {
+                return 0;
+            };
+            let mut bytes = [0u8; 8];
+            bytes[0..4].copy_from_slice(&eid.to_le_bytes());
+            bytes[4..8].copy_from_slice(&toi.to_le_bytes());
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_ptr, 8) };
+            1
+        })
+    }
+    pub(super) unsafe fn host_physics3d_spawn_body(
+        id: i32,
+        kind: i32,
+        x: f32,
+        y: f32,
+        z: f32,
+        r: f32,
+    ) -> i32 {
+        with_mock_host(|h| {
+            h.ops.push(format!("physics3d_spawn:{id}:{kind}:{x}:{y}:{z}:{r}"));
+            i32::from(h.physics3d_spawn_ok)
+        })
+    }
+    pub(super) unsafe fn host_physics3d_step(dt: f32) {
+        with_mock_host(|h| h.ops.push(format!("physics3d_step:{dt}")));
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn host_physics3d_raycast(
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        out_ptr: *mut u8,
+    ) -> i32 {
+        with_mock_host(|h| {
+            let Some((eid, toi)) = h.physics3d_hit else {
+                return 0;
+            };
+            let mut bytes = [0u8; 8];
+            bytes[0..4].copy_from_slice(&eid.to_le_bytes());
+            bytes[4..8].copy_from_slice(&toi.to_le_bytes());
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_ptr, 8) };
+            1
+        })
+    }
+    pub(super) unsafe fn host_nav_init_grid(w: i32, h_: i32) -> i32 {
+        with_mock_host(|h| {
+            h.ops.push(format!("nav_init:{w}:{h_}"));
+            i32::from(h.nav_init_ok)
+        })
+    }
+    pub(super) unsafe fn host_nav_set_blocked(x: i32, y: i32, blocked: i32) {
+        with_mock_host(|h| h.ops.push(format!("nav_block:{x}:{y}:{blocked}")));
+    }
+    pub(super) unsafe fn host_nav_find_path(
+        _: i32,
+        _: i32,
+        _: i32,
+        _: i32,
+        out_ptr: *mut i32,
+        max_pts: i32,
+    ) -> i32 {
+        with_mock_host(|h| {
+            let pts = (h.nav_path.len() / 2).min(max_pts.max(0) as usize);
+            if !out_ptr.is_null() && pts > 0 {
+                unsafe { std::ptr::copy_nonoverlapping(h.nav_path.as_ptr(), out_ptr, pts * 2) };
+            }
+            pts as i32
+        })
+    }
+    pub(super) unsafe fn host_clock_ticks() -> i32 {
+        with_mock_host(|h| h.clock_ticks)
+    }
+    pub(super) unsafe fn host_clock_ms() -> f64 {
+        with_mock_host(|h| h.clock_ms)
+    }
+    pub(super) unsafe fn host_client_rtt(_: i32) -> f32 {
+        with_mock_host(|h| h.client_rtt)
+    }
+    pub(super) unsafe fn host_client_jitter(_: i32) -> f32 {
+        with_mock_host(|h| h.client_jitter)
+    }
+    pub(super) unsafe fn host_set_view_delay(pid: i32, ms: f32) {
+        with_mock_host(|h| h.ops.push(format!("view_delay:{pid}:{ms}")));
+    }
+    pub(super) unsafe fn host_rewind_record(id: i32, x: f32, y: f32, z: f32) {
+        with_mock_host(|h| h.ops.push(format!("rewind_record:{id}:{x}:{y}:{z}")));
+    }
+    pub(super) unsafe fn host_rewind_sample(_: i32, _: f32, out_ptr: *mut f32) -> i32 {
+        with_mock_host(|h| {
+            let Some(p) = h.rewind_sample else { return 0 };
+            unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), out_ptr, 3) };
+            1
+        })
+    }
+    pub(super) unsafe fn host_rewind_at_rtt(_: i32, _: i32, _: f32, out_ptr: *mut f32) -> i32 {
+        with_mock_host(|h| {
+            let Some(p) = h.rewind_at_rtt else { return 0 };
+            unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), out_ptr, 3) };
+            1
+        })
+    }
+    pub(super) unsafe fn host_rewind_remove(id: i32) {
+        with_mock_host(|h| h.ops.push(format!("rewind_remove:{id}")));
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn host_rewind_record_pose(
+        id: i32,
+        x: f32,
+        y: f32,
+        z: f32,
+        qx: f32,
+        qy: f32,
+        qz: f32,
+        qw: f32,
+    ) {
+        with_mock_host(|h| {
+            h.ops
+                .push(format!("rewind_pose:{id}:{x}:{y}:{z}:{qx}:{qy}:{qz}:{qw}"));
+        });
+    }
+    pub(super) unsafe fn host_hitbox_sphere(id: i32, part: i32, _: f32, _: f32, _: f32, _: f32) {
+        with_mock_host(|h| h.ops.push(format!("hitbox_sphere:{id}:{part}")));
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn host_hitbox_box(
+        id: i32,
+        part: i32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+    ) {
+        with_mock_host(|h| h.ops.push(format!("hitbox_box:{id}:{part}")));
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn host_hitbox_capsule(
+        id: i32,
+        part: i32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+    ) {
+        with_mock_host(|h| h.ops.push(format!("hitbox_capsule:{id}:{part}")));
+    }
+    pub(super) unsafe fn host_hitbox_clear(id: i32) {
+        with_mock_host(|h| h.ops.push(format!("hitbox_clear:{id}")));
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn host_rewind_sweep(
+        _: i32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: i32,
+        out_ptr: *mut u32,
+    ) -> i32 {
+        with_mock_host(|h| {
+            let Some((kind, rec)) = h.rewind_sweep else {
+                return 0;
+            };
+            unsafe { std::ptr::copy_nonoverlapping(rec.as_ptr(), out_ptr.add(1), 6) };
+            kind
+        })
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn host_rewind_blast(
+        _: i32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: i32,
+        _: i32,
+        out_ptr: *mut u32,
+        max_hits: i32,
+    ) -> i32 {
+        with_mock_host(|h| {
+            let n = h.rewind_blast.len().min(max_hits.max(0) as usize);
+            for (i, rec) in h.rewind_blast.iter().take(n).enumerate() {
+                unsafe { std::ptr::copy_nonoverlapping(rec.as_ptr(), out_ptr.add(i * 6), 6) };
+            }
+            n as i32
+        })
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn host_wall_box(
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+    ) {
+        with_mock_host(|h| h.ops.push("wall_box".into()));
+    }
+    pub(super) unsafe fn host_wall_sphere(_: f32, _: f32, _: f32, _: f32) {
+        with_mock_host(|h| h.ops.push("wall_sphere".into()));
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn host_wall_capsule(
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+    ) {
+        with_mock_host(|h| h.ops.push("wall_capsule".into()));
+    }
+    pub(super) unsafe fn host_wall_clear() {
+        with_mock_host(|h| h.ops.push("wall_clear".into()));
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn host_rewind_raycast(
+        _: i32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: i32,
+        out_ptr: *mut u32,
+    ) -> i32 {
+        with_mock_host(|h| {
+            let Some(rec) = h.rewind_hit else { return 0 };
+            unsafe { std::ptr::copy_nonoverlapping(rec.as_ptr(), out_ptr, 6) };
+            1
+        })
+    }
+    pub(super) unsafe fn host_register_schema(ptr: *const u8, len: i32) {
+        let s = unsafe { slice_str(ptr, len) };
+        with_mock_host(|h| h.schemas.push(s));
+    }
+    pub(super) unsafe fn host_option(
+        scope: i32,
+        pid: i32,
+        kptr: *const u8,
+        klen: i32,
+        out_ptr: *mut u8,
+        max_len: i32,
+    ) -> i32 {
+        let key = unsafe { slice_str(kptr, klen) };
+        with_mock_host(|h| {
+            let Some(val) = h.options.get(&(scope, pid, key)) else {
+                return -1;
+            };
+            let bytes = val.as_bytes();
+            let n = bytes.len().min(max_len.max(0) as usize);
+            if !out_ptr.is_null() && n > 0 {
+                unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_ptr, n) };
+            }
+            bytes.len() as i32
+        })
+    }
+    pub(super) unsafe fn host_webhook(
+        req_id: i32,
+        eptr: *const u8,
+        elen: i32,
+        ptr: *const u8,
+        len: i32,
+    ) -> i32 {
+        let ev = unsafe { slice_str(eptr, elen) };
+        let data = unsafe { slice_str(ptr, len) };
+        with_mock_host(|h| {
+            h.webhooks.push((req_id, ev, data));
+            i32::from(h.webhook_ok)
+        })
+    }
+    pub(super) unsafe fn host_allow_reconnection(pid: i32, secs: i32) {
+        with_mock_host(|h| h.reconnections.push((pid, secs)));
+    }
+    pub(super) unsafe fn host_physics_position(_: i32, out_ptr: *mut f32) -> i32 {
+        with_mock_host(|h| {
+            let Some(p) = h.physics_pos else { return 0 };
+            unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), out_ptr, 2) };
+            1
+        })
+    }
+    pub(super) unsafe fn host_physics3d_position(_: i32, out_ptr: *mut f32) -> i32 {
+        with_mock_host(|h| {
+            let Some(p) = h.physics3d_pos else { return 0 };
+            unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), out_ptr, 3) };
+            1
+        })
+    }
+    pub(super) unsafe fn host_voice_set_position(pid: i32, x: f32, y: f32, z: f32) {
+        with_mock_host(|h| h.ops.push(format!("voice_pos:{pid}:{x}:{y}:{z}")));
+    }
+    pub(super) unsafe fn host_voice_set_mute(pid: i32, m: i32) {
+        with_mock_host(|h| h.ops.push(format!("voice_mute:{pid}:{m}")));
+    }
+    pub(super) unsafe fn host_voice_set_deafened(pid: i32, d: i32) {
+        with_mock_host(|h| h.ops.push(format!("voice_deaf:{pid}:{d}")));
+    }
+    pub(super) unsafe fn host_voice_set_peer_mute(l: i32, s: i32, m: i32) {
+        with_mock_host(|h| h.ops.push(format!("voice_peer_mute:{l}:{s}:{m}")));
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), test))]
+pub(crate) use stubs::{reset_mock_host, with_mock_host};
 
 #[cfg(not(target_arch = "wasm32"))]
 use stubs::*;

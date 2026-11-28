@@ -319,3 +319,238 @@ fn deterministic_hash_field_id_nan_guard_and_abi_version() {
     tracker.state.x = 1.5;
     assert!(!tracker.take_split().is_empty(), "NaN -> finite must emit delta");
 }
+
+#[test]
+fn mock_host_exercises_all_abi_and_ctx_wrappers() {
+    use crate::abi::{OptionScope, reset_mock_host, with_mock_host};
+    use crate::{HitShape, Impact, RoomContext};
+
+    reset_mock_host();
+    with_mock_host(|h| {
+        h.random_u32 = 999;
+        h.room_id = "r".repeat(200); // forces >128 byte resize-retry
+        h.options.insert((OptionScope::Join as i32, 7, "skin".into()), "v".repeat(300));
+        h.spatial_count = 3;
+        h.spatial3d_count = 4;
+        h.physics_pos = Some([1.5, 2.5]);
+        h.physics3d_pos = Some([1.0, 2.0, 3.0]);
+        h.physics_hit = Some((12, 4.5));
+        h.physics3d_hit = Some((34, 7.25));
+        h.nav_path = vec![0, 0, 1, 2];
+        h.clock_ticks = 42;
+        h.clock_ms = 700.5;
+        h.client_rtt = 35.0;
+        h.client_jitter = 4.5;
+        h.rewind_sample = Some([9.0, 8.0, 7.0]);
+        h.rewind_at_rtt = Some([6.0, 5.0, 4.0]);
+        h.rewind_hit = Some([11, 2, 3.5f32.to_bits(), 1.0f32.to_bits(), 2.0f32.to_bits(), 3.0f32.to_bits()]);
+        h.rewind_sweep = Some((2, [0, 0, 5.0f32.to_bits(), 4.0f32.to_bits(), 5.0f32.to_bits(), 6.0f32.to_bits()]));
+        h.rewind_blast = vec![[15, 1, 2.0f32.to_bits(), 0, 0, 0]];
+    });
+
+    let ctx = RoomContext;
+    assert_eq!(ctx.rand(), 999);
+    assert_eq!(ctx.id(), "r".repeat(200));
+    assert_eq!(ctx.join_option(7, "skin").as_deref(), Some("v".repeat(300).as_str()));
+    assert_eq!(ctx.option("missing"), None);
+    assert_eq!(ctx.auth_claim(7, "sub"), None);
+    assert_eq!(ctx.clock_ticks(), 42);
+    assert_eq!(ctx.clock_ms(), 700.5);
+    assert_eq!(ctx.rtt(7), 35.0);
+    assert_eq!(ctx.jitter(7), 4.5);
+    ctx.set_view_delay(7, 50.0);
+    ctx.kick(7);
+    ctx.win(7);
+    ctx.allow_reconnection(7, 15);
+    assert!(ctx.webhook(1, "ev", "{}"));
+
+    // NetCtx
+    ctx.net().send(7, b"a");
+    ctx.net().send_fast(7, b"a2");
+    ctx.net().broadcast(b"b");
+    ctx.net().broadcast_fast(b"b2");
+    ctx.net().msg(7, "k1", b"c");
+    ctx.net().emit("k2", b"d");
+    ctx.net().sync(b"e");
+    ctx.net().sync_reliable(b"f");
+    ctx.net().sync_to(7, true, b"g");
+    ctx.net().sync_timed(7, 100, 5, true, b"h");
+
+    // Spatial 2D & 3D
+    ctx.s2d().set(1, 1.0, 2.0);
+    assert_eq!(ctx.s2d().near(1.0, 2.0, 10.0), 3);
+    ctx.s2d().del(1);
+    ctx.s3d().set(1, 1.0, 2.0, 3.0);
+    assert_eq!(ctx.s3d().near(1.0, 2.0, 3.0, 10.0), 4);
+    ctx.s3d().del(1);
+
+    // Physics 2D & 3D
+    assert!(ctx.p2d().ball(1, 0, 1.0, 2.0, 0.5));
+    ctx.p2d().step(0.016);
+    assert_eq!(ctx.p2d().position(1), Some([1.5, 2.5]));
+    let hit2 = ctx.p2d().ray(0.0, 0.0, 1.0, 0.0, 10.0);
+    assert!(hit2.hit && hit2.entity_id == 12 && (hit2.toi - 4.5).abs() < 1e-6);
+
+    assert!(ctx.p3d().ball(2, 1, 1.0, 2.0, 3.0, 0.5));
+    ctx.p3d().step(0.016);
+    assert_eq!(ctx.p3d().position(2), Some([1.0, 2.0, 3.0]));
+    let hit3 = ctx.p3d().ray(0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 20.0);
+    assert!(hit3.hit && hit3.entity_id == 34 && (hit3.toi - 7.25).abs() < 1e-6);
+
+    // Nav & Voice
+    assert!(ctx.nav().init_grid(16, 16));
+    ctx.nav().set_blocked(3, 4, true);
+    assert_eq!(ctx.nav().path(0, 0, 1, 2), vec![0, 0, 1, 2]);
+    ctx.voice().set_position(7, 1.0, 2.0, 3.0);
+    ctx.voice().set_mute(7, true);
+    ctx.voice().set_deafened(7, false);
+    ctx.voice().set_peer_mute(7, 8, true);
+
+    // Rewind
+    ctx.rewind_record(1, 1.0, 2.0, 3.0);
+    assert_eq!(ctx.rewind_sample(1, 5.0), Some([9.0, 8.0, 7.0]));
+    assert_eq!(ctx.rewind_at_rtt(1, 7, 60.0), Some([6.0, 5.0, 4.0]));
+    ctx.rewind_record_pose(1, [0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+    ctx.add_hitbox(1, 1, HitShape::Sphere { center: [0.0; 3], radius: 0.5 });
+    ctx.add_hitbox(1, 2, HitShape::Box { center: [0.0; 3], half: [0.5; 3] });
+    ctx.add_hitbox(1, 3, HitShape::Capsule { a: [0.0; 3], b: [0.0, 1.0, 0.0], radius: 0.2 });
+    ctx.add_wall(HitShape::Sphere { center: [0.0; 3], radius: 1.0 }, [0.0, 0.0, 0.0, 1.0]);
+    ctx.add_wall(HitShape::Box { center: [0.0; 3], half: [1.0; 3] }, [0.0, 0.0, 0.0, 1.0]);
+    ctx.add_wall(HitShape::Capsule { a: [0.0; 3], b: [0.0, 1.0, 0.0], radius: 0.5 }, [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(ctx.rewind_raycast(7, [0.0; 3], [0.0, 0.0, 1.0], 50.0, 7).unwrap().entity_id, 11);
+    assert!(matches!(ctx.rewind_sweep(7, [0.0; 3], [0.0, 0.0, 1.0], 50.0, 0.2, 7), Some(Impact::Wall { .. })));
+    assert_eq!(ctx.rewind_blast(7, [0.0; 3], 5.0, 7, true).len(), 1);
+    ctx.clear_hitboxes(1);
+    ctx.clear_walls();
+    ctx.rewind_remove(1);
+
+    with_mock_host(|h| {
+        assert_eq!(h.kicked, vec![7]);
+        assert_eq!(h.winners, vec![7]);
+        assert_eq!(h.reconnections, vec![(7, 15)]);
+        assert_eq!(h.webhooks, vec![(1, "ev".into(), "{}".into())]);
+        assert!(!h.sent_to.is_empty());
+        assert!(!h.broadcasts.is_empty());
+        assert!(!h.sent_msgs.is_empty());
+        assert!(!h.emitted_msgs.is_empty());
+        assert!(!h.synced_states.is_empty());
+        assert!(!h.synced_timed.is_empty());
+        assert!(h.ops.len() >= 15);
+    });
+}
+
+#[test]
+fn plugins_state_flush_envelope_and_game_room_defaults() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use crate::abi::{reset_mock_host, with_mock_host};
+    use crate::{
+        GameRoom, LobbyRoom, PluginSet, QueueRoom, RelayRoom, RoomContext, RoomPlugin,
+        encode_state_timed, decode_envelope, Envelope,
+    };
+
+    reset_mock_host();
+    let ctx = RoomContext;
+
+    // 1. RelayRoom
+    let mut relay = RelayRoom::default();
+    assert_eq!(relay.player_count(), 0);
+    relay.on_join(&ctx, 1);
+    relay.on_join(&ctx, 1); // duplicate ignored
+    relay.on_join(&ctx, 2);
+    assert_eq!(relay.player_count(), 2);
+    relay.on_message(&ctx, 1, "chat", b"hi");
+    relay.on_input(&ctx, 1, b"inp");
+    relay.on_leave(&ctx, 1);
+    assert_eq!(relay.player_count(), 1);
+    with_mock_host(|h| {
+        assert!(h.emitted_msgs.iter().any(|(kind, _)| kind == "player_joined"));
+        assert!(h.sent_msgs.iter().any(|(pid, kind, _)| *pid == 2 && kind == "chat"));
+        assert!(h.sent_to.iter().any(|(pid, rel, data)| *pid == 2 && !rel && data == b"inp"));
+    });
+
+    // 2. LobbyRoom & QueueRoom
+    reset_mock_host();
+    let mut lobby = LobbyRoom::default();
+    lobby.upsert_room("arena-1", 2, 8);
+    lobby.upsert_room("arena-2", 1, 4);
+    assert!(lobby.remove_room("arena-2"));
+    assert!(!lobby.remove_room("missing"));
+    lobby.on_join(&ctx, 10);
+    lobby.on_leave(&ctx, 10);
+    with_mock_host(|h| {
+        assert!(h.sent_msgs.iter().any(|(pid, kind, _)| *pid == 10 && kind == "rooms"));
+    });
+
+    reset_mock_host();
+    let mut queue = QueueRoom::new(2, 10);
+    queue.on_join(&ctx, 1);
+    queue.on_join(&ctx, 2);
+    queue.on_tick(&ctx, 1, 16.0);
+    queue.on_join(&ctx, 3);
+    assert_eq!(queue.queue.len(), 1);
+    queue.on_leave(&ctx, 3);
+    assert_eq!(queue.queue.len(), 0);
+    with_mock_host(|h| {
+        assert!(h.sent_msgs.iter().any(|(_, kind, _)| kind == "match_ready"));
+    });
+
+    // 3. PluginSet lifecycle hooks
+    struct CountPlugin(Rc<Cell<u32>>);
+    impl RoomPlugin for CountPlugin {
+        fn on_create(&mut self, _: &RoomContext) { self.0.set(self.0.get() + 1); }
+        fn on_join(&mut self, _: &RoomContext, _: i32) { self.0.set(self.0.get() + 1); }
+        fn on_tick(&mut self, _: &RoomContext, _: i32, _: f32) { self.0.set(self.0.get() + 1); }
+        fn on_leave(&mut self, _: &RoomContext, _: i32) { self.0.set(self.0.get() + 1); }
+        fn on_dispose(&mut self, _: &RoomContext) { self.0.set(self.0.get() + 1); }
+    }
+    let hits = Rc::new(Cell::new(0));
+    let mut pset = PluginSet::new();
+    assert!(pset.is_empty());
+    assert_eq!(pset.len(), 0);
+    pset.add(CountPlugin(hits.clone()));
+    assert!(!pset.is_empty());
+    assert_eq!(pset.len(), 1);
+    pset.dispatch_create(&ctx);
+    pset.dispatch_join(&ctx, 1);
+    pset.dispatch_tick(&ctx, 1, 0.016);
+    pset.dispatch_leave(&ctx, 1);
+    pset.dispatch_dispose(&ctx);
+    assert_eq!(hits.get(), 5);
+
+    // 4. StateTracker::flush / MapTracker::flush / encode_state_timed / GameRoom defaults
+    reset_mock_host();
+    let mut st = StateTracker::new(prop_tests::PropPlayer { hp: 50, x: 1.0 });
+    assert!(!st.flush(&ctx.net()));
+    st.state.hp = 60;
+    assert!(st.flush(&ctx.net()));
+    assert!(!st.flush(&ctx.net()));
+    st.send_snapshot(&ctx.net(), 5);
+
+    let mut mt = MapTracker::<prop_tests::PropPlayer>::new();
+    assert!(mt.is_empty());
+    mt.insert(1, prop_tests::PropPlayer { hp: 100, x: 2.0 });
+    assert_eq!(mt.len(), 1);
+    assert!(!mt.is_empty());
+    assert!(mt.flush(&ctx.net()));
+    assert!(!mt.flush(&ctx.net()));
+    mt.send_snapshot(&ctx.net(), 5);
+
+    let timed = encode_state_timed(1234, 9, b"st");
+    assert!(matches!(
+        decode_envelope(&timed),
+        Some(Envelope::StateTimed { s_now_ms: 1234, input_seq: 9, payload: b"st" })
+    ));
+
+    #[derive(Default)]
+    struct MinimalRoom(u32);
+    impl GameRoom for MinimalRoom {
+        fn on_input(&mut self, _: &RoomContext, _: i32, payload: &[u8]) {
+            self.0 += payload.len() as u32;
+        }
+    }
+    let mut mr = MinimalRoom::default();
+    assert!(mr.on_auth(&ctx, 1));
+    mr.on_command(&ctx, 1, 1, b"abc");
+    assert_eq!(mr.0, 3);
+}

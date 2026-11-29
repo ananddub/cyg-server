@@ -1,10 +1,10 @@
 //! Shared `wasmtime::Engine`, pooling allocator, epoch watchdog, and Core WASM `Module` cache.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use engine_config::{FeaturesConfig, GameConfig};
 use parking_lot::RwLock;
-use rustc_hash::FxHashMap;
 use wasmtime::{
     Config, Engine, InstanceAllocationStrategy, InstancePre, Linker, Module, OptLevel,
     PoolingAllocationConfig,
@@ -24,6 +24,14 @@ pub(crate) struct RewindLimits {
     pub max_view_delay_ms: f32,
 }
 
+/// Declarative matchmaking metadata exported by `#[game_room(filter_by = [...], sort_by = [...])]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WasmRoomMeta {
+    pub filter_by: Vec<String>,
+    pub sort_by: Vec<String>,
+    pub max_clients: Option<u32>,
+}
+
 pub struct WasmRuntime {
     pub engine: Engine,
     pub linker: Linker<HostState>,
@@ -34,8 +42,10 @@ pub struct WasmRuntime {
     /// `(cell size, view radius)` of interest management.
     interest_defaults: (f32, f32),
     webhooks_enabled: bool,
-    modules: RwLock<FxHashMap<String, Module>>,
-    pre_instances: RwLock<FxHashMap<String, InstancePre<HostState>>>,
+    backend_enabled: bool,
+    modules: RwLock<HashMap<String, Module>>,
+    pre_instances: RwLock<HashMap<String, InstancePre<HostState>>>,
+    room_metas: RwLock<HashMap<String, WasmRoomMeta>>,
 }
 
 impl WasmRuntime {
@@ -46,6 +56,11 @@ impl WasmRuntime {
         wasmtime_cfg.wasm_simd(true);
         wasmtime_cfg.wasm_gc(true);
         wasmtime_cfg.wasm_component_model(false);
+        wasmtime_cfg.wasm_threads(false);
+        wasmtime_cfg.wasm_memory64(false);
+        wasmtime_cfg.memory_init_cow(true);
+        wasmtime_cfg.parallel_compilation(true);
+        wasmtime_cfg.signals_based_traps(true);
 
         let max_bytes = (cfg.wasm_max_memory_mb.max(1) as usize) * 1024 * 1024;
         if cfg.wasm_pooling {
@@ -75,14 +90,21 @@ impl WasmRuntime {
                 max_view_delay_ms: cfg.netcode.rollback.max_view_delay_ms as f32,
             },
             webhooks_enabled: !cfg.webhook.url.is_empty(),
-            modules: RwLock::new(FxHashMap::default()),
-            pre_instances: RwLock::new(FxHashMap::default()),
+            backend_enabled: cfg.backend_ws.enabled(),
+            modules: RwLock::new(HashMap::default()),
+            pre_instances: RwLock::new(HashMap::default()),
+            room_metas: RwLock::new(HashMap::default()),
         })
     }
 
     #[inline]
     pub fn webhooks_enabled(&self) -> bool {
         self.webhooks_enabled
+    }
+
+    #[inline]
+    pub fn backend_enabled(&self) -> bool {
+        self.backend_enabled
     }
 
     #[inline]
@@ -108,11 +130,61 @@ impl WasmRuntime {
         self.rewind_limits
     }
 
+    fn extract_room_meta(&self, pre: &InstancePre<HostState>) -> Option<WasmRoomMeta> {
+        let mut store = wasmtime::Store::new(&self.engine, HostState::new("_meta", 0));
+        store.set_epoch_deadline(10);
+        let instance = pre.instantiate(&mut store).ok()?;
+        let ptr_fn = instance
+            .get_typed_func::<(), i32>(&mut store, "cyg_room_meta_ptr")
+            .ok()?;
+        let len_fn = instance
+            .get_typed_func::<(), i32>(&mut store, "cyg_room_meta_len")
+            .ok()?;
+        let mem = instance.get_memory(&mut store, "memory")?;
+        let ptr = usize::try_from(ptr_fn.call(&mut store, ()).ok()?).ok()?;
+        let len = usize::try_from(len_fn.call(&mut store, ()).ok()?).ok()?;
+        let bytes = mem.data(&store).get(ptr..ptr.checked_add(len)?)?;
+        let v: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+        let str_list = |k: &str| -> Vec<String> {
+            v.get(k)
+                .and_then(|a| a.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        Some(WasmRoomMeta {
+            filter_by: str_list("filter_by"),
+            sort_by: str_list("sort_by"),
+            max_clients: v
+                .get("max_clients")
+                .and_then(|n| n.as_u64())
+                .and_then(|n| u32::try_from(n).ok()),
+        })
+    }
+
     fn cache_module(&self, key: &str, module: Module) -> Result<Module, WasmError> {
         let pre = self.linker.instantiate_pre(&module)?;
+        if let Some(meta) = self.extract_room_meta(&pre) {
+            self.room_metas.write().insert(key.to_string(), meta);
+        }
         self.modules.write().insert(key.to_string(), module.clone());
         self.pre_instances.write().insert(key.to_string(), pre);
         Ok(module)
+    }
+
+    pub fn room_meta(&self, key: &str) -> Option<WasmRoomMeta> {
+        self.room_metas.read().get(key).cloned()
+    }
+
+    pub fn all_room_metas(&self) -> Vec<(String, WasmRoomMeta)> {
+        self.room_metas
+            .read()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
     }
 
     /// Compile a Core WASM binary/WAT once and cache `InstancePre` for microsecond room spawn.

@@ -1,12 +1,13 @@
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64};
 use crossbeam_utils::CachePadded;
 
 use crate::bus::channel::{Channel, RingChannel};
 use crate::init::{
     frames::{InputMsg, OutFrame, PeerId, SimEvent},
     msg::{
-        MapReload, MatchFinished, RoomOwnership, RoomSnapshot, SeatUpdate, SettingsReload,
-        SimCommand, SnapshotFetch, StatWrite, VoiceCommand, WasmReload, WebhookReply, WebhookRequest,
+        BackendIn, BackendOut, MapReload, MatchFinished, RoomOwnership, RoomSnapshot, SeatUpdate,
+        SettingsReload, SimCommand, SnapshotFetch, StatWrite, VoiceCommand, WasmReload,
+        WebhookReply, WebhookRequest,
     },
 };
 
@@ -29,5 +30,9 @@ pub struct Bus {
     pub stats: RingChannel<StatWrite>,
     pub webhooks: Channel<WebhookRequest>,
     pub webhook_replies: Channel<WebhookReply>,
+    pub backend_out: Channel<BackendOut>,
+    pub backend_in: Channel<BackendIn>,
+    pub backend_link: AtomicU8,
+    pub backend_in_done: AtomicU64,
     pub draining: CachePadded<AtomicBool>,
 }

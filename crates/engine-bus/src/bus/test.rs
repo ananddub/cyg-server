@@ -319,11 +319,11 @@ fn commands_reloads_and_serde_roundtrips() {
         SimCommand::BindPeer { peer_id, room, reply, .. } => {
             assert_eq!(peer_id, "peer_a");
             assert_eq!(room, "lobby");
-            reply.send(123).unwrap();
+            reply.send(crate::BindResult::Bound(123)).unwrap();
         }
         _ => panic!("expected BindPeer"),
     }
-    assert_eq!(reply_rx.recv().unwrap(), 123);
+    assert_eq!(reply_rx.recv().unwrap(), crate::BindResult::Bound(123));
 
     assert!(matches!(bus.commands.rx.recv().unwrap(), SimCommand::Event { .. }));
     assert!(matches!(bus.commands.rx.recv().unwrap(), SimCommand::DropPeer { .. }));
@@ -449,7 +449,12 @@ fn concurrent_mpmc_conservation_and_drain() {
 fn quanta_transit_latency_benchmark() {
     let bus = Bus::new(4096, 4096);
     let bus_rx = bus.clone();
-    let count = 5_000usize;
+    // `count` MUST stay <= the input ring capacity (4096): `RingChannel::push` never blocks —
+    // it evicts the oldest entry on overflow. If the producer outruns the consumer by more
+    // than the capacity, the consumer's blocking `recv()` blocks forever waiting for messages
+    // that were evicted (a deficit deadlock — this hung the whole suite under valgrind, where
+    // scheduling is far slower and less fair than native).
+    let count = 4_096usize;
 
     let consumer = thread::spawn(move || {
         let mut latencies_ns = Vec::with_capacity(count);

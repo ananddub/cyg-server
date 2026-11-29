@@ -3,12 +3,14 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Instant;
 
 use bytes::{Bytes, BytesMut};
-use engine_bus::{Bus, FrameKind, OutFrame, PeerId, SeatClaim, SimCommand, Via};
+use engine_bus::{BindResult, Bus, FrameKind, OutFrame, PeerId, SeatClaim, SimCommand, Via};
 use engine_manager::RoomRegistry;
 use engine_net::{MioPoller, MioWsConn, QuicEngine, ReliableUdpState, WebRtcPeer};
 use engine_webrtc_protocol::secure::{Accepted, SecureLink};
-use engine_webrtc_protocol::{FragmentAssembler, HEARTBEAT_NONCE, ReorderBuffer, encode_close};
-use engine_webrtc_protocol::state::tag;
+use engine_webrtc_protocol::{
+    FragmentAssembler, HEARTBEAT_NONCE, Opcode, ReorderBuffer, encode_close, encode_frame,
+};
+use engine_webrtc_protocol::state::{encode_auth_error, tag};
 use quinn_proto::ConnectionHandle;
 use rustc_hash::FxHashMap;
 use slotmap::{Key, KeyData, SlotMap, new_key_type};
@@ -18,7 +20,7 @@ use tracing::debug;
 
 use super::demux::PeerRoute;
 use super::options::PumpOptions;
-use super::pump::push_decoded_input;
+use super::pump::{push_decoded_input, push_decoded_input_bytes};
 
 new_key_type! {
     pub struct PeerKey;
@@ -47,7 +49,7 @@ pub(crate) struct PeerEntry {
     pub leaving: bool,
     /// The client sends heartbeats, so silence means it is gone.
     pub heartbeats: bool,
-    pub pending_bind: Option<oneshot::Receiver<i64>>,
+    pub pending_bind: Option<oneshot::Receiver<BindResult>>,
     pub queued: VecDeque<(Via, Bytes)>,
     pub refused_until: u64,
     pub last_seen: u64,
@@ -336,6 +338,30 @@ impl NetState {
         }
     }
 
+    /// Forward a complete client message preserving [`Bytes`] ownership zero-copy.
+    pub fn deliver_bytes(
+        &mut self,
+        key: PeerKey,
+        bus: &Bus,
+        default_room: &str,
+        via: Via,
+        raw: Bytes,
+        now_ms: u64,
+    ) {
+        if let Some(pid) = self.ensure_bound(key, bus, default_room, now_ms) {
+            push_decoded_input_bytes(bus, self, key, pid, via, raw);
+            return;
+        }
+        let require_ticket = self.options.require_seat_ticket;
+        if let Some(entry) = self.peers.get_mut(key)
+            && entry.pending_bind.is_some()
+            && !(require_ticket && entry.seat == SeatClaim::Open)
+            && entry.queued.len() < MAX_QUEUED_MESSAGES
+        {
+            entry.queued.push_back((via, raw));
+        }
+    }
+
     /// Collect bind answers. Returns WebSocket peers the simulation refused.
     pub fn poll_bindings(&mut self, bus: &Bus, now_ms: u64) -> SmallVec<[PeerKey; 4]> {
         let mut refused = SmallVec::new();
@@ -352,7 +378,7 @@ impl NetState {
                 continue;
             };
             match rx.try_recv() {
-                Ok(pid) if pid > 0 => {
+                Ok(BindResult::Bound(pid)) if pid > 0 => {
                     entry.pending_bind = None;
                     entry.bound_player = Some(pid);
                     // Tell WebSocket clients, and datagram clients that joined with a
@@ -368,23 +394,62 @@ impl NetState {
                         });
                     }
                     for (via, raw) in std::mem::take(&mut entry.queued) {
-                        push_decoded_input(bus, self, key, pid, via, &raw);
+                        push_decoded_input_bytes(bus, self, key, pid, via, raw);
                     }
                 }
                 Err(oneshot::TryRecvError::Empty) => self.pending.push(key),
-                Ok(_) | Err(oneshot::TryRecvError::Disconnected) => {
+                other => {
+                    let auth_err = match other {
+                        Ok(BindResult::Refused(err)) => err,
+                        _ => None,
+                    };
                     entry.pending_bind = None;
                     entry.queued.clear();
                     entry.refused_until = now_ms.saturating_add(REFUSED_RETRY_MS);
                     let tell = matches!(entry.route, PeerRoute::Udp(_))
                         && entry.seat != SeatClaim::Open;
+                    let is_ws = matches!(entry.route, PeerRoute::Ws);
+                    let is_datagram_ctrl =
+                        matches!(entry.route, PeerRoute::WebRtc | PeerRoute::Quic(_));
+                    let peer_id = entry.peer_id.clone();
+                    let udp_addr = match entry.route {
+                        PeerRoute::Udp(addr) => Some(addr),
+                        _ => None,
+                    };
                     // The ticket is spent; a retry competes for an open seat.
                     entry.seat = SeatClaim::Open;
-                    if matches!(entry.route, PeerRoute::Ws) {
+                    if is_ws {
+                        if let Some(ref mut ws) = entry.ws {
+                            if let Some(ref err) = auth_err {
+                                let payload = encode_auth_error(err.code, &err.message);
+                                let _ = ws.send_binary(Bytes::from(payload));
+                            }
+                            ws.close(CLOSE_REFUSED);
+                        }
                         refused.push(key);
-                    }
-                    if tell {
+                    } else if tell && let Some(addr) = udp_addr {
+                        if let Some(ref err) = auth_err {
+                            let payload = encode_auth_error(err.code, &err.message);
+                            let pkt = encode_frame(
+                                Opcode::Delta,
+                                0,
+                                0,
+                                0,
+                                &payload,
+                                &mut BytesMut::new(),
+                            );
+                            if let Some(sealed) = self.sealed(key, pkt) {
+                                self.farewells.push((addr, sealed));
+                            }
+                        }
                         self.notify(key, CLOSE_REFUSED);
+                    } else if is_datagram_ctrl && let Some(ref err) = auth_err {
+                        let payload = encode_auth_error(err.code, &err.message);
+                        bus.send_delta(OutFrame {
+                            peer_id,
+                            kind: FrameKind::Reliable,
+                            bytes: Bytes::from(payload),
+                        });
                     }
                 }
             }

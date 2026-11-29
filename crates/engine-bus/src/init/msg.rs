@@ -140,13 +140,53 @@ pub struct WebhookReply {
     pub body: Vec<u8>,
 }
 
+/// Server -> backend event emitted by a room or by the host.
+#[derive(Debug, Clone)]
+pub struct BackendOut {
+    pub room: SmolStr,
+    pub room_type: SmolStr,
+    pub room_instance: u64,
+    pub event: SmolStr,
+    pub data: Vec<u8>,
+}
+
+/// Backend -> server event; `room == None` is a broadcast (optionally filtered by `room_type`).
+#[derive(Debug, Clone)]
+pub struct BackendIn {
+    pub seq: u64,
+    pub room: Option<SmolStr>,
+    pub room_type: Option<SmolStr>,
+    pub event: SmolStr,
+    pub data: Vec<u8>,
+}
+
+/// Connection state of the backend WebSocket link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum BackendLink {
+    Down = 0,
+    Up = 1,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthRejection {
+    pub code: i32,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BindResult {
+    Bound(i64),
+    Refused(Option<AuthRejection>),
+}
+
 #[derive(Debug)]
 pub enum SimCommand {
     BindPeer {
         peer_id: PeerId,
         room: SmolStr,
         seat: SeatClaim,
-        reply: Sender<i64>,
+        reply: Sender<BindResult>,
     },
     DropPeer {
         peer_id: PeerId,

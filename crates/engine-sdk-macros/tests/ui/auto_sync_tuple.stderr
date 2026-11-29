@@ -1,0 +1,7 @@
+error: AutoSync only supports structs with named fields
+ --> tests/ui/auto_sync_tuple.rs:3:19
+  |
+3 | #[derive(Default, AutoSync)]
+  |                   ^^^^^^^^
+  |
+  = note: this error originates in the derive macro `AutoSync` (in Nightly builds, run with -Z macro-backtrace for more info)

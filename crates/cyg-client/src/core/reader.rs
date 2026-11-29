@@ -35,6 +35,21 @@ impl<'a> Reader<'a> {
         self.0.try_get_f32_le().ok()
     }
 
+    #[inline]
+    fn i64(&mut self) -> Option<i64> {
+        self.0.try_get_i64_le().ok()
+    }
+
+    #[inline]
+    fn u64(&mut self) -> Option<u64> {
+        self.0.try_get_u64_le().ok()
+    }
+
+    #[inline]
+    fn f64(&mut self) -> Option<f64> {
+        self.0.try_get_f64_le().ok()
+    }
+
     pub(super) fn text(&mut self) -> Option<String> {
         let len = self.u16()? as usize;
         let (head, tail) = self.0.split_at_checked(len)?;
@@ -59,6 +74,11 @@ impl<'a> Reader<'a> {
             kind::BOOL => EntityValue::Bool(self.u8()? != 0),
             kind::STR => EntityValue::Str(self.smol_text()?),
             kind::REF => EntityValue::Ref(self.i32()?),
+            kind::I64 => EntityValue::I64(self.i64()?),
+            kind::U64 => EntityValue::U64(self.u64()?),
+            kind::F64 => EntityValue::F64(self.f64()?),
+            kind::VEC2 => EntityValue::Vec2([self.f32()?, self.f32()?]),
+            kind::VEC3 => EntityValue::Vec3([self.f32()?, self.f32()?, self.f32()?]),
             _ => return None,
         })
     }

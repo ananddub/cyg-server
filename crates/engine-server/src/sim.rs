@@ -1,14 +1,15 @@
 //! Pinned fixed-timestep simulation loop bridging `engine-bus`, `engine-core`, `engine-wasm`, and `engine-manager`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use engine_bus::clock::mono_ns;
 use engine_bus::{
-    Bus, FrameKind, InputMsg, OutFrame, PeerId, RoomSnapshot, SeatClaim, SimCommand,
-    VoiceCommand, WebhookReply, WebhookRequest,
+    AuthRejection, BackendIn, BackendLink, BackendOut, BindResult, Bus, FrameKind, InputMsg,
+    OutFrame, PeerId, RoomSnapshot, SeatClaim, SimCommand, VoiceCommand, WebhookReply,
+    WebhookRequest,
 };
 use engine_config::{LifecycleConfig, SharedConfig};
 use engine_core::{FixedClock, MessageRateLimits, RateDecision};
@@ -20,7 +21,7 @@ use engine_webrtc_protocol::secure::UdpSecret;
 use engine_webrtc_protocol::decode_commands;
 use engine_webrtc_protocol::state::tag;
 use rustc_hash::FxHashMap;
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 use smol_str::SmolStr;
 use tracing::{debug, info, warn};
 
@@ -55,21 +56,23 @@ struct HeldSeat {
     session: Option<SmolStr>,
 }
 
-type Bindings = FxHashMap<PeerId, PeerBinding>;
+type Bindings = HashMap<PeerId, PeerBinding>;
 type RoomPeers = SmallVec<[PeerId; 16]>;
 
 struct SimState {
-    wasm_rooms: FxHashMap<SmolStr, WasmRoom>,
-    builtin_rooms: FxHashMap<SmolStr, BuiltinRoom>,
+    wasm_rooms: HashMap<SmolStr, WasmRoom>,
+    builtin_rooms: HashMap<SmolStr, BuiltinRoom>,
     peer_bindings: Bindings,
     player_to_peer: FxHashMap<i64, PeerId>,
-    room_peers: FxHashMap<SmolStr, RoomPeers>,
+    room_peers: HashMap<SmolStr, RoomPeers>,
     /// Keyed by seat token, or by peer id for peers that joined without one.
-    held_seats: FxHashMap<SmolStr, HeldSeat>,
-    trap_counts: FxHashMap<SmolStr, u32>,
-    /// Instance number and type of each running WASM room, for webhooks.
-    room_instances: FxHashMap<SmolStr, (u64, SmolStr)>,
+    held_seats: HashMap<SmolStr, HeldSeat>,
+    trap_counts: HashMap<SmolStr, u32>,
+    /// Instance number and type of each running WASM room, for webhooks & backend WS.
+    room_instances: HashMap<SmolStr, (u64, SmolStr)>,
     next_instance: u64,
+    /// Multi-tick broadcast fan-out state for inbound backend WS events.
+    pending_broadcast: VecDeque<(BackendIn, Vec<SmolStr>, usize)>,
     /// Registry events forwarded to `lobby` rooms.
     room_events: std::sync::mpsc::Receiver<RoomEvent>,
     listed_rooms: Mutex<HashSet<String>>,
@@ -102,17 +105,18 @@ impl SimState {
             let _ = events_tx.send(event);
         }));
         Self {
-            room_instances: FxHashMap::default(),
+            room_instances: HashMap::default(),
             next_instance: 0,
+            pending_broadcast: VecDeque::new(),
             room_events,
             listed_rooms: Mutex::default(),
-            wasm_rooms: FxHashMap::default(),
-            builtin_rooms: FxHashMap::default(),
-            peer_bindings: FxHashMap::default(),
+            wasm_rooms: HashMap::default(),
+            builtin_rooms: HashMap::default(),
+            peer_bindings: HashMap::default(),
             player_to_peer: FxHashMap::default(),
-            room_peers: FxHashMap::default(),
-            held_seats: FxHashMap::default(),
-            trap_counts: FxHashMap::default(),
+            room_peers: HashMap::default(),
+            held_seats: HashMap::default(),
+            trap_counts: HashMap::default(),
             next_player_id: 1,
             rate_limits: MessageRateLimits::new(max_msgs_per_sec, 10),
             commands: FxHashMap::default(),
@@ -173,9 +177,17 @@ impl SimState {
                 debug!(room = %room, "WASM room component instantiated");
                 apply_room_settings(&ctx.rooms, room, &mut wr);
                 self.next_instance += 1;
+                let kind: SmolStr = meta.kind().into();
                 self.room_instances
-                    .insert(room.clone(), (self.next_instance, meta.kind().into()));
+                    .insert(room.clone(), (self.next_instance, kind.clone()));
                 self.wasm_rooms.insert(room.clone(), wr);
+                let _ = ctx.bus.backend_out.tx.try_send(BackendOut {
+                    room: room.clone(),
+                    room_type: kind,
+                    room_instance: self.next_instance,
+                    event: "room.created".into(),
+                    data: b"{}".to_vec(),
+                });
                 true
             }
             Err(err) => {
@@ -235,10 +247,17 @@ impl SimState {
     }
 
     /// Final departure of a player: free the seat and tell the room.
-    fn release_player(&mut self, ctx: &SimLoopCtx, room: &SmolStr, player_id: i64, now_ms: u64) {
+    fn release_player(
+        &mut self,
+        ctx: &SimLoopCtx,
+        room: &SmolStr,
+        player_id: i64,
+        now_ms: u64,
+        consented: bool,
+    ) {
         ctx.rooms.leave_peer(room.as_str(), now_ms);
         if let Some(wr) = self.wasm_rooms.get_mut(room) {
-            let _ = wr.call_on_leave(player_id as i32);
+            let _ = wr.call_on_leave(player_id as i32, consented);
             wr.forget_player(player_id as i32);
         }
     }
@@ -250,7 +269,7 @@ impl SimState {
         if let Some(session) = &held.session {
             ctx.rooms.drop_held_session(session);
         }
-        self.release_player(ctx, &held.room, held.player_id, now_ms);
+        self.release_player(ctx, &held.room, held.player_id, now_ms, false);
     }
 
     /// The client left on purpose: free the seat at once.
@@ -261,7 +280,7 @@ impl SimState {
         if let Some(br) = self.builtin_rooms.get_mut(&binding.room) {
             br.on_leave(peer_id);
         }
-        self.release_player(ctx, &binding.room, binding.player_id, now_ms);
+        self.release_player(ctx, &binding.room, binding.player_id, now_ms, true);
     }
 
     /// Hand a room's queued backend requests to the dispatcher.
@@ -314,11 +333,123 @@ impl SimState {
         }
     }
 
+    fn send_backend(&self, ctx: &SimLoopCtx, room: &SmolStr, wr: &mut WasmRoom) {
+        let events = wr.take_backend_out();
+        if events.is_empty() {
+            return;
+        }
+        let Some((instance, kind)) = self.room_instances.get(room) else {
+            return;
+        };
+        for (event, data) in events {
+            let out = BackendOut {
+                room: room.clone(),
+                room_type: kind.clone(),
+                room_instance: *instance,
+                event: event.into(),
+                data,
+            };
+            if ctx.bus.backend_out.tx.try_send(out).is_err() {
+                warn!(room = %room, "backend_out queue full");
+            }
+        }
+    }
+
+    fn deliver_backend_target(&mut self, room: &SmolStr, msg: &BackendIn) {
+        if let Some(wr) = self.wasm_rooms.get_mut(room) {
+            match wr.call_on_backend(&msg.event, &msg.data) {
+                Ok(true) => {}
+                Ok(false) => {
+                    debug!(room = %room, event = %msg.event, "backend event: no handler");
+                }
+                Err(err) => {
+                    warn!(room = %room, ?err, "WASM backend handler error");
+                }
+            }
+        } else {
+            debug!(room = %room, event = %msg.event, "backend event: unknown room");
+        }
+    }
+
+    fn drain_backend(&mut self, ctx: &SimLoopCtx) {
+        let mut rooms = std::mem::take(&mut self.wasm_rooms);
+        for (room, wr) in &mut rooms {
+            self.send_backend(ctx, room, wr);
+        }
+        self.wasm_rooms = rooms;
+
+        let mut calls_left = 512usize;
+        while let Some((msg, targets, mut cursor)) = self.pending_broadcast.pop_front() {
+            while cursor < targets.len() && calls_left > 0 {
+                let target = targets[cursor].clone();
+                self.deliver_backend_target(&target, &msg);
+                cursor += 1;
+                calls_left -= 1;
+            }
+            if cursor < targets.len() {
+                self.pending_broadcast.push_front((msg, targets, cursor));
+                return;
+            }
+            ctx.bus.backend_in_done.store(msg.seq, Ordering::Release);
+        }
+
+        let budget = ctx.config.load().backend_ws.max_inbound_per_tick;
+        for _ in 0..budget {
+            if calls_left == 0 {
+                break;
+            }
+            let Ok(msg) = ctx.bus.backend_in.rx.try_recv() else {
+                break;
+            };
+            let targets: SmallVec<[SmolStr; 4]> = match (&msg.room, &msg.room_type) {
+                (Some(r), _) => smallvec![r.clone()],
+                (None, Some(t)) => self
+                    .room_instances
+                    .iter()
+                    .filter(|(_, (_, k))| k == t)
+                    .map(|(r, _)| r.clone())
+                    .collect(),
+                (None, None) => self.wasm_rooms.keys().cloned().collect(),
+            };
+            if targets.len() > calls_left {
+                let mut targets_vec = targets.into_vec();
+                let mut cursor = 0usize;
+                while cursor < targets_vec.len() && calls_left > 0 {
+                    let target = targets_vec[cursor].clone();
+                    self.deliver_backend_target(&target, &msg);
+                    cursor += 1;
+                    calls_left -= 1;
+                }
+                if cursor < targets_vec.len() {
+                    let _ = &mut targets_vec;
+                    self.pending_broadcast.push_back((msg, targets_vec, cursor));
+                    break;
+                }
+                ctx.bus.backend_in_done.store(msg.seq, Ordering::Release);
+            } else {
+                for r in &targets {
+                    self.deliver_backend_target(r, &msg);
+                    calls_left = calls_left.saturating_sub(1);
+                }
+                ctx.bus.backend_in_done.store(msg.seq, Ordering::Release);
+            }
+        }
+    }
+
     /// Run `on_dispose` and send whatever it asked the backend to store.
     fn dispose(&mut self, ctx: &SimLoopCtx, room: &SmolStr, mut wr: WasmRoom) {
         let _ = wr.call_on_dispose();
         self.send_webhooks(ctx, room, &mut wr);
-        self.room_instances.remove(room);
+        self.send_backend(ctx, room, &mut wr);
+        if let Some((instance, kind)) = self.room_instances.remove(room) {
+            let _ = ctx.bus.backend_out.tx.try_send(BackendOut {
+                room: room.clone(),
+                room_type: kind,
+                room_instance: instance,
+                event: "room.disposed".into(),
+                data: b"{}".to_vec(),
+            });
+        }
     }
 
     fn publish_lobby_events(&mut self, ctx: &SimLoopCtx) {
@@ -362,7 +493,7 @@ impl SimState {
             wr.take_reconnect_window(binding.player_id as i32)
         });
         let Some(secs) = window else {
-            self.release_player(ctx, &binding.room, binding.player_id, now_ms);
+            self.release_player(ctx, &binding.room, binding.player_id, now_ms, false);
             return;
         };
         let expires_ms = now_ms.saturating_add(u64::from(secs) * 1000);
@@ -391,7 +522,7 @@ impl SimState {
         if let Some(br) = self.builtin_rooms.get_mut(&binding.room) {
             br.on_leave(peer_id);
         }
-        self.release_player(ctx, &binding.room, binding.player_id, now_ms);
+        self.release_player(ctx, &binding.room, binding.player_id, now_ms, false);
         let _ = ctx.bus.kicks.tx.try_send(peer_id.clone());
     }
 
@@ -432,8 +563,18 @@ impl SimState {
             keep
         });
         self.trap_counts.remove(room);
-        self.room_instances.remove(room);
-        self.wasm_rooms.remove(room);
+        if let Some(mut wr) = self.wasm_rooms.remove(room) {
+            self.send_backend(ctx, room, &mut wr);
+        }
+        if let Some((instance, kind)) = self.room_instances.remove(room) {
+            let _ = ctx.bus.backend_out.tx.try_send(BackendOut {
+                room: room.clone(),
+                room_type: kind,
+                room_instance: instance,
+                event: "room.disposed".into(),
+                data: b"{}".to_vec(),
+            });
+        }
         self.builtin_rooms.remove(room);
         if self.voice_enabled {
             let _ = ctx
@@ -495,11 +636,11 @@ impl SimState {
         seat: SeatClaim,
         tick: u64,
         now_ms: u64,
-    ) -> Option<i64> {
+    ) -> BindResult {
         if let Some(binding) = self.peer_bindings.get(&peer_id) {
             // A repeated request must not occupy a second seat.
             if binding.room == room {
-                return Some(binding.player_id);
+                return BindResult::Bound(binding.player_id);
             }
             self.disconnect(ctx, &peer_id, now_ms);
         }
@@ -507,7 +648,7 @@ impl SimState {
             if matches!(seat, SeatClaim::Reserved(_)) {
                 ctx.rooms.release_reservation(room.as_str());
             }
-            return None;
+            return BindResult::Refused(None);
         }
 
         let session = seat.token().cloned();
@@ -528,7 +669,7 @@ impl SimState {
                     let _ = wr.call_on_reconnect(pid as i32);
                 }
                 self.send_snapshot(ctx, &room, pid, &peer_id, (tick, now_ms));
-                return Some(pid);
+                return BindResult::Bound(pid);
             }
         }
 
@@ -537,7 +678,7 @@ impl SimState {
             SeatClaim::Open | SeatClaim::Resume(_) => ctx.rooms.join_peer(room.as_str(), now_ms),
         };
         if joined.is_err() {
-            return None;
+            return BindResult::Refused(None);
         }
         let pid = self.next_player_id;
         self.next_player_id += 1;
@@ -549,11 +690,23 @@ impl SimState {
                 wr.set_join_data(pid as i32, data);
             }
             // A trapping `on_auth` refuses too.
-            if !wr.call_on_auth(pid as i32).unwrap_or(false) {
-                debug!(room = %room, pid, "join refused by the room");
-                wr.forget_player(pid as i32);
-                ctx.rooms.leave_peer(room.as_str(), now_ms);
-                return None;
+            match wr.call_on_auth_with_reason(pid as i32) {
+                Ok(Ok(())) => {}
+                Ok(Err(refusal)) => {
+                    debug!(room = %room, pid, ?refusal, "join refused by the room");
+                    wr.forget_player(pid as i32);
+                    ctx.rooms.leave_peer(room.as_str(), now_ms);
+                    return BindResult::Refused(refusal.map(|r| AuthRejection {
+                        code: r.code,
+                        message: r.message,
+                    }));
+                }
+                Err(_) => {
+                    debug!(room = %room, pid, "join refused (on_auth trapped)");
+                    wr.forget_player(pid as i32);
+                    ctx.rooms.leave_peer(room.as_str(), now_ms);
+                    return BindResult::Refused(None);
+                }
             }
         }
         self.bind_peer(ctx, peer_id.clone(), pid, room.clone(), session);
@@ -566,7 +719,7 @@ impl SimState {
             }
             self.send_snapshot(ctx, &room, pid, &peer_id, (tick, now_ms));
         }
-        Some(pid)
+        BindResult::Bound(pid)
     }
 
     fn handle_command(&mut self, ctx: &SimLoopCtx, cmd: SimCommand, tick: u64, now_ms: u64) {
@@ -577,8 +730,8 @@ impl SimState {
                 seat,
                 reply,
             } => {
-                let pid = self.handle_bind(ctx, peer_id, room, seat, tick, now_ms);
-                let _ = reply.send(pid.unwrap_or(-1));
+                let result = self.handle_bind(ctx, peer_id, room, seat, tick, now_ms);
+                let _ = reply.send(result);
             }
             SimCommand::DropPeer { peer_id } => self.disconnect(ctx, &peer_id, now_ms),
             SimCommand::LeavePeer { peer_id } => self.leave(ctx, &peer_id, now_ms),
@@ -890,7 +1043,13 @@ fn dispatch_wasm_deltas(
                 });
             }
         } else {
+            let except_peer = delta
+                .except_player
+                .and_then(|pid| room_member(room, pid, player_to_peer, bindings));
             for peer_id in peers {
+                if except_peer == Some(peer_id) {
+                    continue;
+                }
                 bus.send_delta(OutFrame {
                     peer_id: peer_id.clone(),
                     kind,
@@ -963,8 +1122,10 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
         let step = clock.advance();
         let now_ms = mono_ns() / 1_000_000;
         // State sent during this tick is stamped with it.
+        let backend_up = ctx.bus.backend_link.load(Ordering::Relaxed) == BackendLink::Up as u8;
         for room in state.wasm_rooms.values_mut() {
             room.set_server_time(step.tick as i32, now_ms);
+            room.set_backend_connected(backend_up);
         }
 
         while let Ok(cmd) = ctx.bus.commands.rx.try_recv() {
@@ -974,6 +1135,7 @@ pub fn run_sim_loop(ctx: SimLoopCtx, shutdown: Arc<AtomicBool>) {
         state.drain_inputs(&ctx, now_ms);
         state.step_rooms(&ctx, step.tick, step.dt, now_ms);
         state.drain_webhooks(&ctx);
+        state.drain_backend(&ctx);
         state.publish_lobby_events(&ctx);
 
         while let Ok(req) = ctx.bus.fetches.rx.try_recv() {

@@ -1,0 +1,5 @@
+error: unknown `#[sync(...)]` option; expected `unreliable` or `view`
+ --> tests/ui/state_sync_bad_attr.rs:5:12
+  |
+5 |     #[sync(bogus)]
+  |            ^^^^^

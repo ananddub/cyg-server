@@ -1,0 +1,5 @@
+error: `manual_sync` is a flag and does not take `= ...`
+ --> tests/ui/game_room_manual_sync_eq.rs:6:25
+  |
+6 | #[game_room(manual_sync = true)]
+  |                         ^

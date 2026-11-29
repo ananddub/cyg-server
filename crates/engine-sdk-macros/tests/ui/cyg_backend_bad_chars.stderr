@@ -1,0 +1,6 @@
+error: invalid backend event name `bad event!` (must match ^[A-Za-z0-9._:-]{1,128}$ and not start with `room.` or `backend.`)
+ --> tests/ui/cyg_backend_bad_chars.rs:5:5
+  |
+5 | /     #[event("bad event!")]
+6 | |     Bad,
+  | |_______^

@@ -80,7 +80,7 @@ function slowSocket(url, ms) {
 /** `[{ name, run }]`; call `leaveAll()` when done. */
 export function createScenarios(env) {
   const rooms = [];
-  const me = (room) => room.state.root?.players?.get(room.sessionId);
+  const me = (room) => room.state.players?.get?.(room.sessionId);
 
   async function enter(method, name, options, setup) {
     const client = new Client(env.base, undefined, { reconnection: { minDelayMs: 700 } });
@@ -100,9 +100,9 @@ export function createScenarios(env) {
     });
     const bob = await enter("joinById", alice.roomId, { name: "bob" });
 
-    await until("both players", () => alice.state.root?.players.size === 2 && me(bob));
-    assert(alice.state.root.players instanceof MapView, "players is a MapView");
-    assert(alice.state.root.log instanceof ArrayView, "log is an ArrayView");
+    await until("both players", () => alice.state.players.size === 2 && me(bob));
+    assert(alice.state.players instanceof MapView, "players is a MapView");
+    assert(alice.state.log instanceof ArrayView, "log is an ArrayView");
     assert.equal(me(alice).name, "alice", "verified claim wins");
     assert.equal(me(bob).name, "bob");
     assert.equal(me(alice).tags.get("team"), "blue");
@@ -111,8 +111,8 @@ export function createScenarios(env) {
     await until("own secret", () => me(alice).secret && me(bob).secret);
     assert.equal(me(alice).secret, `secret-${alice.sessionId}`);
     assert.deepEqual([...me(alice).hand].map((c) => c.value), [Number(alice.sessionId) * 10]);
-    await until("bob in alice's view", () => alice.state.root.players.get(bob.sessionId)?.name);
-    const bobSeenByAlice = alice.state.root.players.get(bob.sessionId);
+    await until("bob in alice's view", () => alice.state.players.get(bob.sessionId)?.name);
+    const bobSeenByAlice = alice.state.players.get(bob.sessionId);
     assert.equal(bobSeenByAlice.secret, undefined);
     assert.equal(bobSeenByAlice.hand, undefined);
     assert(
@@ -131,7 +131,7 @@ export function createScenarios(env) {
     assert.equal(me(bob).hand.length, 1);
 
     const turns = [];
-    bob.state.root.listen("turn", (value) => turns.push(value), false);
+    bob.state.listen("turn", (value) => turns.push(value), false);
     alice.send("turn");
     await until("turn change", () => turns.includes(1));
 
@@ -145,7 +145,7 @@ export function createScenarios(env) {
     const host = await enter("create", "game", { mode: "listeners" });
     await until("own player", () => me(host));
     const heard = [];
-    host.state.root.players.onAdd((player, id) => {
+    host.state.players.onAdd((player, id) => {
       // Registered while the join is still being announced.
       player.tags.onAdd((value, key) => heard.push(`${id}:${key}`));
       player.listen("name", (name) => heard.push(`${id}:name=${name}`));
@@ -174,9 +174,9 @@ export function createScenarios(env) {
   test("the client follows the server's clock and knows when the state is from", async () => {
     const room = await enter("create", "game", { mode: "clock" });
     await until("a clock", () => room.serverTime !== undefined);
-    const turn = room.state.root.turn;
+    const turn = room.state.turn;
     room.send("turn");
-    await until("the change", () => room.state.root.turn === turn + 1);
+    await until("the change", () => room.state.turn === turn + 1);
     const { tick, serverTime } = room.stateTime;
     assert(tick > 0, `tick ${tick}`);
     // On one machine the state is only moments old.
@@ -185,21 +185,21 @@ export function createScenarios(env) {
     const before = room.serverTime;
     await until("time to pass", () => room.serverTime > before + 100);
     room.send("turn");
-    await until("another change", () => room.state.root.turn === turn + 2);
+    await until("another change", () => room.state.turn === turn + 2);
     assert(room.stateTime.tick > tick && room.stateTime.serverTime > serverTime, "no newer");
   });
 
   test("a smoothed field moves evenly, a little in the past", async () => {
     const room = await enter("create", "game", { mode: "moving" });
     room.interpolate("pos", { delay: 120 });
-    await until("movement", () => room.state.root.pos > 0 && room.renderTime !== undefined);
+    await until("movement", () => room.state.pos > 0 && room.renderTime !== undefined);
     await new Promise((r) => setTimeout(r, 600));
 
     const drawn = [];
     for (let frame = 0; frame < 60; frame++) {
       const time = room.renderTime;
-      const pos = room.sample(room.state.root, "pos", time);
-      drawn.push({ time, pos, newest: room.state.root.pos });
+      const pos = room.sample(room.state, "pos", time);
+      drawn.push({ time, pos, newest: room.state.pos });
       await new Promise((r) => setTimeout(r, 8));
     }
     // 60 ticks a second: the position follows the render time at that rate.
@@ -211,8 +211,8 @@ export function createScenarios(env) {
     // 120 ms behind is about 7 ticks.
     const behind = drawn.map((d) => d.newest - d.pos).sort((a, b) => a - b)[30];
     assert(behind > 4 && behind < 11, `${behind} ticks behind`);
-    assert.equal(room.sample(room.state.root, "turn"), 0, "not smoothed: current value");
-    assert.equal(room.sample(room.state.root, "nothing"), undefined);
+    assert.equal(room.sample(room.state, "turn"), 0, "not smoothed: current value");
+    assert.equal(room.sample(room.state, "nothing"), undefined);
   });
 
   test("commands run once each, in order, and are acknowledged", async () => {
@@ -220,7 +220,7 @@ export function createScenarios(env) {
     await until("the tick rate", () => room.tickRate === 60);
     const acks = [];
     room.onCommandAck((number, tick) =>
-      acks.push({ number, tick, moved: room.state.root.moved, seen: room.stateTime.tick })
+      acks.push({ number, tick, moved: room.state.moved, seen: room.stateTime.tick })
     );
     // Never zero: every command changes the state, so every tick with one sends it.
     const step = (n) => (n % 5) + 1;
@@ -231,7 +231,7 @@ export function createScenarios(env) {
       await new Promise((r) => setTimeout(r, 17));
     }
     await until("the last acknowledgement", () => room.lastCommandAck?.number === 40);
-    assert.equal(room.state.root.moved, expected, "each command exactly once");
+    assert.equal(room.state.moved, expected, "each command exactly once");
     assert.equal(room.pendingCommands.length, 0);
     for (let i = 0; i < acks.length; i++) {
       const { number, tick, moved, seen } = acks[i];
@@ -323,7 +323,7 @@ export function createScenarios(env) {
   test("players receive only those near them", async () => {
     const alice = await enter("create", "game", { mode: "aoi", at: 0 });
     await until("own player", () => me(alice));
-    const players = alice.state.root.players;
+    const players = alice.state.players;
     const came = [];
     const went = [];
     players.onAdd((player, id) => came.push(id), false);
@@ -335,7 +335,7 @@ export function createScenarios(env) {
     await until("carol alone", () => me(carol)?.x === 500);
     await new Promise((r) => setTimeout(r, 150));
     assert.deepEqual([...players.keys()].sort(), [alice.sessionId, bob.sessionId].sort());
-    assert.deepEqual([...carol.state.root.players.keys()], [carol.sessionId]);
+    assert.deepEqual([...carol.state.players.keys()], [carol.sessionId]);
     assert(
       ![...alice.state.entities.values()].some((e) => e.x === 500),
       "a far player's entity arrived"
@@ -348,7 +348,7 @@ export function createScenarios(env) {
     carol.send("go", new Uint8Array([1]));
     await until("carol arriving", () => players.get(carol.sessionId)?.x === 10);
     assert(came.includes(carol.sessionId), "onAdd");
-    await until("carol sees both", () => carol.state.root.players.size === 3);
+    await until("carol sees both", () => carol.state.players.size === 3);
     carol.send("go", new Uint8Array([60]));
     await until("carol leaving", () => !players.has(carol.sessionId));
     assert.deepEqual(went, [carol.sessionId]);
@@ -364,13 +364,13 @@ export function createScenarios(env) {
     room.interpolate("pos", { delay: 120 });
     const verdicts = [];
     room.onMessage("shot", (text) => verdicts.push(text));
-    await until("a view", () => room.state.root.pos > 0 && room.renderTime !== undefined);
+    await until("a view", () => room.state.pos > 0 && room.renderTime !== undefined);
     // Long enough for the server to have heard the view delay.
     await new Promise((r) => setTimeout(r, 800));
 
     for (let i = 0; i < 10; i++) {
-      const aim = room.sample(room.state.root, "pos");
-      assert(room.state.root.pos - aim > 3, "the drawn target is behind");
+      const aim = room.sample(room.state, "pos");
+      assert(room.state.pos - aim > 3, "the drawn target is behind");
       const bytes = new Uint8Array(4);
       new DataView(bytes.buffer).setFloat32(0, aim, true);
       room.sendCommand(bytes);
@@ -382,7 +382,7 @@ export function createScenarios(env) {
 
     // A shot well ahead of what is drawn misses.
     const bytes = new Uint8Array(4);
-    new DataView(bytes.buffer).setFloat32(0, room.sample(room.state.root, "pos") + 60, true);
+    new DataView(bytes.buffer).setFloat32(0, room.sample(room.state, "pos") + 60, true);
     room.sendCommand(bytes);
     await until("a miss", () => verdicts[10] === "miss");
   });
@@ -458,8 +458,8 @@ export function createScenarios(env) {
   test("reconnection keeps state objects and drops what disappeared", async () => {
     const stays = await enter("create", "game", { mode: "reconnect" });
     const leaver = await enter("joinById", stays.roomId);
-    await until("two players", () => stays.state.root?.players.size === 2);
-    const players = stays.state.root.players;
+    await until("two players", () => stays.state.players.size === 2);
+    const players = stays.state.players;
     const self = me(stays);
     const sessionId = stays.sessionId;
 
@@ -475,7 +475,7 @@ export function createScenarios(env) {
     await until("reconnect", () => events.includes("reconnect"));
 
     assert.equal(stays.sessionId, sessionId, "same seat");
-    assert(stays.state.root.players === players, "map identity kept");
+    assert(stays.state.players === players, "map identity kept");
     assert(me(stays) === self, "entity identity kept");
     assert.deepEqual([...players.keys()], [sessionId], "ghost entry left behind");
     assert.deepEqual(removed, [leaver.sessionId]);
@@ -491,13 +491,13 @@ export function createScenarios(env) {
   test("leaving on purpose frees the seat at once and reaches the backend", async () => {
     const stays = await enter("create", "game", { mode: "leave" });
     const leaver = await enter("joinById", stays.roomId);
-    await until("two players", () => stays.state.root?.players.size === 2);
+    await until("two players", () => stays.state.players.size === 2);
     await env.clearHooks();
     let code;
     leaver.onLeave((c) => (code = c));
     leaver.leave();
     // `onDrop` would have held the seat for ten seconds.
-    await until("removal", () => stays.state.root.players.size === 1, 2000);
+    await until("removal", () => stays.state.players.size === 1, 2000);
     await until("close event", () => code === 4000);
 
     const hook = await until("webhook", async () =>
@@ -540,7 +540,7 @@ export function createScenarios(env) {
       rooms.push(room);
       players.push(room);
     }
-    await until("both in the match", () => players[0].state.root?.players.size === 2);
+    await until("both in the match", () => players[0].state.players.size === 2);
     await until("lobby event", () => announced.includes(matched[0].seat.roomId));
   });
 

@@ -10,6 +10,8 @@ cyg-server/
 ├── src/main.rs                 # Server entrypoint
 ├── crates/
 │   ├── cyg-client/             # Shared client core (.so C-ABI + .wasm): UDP ARQ, schema, prediction, interp
+│   ├── cyg-shared-engine/      # Shared deterministic simulation (FixedTimestep, SimStep, InputBuffer, export_predict_step!)
+│   ├── cyg-web/                # wasm-bindgen Web SDK generating sdk/client/web/pkg/ (cyg_web.js + .d.ts + .wasm)
 │   ├── engine-bus/             # Lock-free inter-thread bus (crossbeam + rtrb SpscChannel)
 │   ├── engine-config/          # GameConfig & optional per-room FeaturesConfig
 │   ├── engine-constants/       # Zero-dependency shared limits, ABI version, & protocol constants
@@ -19,7 +21,8 @@ cyg-server/
 │   ├── engine-net/             # mio UDP (recvmmsg/sendmmsg + ARQ), WebRTC (str0m), QUIC, WS
 │   ├── engine-physics/         # Rapier 2D & 3D physics (optional per-room)
 │   ├── engine-schema/          # Schema descriptors, dirty masks, reliable/unreliable split
-│   ├── engine-sdk/             # Rust Core WASM guest SDK (GameRoom, define_state!, MapTracker)
+│   ├── engine-sdk/             # Rust Core WASM guest SDK (GameRoom, StateView, Private<T>, CygMessage/CygInput)
+│   ├── engine-sdk-macros/      # Proc-macros (#[derive(StateSync, AutoSync, CygMessage, CygInput)], #[game_room])
 │   ├── engine-server/          # GameHost, pinned sim loop, /matchmake HTTP API, built-in rooms
 │   ├── engine-signaling/       # WebRTC signaling hub (SDP/ICE)
 │   ├── engine-spatial/         # 2D/3D KD-Tree AOI spatial index (optional per-room)
@@ -28,7 +31,7 @@ cyg-server/
 │   └── engine-webrtc-protocol/ # Zero-copy 8-byte FrameHeader, fragmentation, quantization
 └── sdk/
     ├── server/assemblyscript/  # Colyseus-style AssemblyScript SDK (defineRoom, RoomPlugin, Schema, Nav, Rewind)
-    ├── client/web/             # Browser SDK (cyg.js + cyg_client.wasm)
+    ├── client/web/             # Browser SDK: generated pkg/cyg_web.js + cyg_web.d.ts (and legacy cyg.js)
     └── client/csharp/          # Auto-generated C# P/Invoke bindings (NativeMethods.g.cs)
 ```
 
@@ -73,21 +76,29 @@ flowchart TD
     SPATIAL --> CFG
     VOICE["engine-voice (3D Proximity Opus Voice)"] --> SPATIAL
 
-    %% Guest Room SDKs & Client SDKs
+    %% Guest Room SDKs, Shared Simulation & Client SDKs
     subgraph GUEST["Guest Room Modules (Compiled to .wasm)"]
         AS["sdk/server/assemblyscript/cyg.ts (defineRoom, RoomPlugin, Schema)"]
-        RSDK["engine-sdk (Rust GameRoom, Hash Schema, Physics Raycasts, PluginSet)"]
+        RSDK["engine-sdk (GameRoom, StateView, Private, CygMessage, CygInput)"]
+        RMAC["engine-sdk-macros (#[game_room(filter_by, sort_by)], derive macros)"]
     end
     RSDK --> CONST
+    RSDK --> RMAC
     AS -. "runs inside" .-> WASM
     RSDK -. "runs inside" .-> WASM
 
+    SHARED["cyg-shared-engine (FixedTimestep, SimStep, InputBuffer, export_predict_step!)"]
+    SHARED -. "shared sim (optional)" .-> RSDK
+
     subgraph CLIENT["Client SDKs"]
         CC["cyg-client (.so / .wasm Client Core)"]
-        WEB["sdk/client/web (cyg.js)"]
+        CWEB["cyg-web (wasm-bindgen Web SDK)"]
+        WEB["sdk/client/web/pkg (cyg_web.js + cyg_web.d.ts) & legacy cyg.js"]
         CS["sdk/client/csharp (NativeMethods.g.cs)"]
     end
-    WEB --> CC
+    CWEB --> CC
+    WEB --> CWEB
+    WEB -. "predictWasm (optional)" .-> SHARED
     CS --> CC
     CC -. "UDP / WebRTC / QUIC / WS + /matchmake" .-> SERVER
 ```
@@ -111,8 +122,11 @@ flowchart TD
 | **`engine-nav`** | 2D grid & 2D/3D NavMesh A* pathfinding (`NavGrid2D`, `NavMesh2D`, `NavMesh3D`) | None |
 | **`engine-voice`** | 3D spatial proximity Opus voice routing | `engine-spatial` |
 | **`engine-signaling`** | HTTP WebRTC SDP/ICE signaling router | None |
-| **`engine-sdk`** | Rust guest WASM SDK (`GameRoom`, `PluginSet`, `RoomPlugin`, `RelayRoom`, `QueueRoom`, `LobbyRoom`) | None (guest-side) |
+| **`engine-sdk`** | Rust guest WASM SDK (`GameRoom`, `StateView`, `Private<T>`, `CygMessage`, `CygInput`, `PluginSet`, `RelayRoom`, `QueueRoom`, `LobbyRoom`) | `engine-constants`, `engine-sdk-macros`, `glam`, `postcard`, `serde` |
+| **`engine-sdk-macros`** | Proc-macros for `#[derive(StateSync, AutoSync, CygMessage, CygInput)]` and `#[game_room(filter_by, sort_by, max_clients)]` | `venial`, `quote` |
 | **`cyg-client`** | Shared client core (`.so` C-ABI + `.wasm`): UDP ARQ, schema decode, join/reconnect session, matchmaking addresses, prediction, interpolation | None (client-side) |
+| **`cyg-web`** | `wasm-bindgen` Web SDK generating `sdk/client/web/pkg/{cyg_web.js, cyg_web.d.ts, cyg_web_bg.wasm}` | `cyg-client`, `wasm-bindgen`, `web-sys` |
+| **`cyg-shared-engine`** | Shared deterministic simulation (`FixedTimestep`, `SimStep`, `InputBuffer`, `reconcile`, `Body2D`/`Body3D`, `export_predict_step!`) | `glam`, `bytemuck`, `postcard`, `serde` |
 
 ## How It Works (End-to-End Request & Tick Flow)
 
@@ -282,40 +296,74 @@ Use the `incremental` runtime. `stub` never frees memory, so a room using it run
 
 ---
 
-### 3. Write Game Rooms in Rust (`engine-sdk`, Optional)
+### 3. Write Game Rooms in Rust (`engine-sdk`)
 
-If you prefer Rust for your WASM rooms (`wasm32-unknown-unknown`):
+Write authoritative Core WASM rooms (`wasm32-unknown-unknown`) with Colyseus-style `#[game_room]` attributes, `#[derive(StateSync, AutoSync)]`, `StateView`, `Private<T>`, `CygMessage`, and `CygInput`:
 
 ```rust
-use engine_sdk::{export_game_room, GameRoom, PluginSet, QueueRoom, RoomContext};
+use engine_sdk::{
+    game_room, AutoSync, Client, CygInput, CygMessage, GameRoom, JoinOptions, Private,
+    RoomContext, StateSync, StateView,
+};
 
-// Export a built-in room directly:
-// export_game_room!(RelayRoom);
-// export_game_room!(LobbyRoom);
-
-struct Matchmaker {
-    queue: QueueRoom,
-    plugins: PluginSet,
+#[derive(StateSync, Default)]
+struct Player {
+    #[sync(unreliable)]
+    x: f32,
+    #[sync(unreliable)]
+    y: f32,
+    hp: i32,
+    name: String,
+    #[sync(view)]
+    secret_role: String,     // only sent to clients granted via StateView
+    secret_hand: Private<i32>, // only sent to owning client
 }
 
-impl Default for Matchmaker {
-    fn default() -> Self {
-        Self {
-            queue: QueueRoom::new(4, 300).with_mmr(100, 10),
-            plugins: PluginSet::new(),
+#[derive(CygMessage)]
+enum ServerEvent {
+    Moved { id: i32, x: f32 },
+}
+
+#[derive(CygInput)]
+enum PlayerInput {
+    Move { dx: f32, dy: f32 },
+}
+
+#[derive(AutoSync, Default)]
+struct ArenaRoom {
+    #[sync]
+    players: std::collections::HashMap<i32, Player>,
+    #[view]
+    view: StateView,
+}
+
+#[game_room(filter_by = ["map"], sort_by = ["clients:desc"], max_clients = 4)]
+impl GameRoom for ArenaRoom {
+    fn on_create(&mut self, ctx: &RoomContext) {
+        ctx.set_metadata(r#"{"map":"desert"}"#);
+    }
+
+    fn on_join(&mut self, _ctx: &RoomContext, client: Client, options: JoinOptions) {
+        let mut p = Player { hp: 100, name: options.get("name").unwrap_or_default(), ..Default::default() };
+        p.secret_hand.set(client.id(), 7);
+        self.view.allow(client, client.id());
+        self.players.insert(client.id(), p);
+    }
+
+    fn on_command(&mut self, ctx: &RoomContext, client: Client, _seq: u32, cmd: &[u8]) {
+        if let Some(PlayerInput::Move { dx, .. }) = PlayerInput::decode(cmd) {
+            if let Some(p) = self.players.get_mut(&client.id()) {
+                p.x += dx;
+                ctx.emit(&ServerEvent::Moved { id: client.id(), x: p.x });
+            }
         }
     }
 }
-
-impl GameRoom for Matchmaker {
-    fn plugins(&mut self) -> Option<&mut PluginSet> { Some(&mut self.plugins) }
-    fn on_join(&mut self, ctx: &RoomContext, pid: i32) { self.queue.on_join(ctx, pid); }
-    fn on_tick(&mut self, ctx: &RoomContext, tick: i32, dt: f32) { self.queue.on_tick(ctx, tick, dt); }
-    fn on_leave(&mut self, ctx: &RoomContext, pid: i32) { self.queue.on_leave(ctx, pid); }
-}
-
-export_game_room!(Matchmaker);
 ```
+
+- **Code-defined matchmaking (`#[game_room]`):** `filter_by`, `sort_by`, and `max_clients` are exported directly from the WASM module and merged by `engine-server` without duplicating them in `config.toml` (`config.toml` remains an optional override).
+- **Runtime room controls (`RoomContext`):** `ctx.set_metadata(...)`, `ctx.set_metadata_typed(&val)`, `ctx.set_private(bool)`, `ctx.set_unlisted(bool)`, `ctx.lock()`, `ctx.unlock()`, `ctx.set_max_clients(n)`.
+- **TypeScript codegen:** `engine_sdk::write_dts::<ServerEvent, PlayerInput>(path)` generates `.d.ts` definitions for client events and inputs.
 
 ---
 
@@ -495,7 +543,7 @@ const client = new Client("http://localhost:3000");
 client.auth.token = jwtFromYourLogin;
 const room = await client.joinOrCreate("game", { mode: "ranked" });
 
-room.state.root.players.onAdd((player, sessionId) => {
+room.state.players.onAdd((player, sessionId) => {
   player.listen("name", (name) => console.log(sessionId, name));
 });
 room.onDrop(() => console.log("reconnecting..."));
@@ -515,7 +563,7 @@ The client core reports only what changed (`cyg_client_track_changes`, `cyg_clie
 room.interpolate({ x: true, y: true, angle: { angle: "degrees" } }, { delay: 100, extrapolate: 100 });
 // each frame
 const time = room.renderTime;
-for (const player of room.state.root.players.values()) {
+for (const player of room.state.players.values()) {
   draw(room.sample(player, "x", time), room.sample(player, "y", time), room.sample(player, "angle", time));
 }
 ```
@@ -542,7 +590,7 @@ Each frame repeats up to 6 unacknowledged commands, so losing 5 frames in a row 
 **Prediction.** Give the room's movement rule to the client, so the player's own entity moves at once:
 
 ```js
-const me = room.state.root.players.get(room.sessionId);
+const me = room.state.players.get(room.sessionId);
 const self = room.predict(me, { x: { snap: 100 }, y: { snap: 100 } }, (state, command) => {
   state.x += command[0] / 60;          // the same as onCommand in the room
 }, { smoothing: 12 });
@@ -656,8 +704,51 @@ The core also decides when a join has timed out, which closes are retried, how l
 Also: `create`, `join`, `joinById`, `getAvailableRooms`, `consumeSeatReservation`, `reconnect(room.reconnectionToken)`.
 
 
-- **Web / Browser**: Use [sdk/client/web/cyg.js](sdk/client/web/cyg.js) + `cyg_client.wasm` (TypeScript types in [cyg.d.ts](sdk/client/web/cyg.d.ts)).
-- **C# (Unity / Godot)**: Use [sdk/client/csharp/NativeMethods.g.cs](sdk/client/csharp/NativeMethods.g.cs) paired with the compiled `cyg-client` native shared library (`.so` / `.dll`).
+- **Web / Browser (`cyg-web`, Recommended):** `wasm-bindgen` bindings in [sdk/client/web/pkg/](sdk/client/web/pkg/) (`cyg_web.js`, `cyg_web.d.ts`, `cyg_web_bg.wasm`) powered directly by `cyg-client`:
+  ```js
+  import init, { Client } from "./sdk/client/web/pkg/cyg_web.js";
+  await init();
+
+  const client = new Client("http://127.0.0.1:3000");
+  client.setAuthToken(jwt);
+  const rooms = await client.getAvailableRooms("game");
+  const room = await client.joinOrCreate("game", JSON.stringify({ name: "alice" }));
+  // Also available: client.create(...), client.join(...), client.joinById(...),
+  // client.consumeSeatReservation(seat), client.reconnect(room.reconnectionToken)
+
+  room.state.onAdd((view, id) => {
+    view.listen("hp", (hp) => console.log(id, hp));
+  });
+  room.onEvent("Moved", (ev) => console.log(ev));
+
+  // Prediction Option 1: JS callback
+  const pred = room.predict(Number(room.sessionId), ["x", "y"], (vals, cmd) => {
+    vals[0] += cmd[0] * 0.05;
+  });
+
+  // Prediction Option 2: Load your Rust shared step WASM (exported via cyg_shared_engine::export_predict_step!)
+  // const pred = await room.predictWasm(Number(room.sessionId), ["x", "y"], "/shared_step.wasm");
+  ```
+- **Shared Rust Simulation (`cyg-shared-engine`):** Write `SimStep` / `Body2D` / `Body3D` / `FixedTimestep` / `reconcile` once in Rust for both `engine-sdk` servers and native/WASM clients, and optionally export a browser-ready prediction step. Typed form (recommended):
+
+  ```rust
+  #[derive(Default)]
+  struct Hero { x: f32, y: f32 }
+  predict_state!(Hero { x, y });            // JS: predictWasm(id, ["x", "y"], url) — same order
+
+  struct Input { dx: f32 }
+  impl PredictInput for Input {             // decode the bytes sent via pred.command(bytes)
+      fn decode(cmd: &[u8]) -> Option<Self> {
+          Some(Self { dx: f32::from_le_bytes(cmd.get(..4)?.try_into().ok()?) })
+      }
+  }
+
+  fn step(hero: &mut Hero, input: &Input) { hero.x += input.dx; }
+  export_predict_step!(Hero, Input, step);  // undecodable commands are skipped
+  ```
+  The raw form `export_predict_step!(step)` with `fn step(&mut [f32], &[u8], i32)` still works.
+- **Web / Browser (Legacy):** [sdk/client/web/cyg.js](sdk/client/web/cyg.js) + `cyg_client.wasm` (TypeScript types in [cyg.d.ts](sdk/client/web/cyg.d.ts)).
+- **C# (Unity / Godot):** Use [sdk/client/csharp/NativeMethods.g.cs](sdk/client/csharp/NativeMethods.g.cs) paired with the compiled `cyg-client` native shared library (`.so` / `.dll`).
 
 ---
 
@@ -675,7 +766,19 @@ Also: `create`, `join`, `joinById`, `getAvailableRooms`, `consumeSeatReservation
 
 ```bash
 # Run workspace tests
-cargo test -p cyg-client -p engine-manager -p engine-sdk -p engine-wasm -p engine-server
+cargo test -p cyg-client -p cyg-shared-engine -p engine-manager -p engine-sdk -p engine-sdk-macros -p engine-wasm -p engine-server
+
+# Build cyg-web and regenerate sdk/client/web/pkg/
+cargo build -p cyg-web --target wasm32-unknown-unknown --release
+wasm-bindgen --target web --out-dir sdk/client/web/pkg target/wasm32-unknown-unknown/release/cyg_web.wasm
+
+# Check cyg-shared-engine for wasm32
+cargo check -p cyg-shared-engine --target wasm32-unknown-unknown
+
+# Full-stack Rust guest + cyg-server + Web SDK E2E tests
+cargo build -p cyg-server
+node --test sdk/client/web/cyg_web_e2e.test.mjs
+node --test sdk/client/web/rust_e2e.test.mjs
 
 # Run Bolero fuzz harnesses across engine crates
 cargo test --workspace --test bolero_fuzz

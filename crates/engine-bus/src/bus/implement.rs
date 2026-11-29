@@ -1,5 +1,8 @@
 use smol_str::SmolStr;
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, AtomicU64, Ordering},
+};
 use std::time::Duration;
 
 use crate::{
@@ -34,6 +37,10 @@ impl Bus {
             stats: RingChannel::new(STAT_CAP),
             webhooks: Channel::new(WEBHOOK_CAP),
             webhook_replies: Channel::new(WEBHOOK_CAP),
+            backend_out: Channel::new(BACKEND_CAP),
+            backend_in: Channel::new(BACKEND_CAP),
+            backend_link: AtomicU8::new(BackendLink::Down as u8),
+            backend_in_done: AtomicU64::new(0),
             draining: Default::default(),
         })
     }

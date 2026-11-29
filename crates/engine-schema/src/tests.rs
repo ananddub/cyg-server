@@ -1,4 +1,5 @@
 use super::*;
+use engine_constants::MAX_SNAPSHOT_BYTES;
 use rustc_hash::FxHashMap;
 
 // ─── ADVERSARIAL: schema descriptor decoder must survive arbitrary bytes ─────
@@ -212,6 +213,36 @@ fn lz4_snapshot_compress_and_error_handling() {
     assert_eq!(decompress_snapshot(&compressed).unwrap(), raw);
     assert!(matches!(
         decompress_snapshot(&[1, 2, 3]),
+        Err(SchemaError::Decompress(_))
+    ));
+}
+
+#[test]
+fn decompress_rejects_oversized_declared_size_before_allocating() {
+    // Regression: the 4-byte LZ4 size prefix is untrusted. lz4_flex's
+    // decompress_size_prepended reserved the full declared size (up to
+    // u32::MAX ~ 4 GiB) from these few input bytes before failing —
+    // a memory-amplification DoS. The cap must reject it first.
+    for declared in [u32::MAX, u32::MAX / 2, (MAX_SNAPSHOT_BYTES + 1) as u32] {
+        let mut bomb = declared.to_le_bytes().to_vec();
+        bomb.extend_from_slice(&[0xFF; 16]);
+        match decompress_snapshot(&bomb) {
+            Err(SchemaError::SnapshotTooLarge { declared: d, .. }) => {
+                assert_eq!(d, declared as usize);
+            }
+            other => panic!("expected SnapshotTooLarge for {declared}, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn decompress_at_cap_boundary_passes_size_check_then_errors_on_body() {
+    // Exactly MAX passes the size gate; the garbage body must then fail as a
+    // normal decompression error (not a size rejection).
+    let mut payload = (MAX_SNAPSHOT_BYTES as u32).to_le_bytes().to_vec();
+    payload.extend_from_slice(&[0u8; 16]);
+    assert!(matches!(
+        decompress_snapshot(&payload),
         Err(SchemaError::Decompress(_))
     ));
 }
@@ -1241,4 +1272,22 @@ fn priority_and_budgeter_mutation_hardening_all_methods() {
     let budgeted_base = budgeter.budget_baseline_delta_batch(&baseline_batch, &mut acc, None);
     let total_included = budgeted_base.spawned.len() + budgeted_base.updated.len();
     assert!(total_included >= 1 && total_included <= 2);
+}
+
+#[test]
+fn state_view_update_visible_exited_out_is_sorted() {
+    let mut view = StateView::new();
+    let mut entered = Vec::new();
+    let mut exited = Vec::new();
+
+    view.update_visible(&[42, 7, 19, 1, 100, 3, 55, 12], &mut entered, &mut exited);
+    assert!(exited.is_empty());
+
+    // Normal path: partial exit must be sorted ascending
+    view.update_visible(&[19, 55], &mut entered, &mut exited);
+    assert_eq!(exited, vec![1, 3, 7, 12, 42, 100]);
+
+    // Fast path 2: empty next_ids (despawn all) must also be sorted ascending
+    view.update_visible(&[], &mut entered, &mut exited);
+    assert_eq!(exited, vec![19, 55]);
 }

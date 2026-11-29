@@ -24,6 +24,39 @@ pub mod tag {
     /// Commands the room has processed: `[last number u32][server tick u32]`.
     /// Sent after the state of that tick.
     pub const COMMAND_ACK: u8 = 0x08;
+    /// Join refused by the room: `[code i32 LE][reason len u16 LE][utf-8 reason]`.
+    pub const AUTH_ERROR: u8 = 0x09;
+}
+
+/// Encode a [`tag::AUTH_ERROR`] payload: `[tag::AUTH_ERROR][code i32 LE][len u16 LE][utf-8]`.
+pub fn encode_auth_error(code: i32, message: &str) -> Vec<u8> {
+    let max_bytes = 4096.min(u16::MAX as usize);
+    let bytes = if message.len() <= max_bytes {
+        message.as_bytes()
+    } else {
+        let mut end = max_bytes;
+        while !message.is_char_boundary(end) {
+            end -= 1;
+        }
+        &message.as_bytes()[..end]
+    };
+    let mut out = Vec::with_capacity(1 + 4 + 2 + bytes.len());
+    out.push(tag::AUTH_ERROR);
+    out.extend_from_slice(&code.to_le_bytes());
+    out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+    out.extend_from_slice(bytes);
+    out
+}
+
+/// Decode a [`tag::AUTH_ERROR`] payload (including its leading tag byte).
+pub fn decode_auth_error(body: &[u8]) -> Option<(i32, String)> {
+    if body.first().copied() != Some(tag::AUTH_ERROR) || body.len() < 7 {
+        return None;
+    }
+    let code = i32::from_le_bytes(body[1..5].try_into().ok()?);
+    let len = u16::from_le_bytes(body[5..7].try_into().ok()?) as usize;
+    let msg_bytes = body.get(7..7 + len)?;
+    Some((code, String::from_utf8_lossy(msg_bytes).into_owned()))
 }
 
 /// State operations and their operands (after the node id).
@@ -62,4 +95,11 @@ pub mod kind {
     pub const STR: u8 = 4;
     /// Id of a nested entity or collection (`i32`).
     pub const REF: u8 = 5;
+    pub const I64: u8 = 6;
+    pub const U64: u8 = 7;
+    pub const F64: u8 = 8;
+    /// Two little-endian `f32`s (`x`, `y`).
+    pub const VEC2: u8 = 9;
+    /// Three little-endian `f32`s (`x`, `y`, `z`).
+    pub const VEC3: u8 = 10;
 }

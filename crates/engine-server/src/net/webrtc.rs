@@ -16,7 +16,7 @@ use tracing::debug;
 use super::demux::PeerRoute;
 use super::pump::WebRtcControl;
 use super::state::{NetState, PeerKey};
-use super::udp::deliver_datagram;
+use super::udp::deliver_datagram_bytes;
 
 /// Bridge `SignalHub` SDP/ICE messages to the pinned `mio` network thread.
 pub(crate) fn spawn_signaling_bridge(
@@ -231,10 +231,10 @@ pub(crate) fn poll_webrtc_peers(
                 _ => continue,
             }
         }
-        deliver_datagram(
+        deliver_datagram_bytes(
             state,
             key,
-            &message,
+            message,
             now_ms,
             default_room,
             bus,

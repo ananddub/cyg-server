@@ -93,6 +93,7 @@ impl StateView {
         // Fast path 2: empty next_ids (despawn all)
         if next_ids.is_empty() {
             exited_out.extend(self.visible.drain());
+            exited_out.sort_unstable();
             return;
         }
 
@@ -111,6 +112,7 @@ impl StateView {
                 exited_out.push(id);
             }
         }
+        exited_out.sort_unstable();
 
         std::mem::swap(&mut self.visible, &mut self.scratch);
     }

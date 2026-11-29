@@ -1,3 +1,5 @@
+use glam::Vec3;
+
 use crate::abi::{voice_set_deafened, voice_set_mute, voice_set_peer_mute, voice_set_position};
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -5,8 +7,8 @@ pub struct VoiceCtx;
 
 impl VoiceCtx {
     #[inline]
-    pub fn set_position(&self, player_id: i32, x: f32, y: f32, z: f32) {
-        voice_set_position(player_id, x, y, z);
+    pub fn set_position(&self, player_id: i32, pos: Vec3) {
+        voice_set_position(player_id, pos.x, pos.y, pos.z);
     }
 
     #[inline]

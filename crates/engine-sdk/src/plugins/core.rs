@@ -1,23 +1,23 @@
 //! Composable room plugin system (`RoomPlugin` + `PluginSet`).
 
-use crate::RoomContext;
+use crate::{Client, RoomContext};
 
 /// Reusable modular plugin that hooks into a [`crate::GameRoom`]'s lifecycle.
 pub trait RoomPlugin: 'static {
     fn on_create(&mut self, _ctx: &RoomContext) {}
-    fn on_join(&mut self, _ctx: &RoomContext, _player_id: i32) {}
+    fn on_join(&mut self, _ctx: &RoomContext, _client: Client) {}
     fn on_tick(&mut self, _ctx: &RoomContext, _tick: i32, _dt: f32) {}
     /// Return `true` if this plugin consumed the message and it should not reach `GameRoom::on_message`.
     fn on_message(
         &mut self,
         _ctx: &RoomContext,
-        _player_id: i32,
+        _client: Client,
         _msg_type: &str,
         _payload: &[u8],
     ) -> bool {
         false
     }
-    fn on_leave(&mut self, _ctx: &RoomContext, _player_id: i32) {}
+    fn on_leave(&mut self, _ctx: &RoomContext, _client: Client) {}
     fn on_dispose(&mut self, _ctx: &RoomContext) {}
 }
 
@@ -50,9 +50,9 @@ impl PluginSet {
         }
     }
 
-    pub fn dispatch_join(&mut self, ctx: &RoomContext, player_id: i32) {
+    pub fn dispatch_join(&mut self, ctx: &RoomContext, client: Client) {
         for p in &mut self.plugins {
-            p.on_join(ctx, player_id);
+            p.on_join(ctx, client);
         }
     }
 
@@ -66,21 +66,21 @@ impl PluginSet {
     pub fn dispatch_message(
         &mut self,
         ctx: &RoomContext,
-        player_id: i32,
+        client: Client,
         msg_type: &str,
         payload: &[u8],
     ) -> bool {
         for p in &mut self.plugins {
-            if p.on_message(ctx, player_id, msg_type, payload) {
+            if p.on_message(ctx, client, msg_type, payload) {
                 return true;
             }
         }
         false
     }
 
-    pub fn dispatch_leave(&mut self, ctx: &RoomContext, player_id: i32) {
+    pub fn dispatch_leave(&mut self, ctx: &RoomContext, client: Client) {
         for p in &mut self.plugins {
-            p.on_leave(ctx, player_id);
+            p.on_leave(ctx, client);
         }
     }
 

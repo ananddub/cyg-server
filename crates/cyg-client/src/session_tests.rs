@@ -351,3 +351,49 @@ fn without_a_heartbeat_a_seated_session_never_times_out() {
     session.tick(u64::MAX / 2);
     assert_eq!(drain(&mut session), []);
 }
+
+#[test]
+fn auth_error_packet_emits_event_and_ffi_exposes_code_and_message() {
+    use crate::ffi::{
+        EVENT_AUTH_ERROR, cyg_client_feed_packet, cyg_client_free, cyg_client_new,
+        cyg_client_pop_event,
+    };
+
+    let pkt = engine_webrtc_protocol::state::encode_auth_error(4003, "level too low");
+    let mut client = ClientState::new();
+    client.feed_packet(&pkt);
+    assert_eq!(client.last_auth_error(), Some((4003, "level too low")));
+    assert_eq!(
+        client.pop_event(),
+        Some(ClientEvent::AuthError {
+            code: 4003,
+            message: "level too low".into(),
+        })
+    );
+    client.feed_packet(&[TAG_JOINED, 1, 0, 0, 0]);
+    assert_eq!(client.last_auth_error(), None);
+
+    unsafe {
+        let ptr = cyg_client_new();
+        cyg_client_feed_packet(ptr, pkt.as_ptr(), pkt.len() as i32);
+        let mut out_a = 0u32;
+        let mut out_b = 0u32;
+        let mut data_buf = [0u8; 64];
+        let mut data_len = 0i32;
+        let ev = cyg_client_pop_event(
+            ptr,
+            &mut out_a,
+            &mut out_b,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            data_buf.as_mut_ptr(),
+            data_buf.len() as i32,
+            &mut data_len,
+        );
+        assert_eq!(ev, EVENT_AUTH_ERROR);
+        assert_eq!(out_a as i32, 4003);
+        assert_eq!(&data_buf[..data_len as usize], b"level too low");
+        cyg_client_free(ptr);
+    }
+}

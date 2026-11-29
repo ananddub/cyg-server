@@ -1,6 +1,6 @@
 //! Live room-browser lobby: tracks active public rooms and notifies subscribers on updates.
 
-use crate::{GameRoom, RoomContext};
+use crate::{Client, GameRoom, RoomContext};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LobbyListing {
@@ -51,14 +51,18 @@ impl LobbyRoom {
 }
 
 impl GameRoom for LobbyRoom {
-    fn on_join(&mut self, ctx: &RoomContext, player_id: i32) {
+    type Options = ();
+
+    fn on_join(&mut self, _ctx: &RoomContext, client: Client, _options: ()) {
+        let player_id = client.id();
         if !self.subscribers.contains(&player_id) {
             self.subscribers.push(player_id);
         }
-        ctx.net().msg(player_id, "rooms", &self.encode_listings());
+        client.send_raw("rooms", &self.encode_listings());
     }
 
-    fn on_leave(&mut self, _ctx: &RoomContext, player_id: i32) {
+    fn on_leave(&mut self, _ctx: &RoomContext, client: Client, _consented: bool) {
+        let player_id = client.id();
         self.subscribers.retain(|&p| p != player_id);
     }
 }

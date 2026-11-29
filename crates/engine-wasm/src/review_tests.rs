@@ -270,18 +270,97 @@ fn rust_guest_builds_and_can_hold_a_seat() {
     room.call_on_input(1, b"range").unwrap();
     assert_eq!(
         String::from_utf8_lossy(&room.take_outbound()[0].data),
-        "10:7@4.0 10:7@3.5 wall@1.4/-1.4 10@4.0 11@2.0,10@4.0 ray=false cleared=11:7@2.0"
+        "\x02\x09\x00broadcast10:7@4.0 10:7@3.5 wall@1.4/-1.4 10@4.0 11@2.0,10@4.0 ray=false cleared=11:7@2.0"
     );
     room.call_on_input(1, b"hello").unwrap();
-    assert_eq!(room.take_outbound()[0].data, b"hello");
+    assert_eq!(room.take_outbound()[0].data, b"\x02\x09\x00broadcasthello");
     room.call_on_drop(1).unwrap();
     assert_eq!(room.take_reconnect_window(1), Some(15));
 
     assert!(room.call_on_auth(1).unwrap());
+
+    // AutoSync via #[game_room]: on_join auto-snapshots, on_tick auto-syncs, on_reconnect auto-snapshots.
+    room.call_on_join(1).unwrap();
+    let join_out = room.take_outbound();
+    assert!(
+        join_out.iter().any(|p| p.target_player == Some(1)),
+        "on_join should auto-snapshot player 1"
+    );
+
+    room.call_on_input(1, b"\x00\x03hit").ok();
+    room.call_on_tick(1, 0.016).unwrap();
+    let tick_out = room.take_outbound();
+    assert!(
+        tick_out.iter().any(|p| p.target_player.is_none()),
+        "on_tick should auto-sync state delta broadcast"
+    );
+
+    room.call_on_reconnect(1).unwrap();
+    let reconn_out = room.take_outbound();
+    assert!(
+        reconn_out.iter().any(|p| p.target_player == Some(1)),
+        "on_reconnect should auto-snapshot player 1"
+    );
     room.set_join_data(2, r#"{"options":{"name":"forbidden"},"auth":null}"#);
-    assert!(!room.call_on_auth(2).unwrap());
+    assert_eq!(
+        room.call_on_auth_with_reason(2).unwrap(),
+        Err(Some(crate::AuthRefusal {
+            code: 403,
+            message: "forbidden name".into(),
+        }))
+    );
+    room.set_join_data(3, r#"{"options":{"name":"banned"},"auth":null}"#);
+    assert_eq!(
+        room.call_on_auth_with_reason(3).unwrap(),
+        Err(Some(crate::AuthRefusal {
+            code: 4003,
+            message: "level too low".into(),
+        }))
+    );
+    room.set_join_data(4, r#"{"options":{"name":123},"auth":null}"#);
+    let invalid_err = room
+        .call_on_auth_with_reason(4)
+        .unwrap()
+        .expect_err("invalid JoinOptions should be refused")
+        .expect("invalid JoinOptions should carry structured AuthError");
+    assert_eq!(invalid_err.code, 400);
+    assert!(
+        invalid_err.message.starts_with("invalid join options:"),
+        "unexpected message: {}",
+        invalid_err.message
+    );
     room.call_on_webhook(9, 200, b"hi").unwrap();
-    assert_eq!(room.take_outbound()[0].data, [9, 200, b'h', b'i']);
+    assert_eq!(room.take_outbound()[0].data, b"\x02\x09\x00broadcast\x09\xc8hi");
+
+    // 2-way backend WS: typed handler + catch-all + outbound emit + legacy WAT Ok(false)
+    assert!(room.call_on_backend("config.reload", b"{}").unwrap());
+    assert_eq!(room.take_outbound()[0].data, b"\x02\x09\x00broadcastreloaded");
+
+    assert!(
+        room.call_on_backend("unknown.ev", br#"{"x":1}"#)
+            .unwrap()
+    );
+    assert_eq!(
+        room.take_outbound()[0].data,
+        b"\x02\x09\x00broadcastunknown.ev:{\"x\":1}"
+    );
+
+    let mut cfg_bws = plain_config();
+    cfg_bws.backend_ws.url = "ws://127.0.0.1:9000/cyg".into();
+    let mut room_bws = room_from(&cfg_bws, &wasm);
+    assert!(
+        room_bws
+            .call_on_backend("ban_player", br#"{"player_id":7,"reason":"cheat"}"#)
+            .unwrap()
+    );
+    let emits = room_bws.take_backend_out();
+    assert_eq!(emits.len(), 1);
+    assert_eq!(emits[0].0, "ban_ack");
+    assert_eq!(emits[0].1, br#"{"reason":"cheat"}"#);
+
+    let legacy_wat = r#"(module (memory (export "memory") 1))"#;
+    let mut legacy_room = room_from(&cfg_bws, legacy_wat.as_bytes());
+    assert!(!legacy_room.call_on_backend("config.reload", b"{}").unwrap());
 }
 
 #[test]
@@ -319,4 +398,97 @@ fn a_command_is_compensated_for_the_time_it_waited() {
     // The limit on rewinding still applies, and the wait does not linger.
     assert_eq!(rewound(10_000.0), 10.0);
     assert_eq!(rewound(0.0), 60.0);
+}
+
+#[test]
+fn cross_target_determinism_wasm32_rust_guest_order_independent() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let guest = manifest_dir.join("tests/fixtures/rust_guest");
+    let target = manifest_dir.join("../../target/rust_guest_target");
+    let wasm = std::fs::read(target.join("wasm32-unknown-unknown/release/rust_guest.wasm"))
+        .unwrap_or_else(|_| {
+            let status = Command::new("cargo")
+                .args(["build", "--release", "--target", "wasm32-unknown-unknown"])
+                .arg("--manifest-path")
+                .arg(guest.join("Cargo.toml"))
+                .arg("--target-dir")
+                .arg(&target)
+                .env_remove("RUSTFLAGS")
+                .env_remove("CARGO_ENCODED_RUSTFLAGS")
+                .status()
+                .expect("run cargo");
+            assert!(status.success(), "guest build failed");
+            std::fs::read(target.join("wasm32-unknown-unknown/release/rust_guest.wasm"))
+                .expect("guest wasm")
+        });
+
+    let run_with_order = |order: &[i32]| -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+        let mut room = room_from(&plain_config(), &wasm);
+        room.call_on_create().unwrap();
+        for &pid in order {
+            room.call_on_join(pid).unwrap();
+            let _ = room.take_outbound();
+        }
+        room.set_server_time(1, 1_000);
+        room.call_on_tick(1, 0.016).unwrap();
+        let tick_bytes: Vec<Vec<u8>> = room.take_outbound().into_iter().map(|p| p.data).collect();
+        room.call_on_reconnect(1).unwrap();
+        let reconn_bytes: Vec<Vec<u8>> = room.take_outbound().into_iter().map(|p| p.data).collect();
+        (tick_bytes, reconn_bytes)
+    };
+
+    let (tick_a, reconn_a) = run_with_order(&[5, 1, 9, 3]);
+    let (tick_b, reconn_b) = run_with_order(&[3, 9, 1, 5]);
+    assert_eq!(tick_a, tick_b, "wasm32 guest tick frames must be insertion-order independent");
+    assert_eq!(reconn_a, reconn_b, "wasm32 guest reconnect snapshot must be insertion-order independent");
+    assert!(!reconn_a.is_empty(), "reconnect must emit state snapshot");
+
+    // Verify ascending entity ID order (1, 3, 5, 9) in the encoded state snapshot
+    // Hero snapshot starts with OP_UPSERT (0x01) followed by i32 entity_id LE.
+    let frame = &reconn_a[0];
+    let mut positions = Vec::new();
+    for id in [1i32, 3, 5, 9] {
+        let mut needle = vec![0x01u8];
+        needle.extend_from_slice(&id.to_le_bytes());
+        let pos = frame
+            .windows(needle.len())
+            .position(|w| w == needle.as_slice())
+            .unwrap_or_else(|| panic!("missing entity {id} in wasm32 snapshot (len={})", frame.len()));
+        positions.push(pos);
+    }
+    assert!(positions.windows(2).all(|w| w[0] < w[1]), "entities must be sorted ascending: {positions:?}");
+}
+
+#[test]
+fn on_leave_passes_the_consented_flag_and_legacy_guests_still_run() {
+    // The guest reports the flag it was given by broadcasting one byte read from memory.
+    let wat = r#"
+        (module
+          (import "env" "host_broadcast" (func $bcast (param i32 i32 i32)))
+          (memory (export "memory") 1)
+          (func (export "on_leave") (param i32 i32)
+            (i32.store8 (i32.const 0) (i32.add (i32.const 48) (local.get 1)))
+            (call $bcast (i32.const 0) (i32.const 0) (i32.const 1)))
+        )
+    "#;
+    let mut room = room_from(&plain_config(), wat.as_bytes());
+    room.call_on_leave(1, true).unwrap();
+    room.call_on_leave(1, false).unwrap();
+    let out = room.take_outbound();
+    let flags: Vec<u8> = out.iter().map(|d| d.data[0]).collect();
+    assert_eq!(flags, b"10", "consented=true -> 1, consented=false -> 0");
+
+    // Older guests export `on_leave(i32)` and must keep working.
+    let legacy = r#"
+        (module
+          (import "env" "host_broadcast" (func $bcast (param i32 i32 i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "L")
+          (func (export "on_leave") (param i32)
+            (call $bcast (i32.const 0) (i32.const 0) (i32.const 1)))
+        )
+    "#;
+    let mut room = room_from(&plain_config(), legacy.as_bytes());
+    room.call_on_leave(1, true).unwrap();
+    assert_eq!(room.take_outbound()[0].data, b"L");
 }

@@ -9,6 +9,9 @@ pub const COMMAND_CAP: usize = 4096;
 /// Bound for webhook reply/request channel buffer capacity.
 pub const WEBHOOK_CAP: usize = 4096;
 
+/// Bound for backend WebSocket outbox/inbox channel buffer capacity.
+pub const BACKEND_CAP: usize = 4096;
+
 /// Soft limit for delta broadcast backlog before backpressure kicks in.
 pub const DELTA_SOFT_LIMIT: usize = 65_536;
 

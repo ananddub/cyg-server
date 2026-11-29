@@ -10,6 +10,7 @@ const EVENT_SYNC_END = 7;
 const EVENT_JOINED = 8;
 const EVENT_PONG = 9;
 const EVENT_COMMAND_ACK = 14;
+const EVENT_AUTH_ERROR = 20;
 /** Largest command, as in the protocol. */
 const MAX_COMMAND_BYTES = 128;
 
@@ -740,6 +741,24 @@ class BinaryReader {
     return v;
   }
 
+  i64() {
+    const v = Number(this.view.getBigInt64(this.pos, true));
+    this.pos += 8;
+    return v;
+  }
+
+  u64() {
+    const v = Number(this.view.getBigUint64(this.pos, true));
+    this.pos += 8;
+    return v;
+  }
+
+  f64() {
+    const v = this.view.getFloat64(this.pos, true);
+    this.pos += 8;
+    return v;
+  }
+
   text() {
     const length = this.u16();
     const v = textDecoder.decode(this.bytes.subarray(this.pos, this.pos + length));
@@ -755,6 +774,11 @@ class BinaryReader {
     if (kind === 3) return { kind, value: this.u8() !== 0 };
     if (kind === 4) return { kind, value: this.text() };
     if (kind === KIND_REF) return { kind, value: this.i32() };
+    if (kind === 6) return { kind, value: this.i64() };
+    if (kind === 7) return { kind, value: this.u64() };
+    if (kind === 8) return { kind, value: this.f64() };
+    if (kind === 9) return { kind, value: { x: this.f32(), y: this.f32() } };
+    if (kind === 10) return { kind, value: { x: this.f32(), y: this.f32(), z: this.f32() } };
     return null;
   }
 }
@@ -919,6 +943,34 @@ function fieldRules(fields) {
   }));
 }
 
+function readWasmFields(exports) {
+  const memory = exports.memory;
+  if (!memory) return null;
+  let ptr = 0;
+  let len = 0;
+  if (typeof exports.cyg_fields_ptr === "function" && typeof exports.cyg_fields_len === "function") {
+    ptr = exports.cyg_fields_ptr() >>> 0;
+    len = exports.cyg_fields_len() >>> 0;
+  } else if (typeof exports.cyg_fields === "function") {
+    const packed = exports.cyg_fields();
+    if (typeof packed === "bigint") {
+      ptr = Number(packed & 0xffffffffn);
+      len = Number((packed >> 32n) & 0xffffffffn);
+    } else if (typeof packed === "number" && packed > 0) {
+      const u8 = new Uint8Array(memory.buffer, packed >>> 0);
+      let end = 0;
+      while (end < u8.length && u8[end] !== 0) end++;
+      len = end;
+      ptr = packed >>> 0;
+    }
+  }
+  if (len === 0) return null;
+  const text = textDecoder.decode(new Uint8Array(memory.buffer, ptr, len)).trim();
+  if (!text) return null;
+  if (text.startsWith("[")) return JSON.parse(text);
+  return text.split(",").map((s) => s.trim()).filter(Boolean);
+}
+
 /** The prediction of one entity; see `Room.predict`. */
 class Prediction {
   constructor(room, names, step, smoothing, betweenTicks) {
@@ -1028,15 +1080,63 @@ export class Room {
     this.core = new WasmBridge(wasmExports || _wasmExports);
     this.core.trackChanges();
     this._collections = new Map();
-    this.state = {
+    this._pendingStateListeners = [];
+    this._pendingChildren = new Map();
+    this._root = undefined;
+    const stateTarget = {
       entities: new EntityCollection(),
-      /** The room's `state` object with nested schemas, maps and arrays. */
-      root: undefined,
       getF32: (eid, field) => this.core.getF32(eid, field),
       getI32: (eid, field) => this.core.getI32(eid, field),
       getStr: (eid, field) => this.core.getStr(eid, field),
+      listen: (field, cb, immediate = true) => {
+        if (this._root !== undefined) {
+          return this._root.listen(field, cb, immediate);
+        }
+        return this._queueStateListener([], "listen", [field, cb, immediate]);
+      },
+      onChange: (cb) => {
+        if (this._root !== undefined) {
+          return this._root.onChange(cb);
+        }
+        return this._queueStateListener([], "onChange", [cb]);
+      },
     };
+    this._stateTarget = stateTarget;
+    this.state = new Proxy(stateTarget, {
+      get: (target, prop) => {
+        if (typeof prop === "symbol" || prop === "then") return undefined;
+        if (Object.hasOwn(target, prop)) return target[prop];
+        if (Object.hasOwn(Object.prototype, prop)) return undefined;
+        if (this._root !== undefined) return this._root[prop];
+        return this._pendingChild([prop]);
+      },
+      set: (target, prop, value) => {
+        target[prop] = value;
+        return true;
+      },
+      has: (target, prop) => {
+        if (typeof prop === "symbol" || prop === "then") return false;
+        if (Object.hasOwn(target, prop)) return true;
+        if (Object.hasOwn(Object.prototype, prop)) return false;
+        return this._root !== undefined && prop in this._root;
+      },
+      ownKeys: (target) => {
+        const keys = new Set(Object.keys(target));
+        if (this._root !== undefined) {
+          for (const k of Object.keys(this._root)) keys.add(k);
+        }
+        return [...keys];
+      },
+      getOwnPropertyDescriptor: (target, prop) => {
+        if (Object.hasOwn(target, prop)) return Object.getOwnPropertyDescriptor(target, prop);
+        if (this._root !== undefined && Object.hasOwn(this._root, prop)) {
+          return Object.getOwnPropertyDescriptor(this._root, prop);
+        }
+        return undefined;
+      },
+    });
     this._msgHandlers = new Map();
+    this._anyEventListeners = [];
     this._unhandled = [];
     this._stateListeners = [];
     this._timedListeners = [];
@@ -1045,9 +1145,35 @@ export class Room {
     /** `{ number, tick }` of the latest command acknowledgement. */
     this.lastCommandAck = undefined;
     this._prediction = undefined;
+    this._inputSchema = undefined;
+    this._inputCodec = undefined;
+    this.input = new Proxy(
+      {},
+      {
+        get: (_target, prop) => {
+          if (typeof prop === "symbol" || prop === "then") return undefined;
+          if (prop === "decode") {
+            return (raw) => (this._inputCodec ? this._inputCodec.decode(raw) : null);
+          }
+          const codec = this._inputCodec;
+          if (codec && Object.hasOwn(codec, prop) && typeof codec[prop] === "function") {
+            return (...args) => this._inputCodec[prop](...args);
+          }
+          return undefined;
+        },
+        has: (_target, prop) =>
+          typeof prop === "string" && !!this._inputCodec && Object.hasOwn(this._inputCodec, prop),
+        ownKeys: () => (this._inputCodec ? Object.keys(this._inputCodec) : []),
+        getOwnPropertyDescriptor: (_target, prop) =>
+          typeof prop === "string" && this._inputCodec && Object.hasOwn(this._inputCodec, prop)
+            ? { enumerable: true, configurable: true, value: undefined }
+            : undefined,
+      }
+    );
     this._dropListeners = new Listeners();
     this._reconnectListeners = new Listeners();
     this._joinWaiters = [];
+    this._lastAuthError = null;
     this._pings = new Map();
     this._nextNonce = 1;
     this._resyncing = false;
@@ -1061,6 +1187,79 @@ export class Room {
   /** The token `Client.reconnect` takes while the server holds the seat. */
   get reconnectionToken() {
     return this.targetWsUrl;
+  }
+
+  _queueStateListener(path, method, args) {
+    const entry = { path, method, args, off: null, cancelled: false };
+    this._pendingStateListeners.push(entry);
+    return () => {
+      entry.cancelled = true;
+      if (entry.off) {
+        entry.off();
+        entry.off = null;
+      }
+    };
+  }
+
+  _pendingChild(path) {
+    const key = path.join("\0");
+    let cached = this._pendingChildren.get(key);
+    if (cached) return cached;
+    const proxy = new Proxy(
+      {},
+      {
+        get: (_t, prop) => {
+          if (typeof prop === "symbol" || prop === "then") return undefined;
+          if (Object.hasOwn(Object.prototype, prop)) return undefined;
+          if (prop === "onAdd") {
+            return (cb, triggerExisting = true) =>
+              this._queueStateListener(path, "onAdd", [cb, triggerExisting]);
+          }
+          if (prop === "onRemove") {
+            return (cb) => this._queueStateListener(path, "onRemove", [cb]);
+          }
+          if (prop === "onChange") {
+            return (cb) => this._queueStateListener(path, "onChange", [cb]);
+          }
+          if (prop === "listen") {
+            return (field, cb, immediate = true) =>
+              this._queueStateListener(path, "listen", [field, cb, immediate]);
+          }
+          return this._pendingChild([...path, prop]);
+        },
+        has: () => false,
+        ownKeys: () => [],
+        getOwnPropertyDescriptor: () => undefined,
+      }
+    );
+    this._pendingChildren.set(key, proxy);
+    return proxy;
+  }
+
+  _flushPendingStateListeners() {
+    const root = this._root;
+    if (root === undefined || this._pendingStateListeners.length === 0) return;
+    const remaining = [];
+    for (const entry of this._pendingStateListeners) {
+      if (entry.cancelled) continue;
+      let target = root;
+      for (const seg of entry.path) {
+        if (target == null) {
+          target = undefined;
+          break;
+        }
+        target = target[seg];
+      }
+      if (target != null && typeof target[entry.method] === "function") {
+        entry.off = target[entry.method](...entry.args);
+      } else {
+        remaining.push(entry);
+      }
+    }
+    this._pendingStateListeners = remaining;
+    if (remaining.length === 0) {
+      this._pendingChildren.clear();
+    }
   }
 
   static async create(name, ws, wasmUrlOrBytes) {
@@ -1137,9 +1336,11 @@ export class Room {
         } else if (kind === ACTION_SEND) {
           this.ws.send(action.data);
         } else if (kind === ACTION_JOINED) {
+          this._lastAuthError = null;
           this._startClock();
           this._settleJoin();
         } else if (kind === ACTION_RECONNECTED) {
+          this._lastAuthError = null;
           this._startClock();
           this._settleJoin();
           this._reconnectListeners.emit();
@@ -1147,8 +1348,18 @@ export class Room {
           this._stopClock();
           this._dropListeners.emit(a);
         } else if (kind === ACTION_ATTEMPT_FAILED) {
-          const reason = a ? `connection closed before joining (${a})` : "join timed out";
-          this._settleJoin(new Error(reason));
+          const authErr = this._lastAuthError;
+          this._lastAuthError = null;
+          if (authErr) {
+            const err = new Error(authErr.message);
+            err.code = authErr.code;
+            this._settleJoin(err);
+          } else {
+            const reason = a ? `connection closed before joining (${a})` : "join timed out";
+            const err = new Error(reason);
+            if (a) err.code = a;
+            this._settleJoin(err);
+          }
         } else if (kind === ACTION_LEFT) {
           this._stopClock();
           this._settleJoin(new Error(`connection closed before joining (${a})`));
@@ -1251,6 +1462,89 @@ export class Room {
     const names = rules.map((r) => r.name);
     this._prediction = new Prediction(this, names, step, smoothing, betweenTicks);
     return this._prediction;
+  }
+
+  /**
+   * Predict the player's own entity using a shared Rust `#[predict_step]` WASM
+   * module. Reads `cyg_fields()` from the module unless `options.fields` is given.
+   */
+  async predictWasm(entity, wasmUrlOrBytes, options = {}) {
+    const id = typeof entity === "number" ? entity : entity?.id;
+    if (id === undefined) throw new Error("predictWasm needs an entity");
+    let source = wasmUrlOrBytes;
+    let opts = options ?? {};
+    if (
+      Array.isArray(wasmUrlOrBytes) &&
+      options !== undefined &&
+      (typeof options === "string" ||
+        options instanceof URL ||
+        options instanceof Uint8Array ||
+        options instanceof ArrayBuffer ||
+        options instanceof WebAssembly.Module ||
+        options instanceof WebAssembly.Instance)
+    ) {
+      source = options;
+      opts = { fields: wasmUrlOrBytes };
+    }
+    let instance;
+    if (source instanceof WebAssembly.Instance) {
+      instance = source;
+    } else if (source instanceof WebAssembly.Module) {
+      instance = await WebAssembly.instantiate(source, {});
+    } else {
+      let bytes = source;
+      if (typeof source === "string" || source instanceof URL) {
+        const resp = await fetch(source);
+        if (!resp.ok) throw new Error(`failed to fetch predict wasm (${resp.status})`);
+        bytes = await resp.arrayBuffer();
+      }
+      const res = await WebAssembly.instantiate(bytes, {});
+      instance = res.instance ?? res;
+    }
+    const exports = instance.exports;
+    const memory = exports.memory;
+    const valsBuf = exports.cyg_vals_buf;
+    const cmdBuf = exports.cyg_cmd_buf;
+    const predictStep = exports.cyg_predict_step;
+    if (
+      !memory ||
+      typeof valsBuf !== "function" ||
+      typeof cmdBuf !== "function" ||
+      typeof predictStep !== "function"
+    ) {
+      throw new Error(
+        "predictWasm module must export memory, cyg_vals_buf, cyg_cmd_buf, and cyg_predict_step"
+      );
+    }
+    const fields = opts.fields ?? readWasmFields(exports);
+    if (!fields || (Array.isArray(fields) && fields.length === 0)) {
+      throw new Error("predictWasm requires cyg_fields() export or options.fields");
+    }
+    const names = fieldRules(fields).map((r) => r.name);
+    const step = (state, command) => {
+      const vlen = names.length;
+      const cmdBytes = command instanceof Uint8Array ? command : new Uint8Array(command || 0);
+      const clen = cmdBytes.length;
+      const vptr = valsBuf(vlen) >>> 0;
+      const cptr = cmdBuf(clen) >>> 0;
+      const f32 = new Float32Array(memory.buffer, vptr, vlen);
+      for (let i = 0; i < vlen; i++) f32[i] = state[names[i]] ?? 0;
+      if (clen > 0) {
+        new Uint8Array(memory.buffer, cptr, clen).set(cmdBytes);
+      }
+      try {
+        predictStep(vlen, clen, id);
+      } catch (err) {
+        // A trapping step must not wedge reconciliation: keep the state as is.
+        this.lastPredictError = err;
+        return { ...state };
+      }
+      const out = new Float32Array(memory.buffer, vptr, vlen);
+      const next = {};
+      for (let i = 0; i < vlen; i++) next[names[i]] = out[i];
+      return next;
+    };
+    return this.predict(entity, fields, step, opts);
   }
 
   spawnPredict({ kind = 0, token = 0, pos = [0, 0, 0], vel = [0, 0, 0] } = {}) {
@@ -1375,6 +1669,19 @@ export class Room {
     return () => this._msgHandlers.delete(type);
   }
 
+  /** Subscribe to a `#[derive(CygMessage)]` event variant by name. */
+  onEvent(name, cb) {
+    return this.onMessage(name, (val) => cb(val));
+  }
+
+  /** Subscribe to all `#[derive(CygMessage)]` events as `{ type, ...fields }`. */
+  onAnyEvent(cb) {
+    this._anyEventListeners.push(cb);
+    return () => {
+      this._anyEventListeners = this._anyEventListeners.filter((f) => f !== cb);
+    };
+  }
+
   onStateChange(cb) {
     this._stateListeners.push(cb);
     return () => {
@@ -1391,6 +1698,9 @@ export class Room {
 
   onLeave(cb) {
     this._leaveListeners.push(cb);
+    return () => {
+      this._leaveListeners = this._leaveListeners.filter((f) => f !== cb);
+    };
   }
 
   /** The connection was lost; reconnection attempts follow. */
@@ -1409,6 +1719,28 @@ export class Room {
 
   send(type, data) {
     this._transmit(this.core.encodeMsg(type, encodePayload(data)));
+  }
+
+  /** Send a byte-by-byte synced enum message encoded via `defineMessage` / `defineInput`. */
+  sendEnum(bytes) {
+    const body = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || 0);
+    this._transmit(this.core.encodeMsg("__bin", body));
+  }
+
+  /** Subscribe to byte-by-byte synced enum messages from the server. */
+  onEnum(codecOrCb, maybeCb) {
+    const cb = typeof codecOrCb === "function" ? codecOrCb : maybeCb;
+    const decoder =
+      typeof codecOrCb === "function"
+        ? null
+        : typeof codecOrCb?.decode === "function"
+          ? codecOrCb
+          : defineMessage(codecOrCb);
+    return this.onMessage("__bin", (_decoded, raw) => {
+      const d = decoder ?? this._msgCodec;
+      const msg = d ? d.decode(raw) : null;
+      if (msg) cb(msg);
+    });
   }
 
   sendInput(bytes, reliable = false, tick = 0) {
@@ -1504,6 +1836,7 @@ export class Room {
       if (record === CHANGE_GONE) {
         const entity = entities.get(id);
         if (entity) {
+          if (this._root === entity) this._root = undefined;
           entities.delete(id);
           removals.push(entities._remove.defer(entity, id));
           continue;
@@ -1574,7 +1907,7 @@ export class Room {
         // Appended elements are announced once, as additions.
         if (!(index >= appended.get(array))) queue(array._change.defer(next, index));
       } else if (record === CHANGE_ROOT) {
-        this.state.root = entities.get(id);
+        this._root = entities.get(id);
       }
     }
 
@@ -1587,6 +1920,7 @@ export class Room {
     for (const event of removals) event();
     for (const event of additions) event();
     for (const event of events) event();
+    this._flushPendingStateListeners();
   }
 
   /** The snapshot after a (re)connection is complete: apply and announce it. */
@@ -1616,6 +1950,11 @@ export class Room {
       } else if (ev.kind === EVENT_JOINED) {
         this.sessionId = String(ev.a);
         this._finishResync();
+      } else if (ev.kind === EVENT_AUTH_ERROR) {
+        this._lastAuthError = {
+          code: ev.a | 0,
+          message: textDecoder.decode(ev.data),
+        };
       } else if (ev.kind === EVENT_COMMAND_ACK) {
         this.lastCommandAck = { number: ev.a, tick: ev.b };
         this._ackListeners.emit(ev.a, ev.b);
@@ -1626,10 +1965,38 @@ export class Room {
           probe.cb(performance.now() - probe.sent);
         }
       } else if (ev.kind === EVENT_MESSAGE) {
+        if (ev.name === "__bin_schema") {
+          const schema = decodeMessageValue(ev.data);
+          if (Array.isArray(schema)) {
+            this._msgCodec = defineMessage(schema);
+            const sender = { decode: this._msgCodec.decode };
+            for (const [variant] of schema) {
+              sender[variant] = (args) => this.sendEnum(this._msgCodec[variant](args));
+            }
+            this.msg = sender;
+          }
+          continue;
+        }
+        if (ev.name === "__input_schema") {
+          const schema = decodeMessageValue(ev.data);
+          if (Array.isArray(schema)) {
+            this._inputSchema = schema;
+            this._inputCodec = defineMessage(schema);
+          }
+          continue;
+        }
+        const decoded = decodeMessageValue(ev.data);
+        if (this._anyEventListeners.length > 0) {
+          const obj =
+            decoded && typeof decoded === "object" && !(decoded instanceof Uint8Array)
+              ? { type: ev.name, ...decoded }
+              : { type: ev.name, value: decoded };
+          for (const listener of this._anyEventListeners) listener(obj);
+        }
         const cb = this._msgHandlers.get(ev.name);
         if (cb) {
-          cb(decodeMessageValue(ev.data), ev.data);
-        } else {
+          cb(decoded, ev.data);
+        } else if (this._anyEventListeners.length === 0) {
           // Messages sent while joining precede the caller's handlers.
           this._unhandled.push({ name: ev.name, data: ev.data });
           if (this._unhandled.length > MAX_UNHANDLED_MESSAGES) this._unhandled.shift();
@@ -1786,4 +2153,197 @@ export class Client {
     }
     return room;
   }
+}
+
+/**
+ * Build typed compact-binary constructors + decoder matching `#[derive(CygInput)]` and `#[derive(CygMessage)]`.
+ * Accepts either `{ Move: [["dx", "f32"], ["dy", "f32"]], Jump: [] }` or `schema_json()` array `[["Move", ...]]`.
+ */
+export function defineMessage(spec) {
+  const entries = Array.isArray(spec) ? spec : Object.entries(spec);
+  const out = {};
+  const scratch = new ArrayBuffer(16);
+  const sview = new DataView(scratch);
+  const td = new TextDecoder("utf-8", { fatal: true });
+  const te = new TextEncoder();
+
+  entries.forEach(([variant, fields], tag) => {
+    out[variant] = (...rawArgs) => {
+      let args;
+      if (rawArgs.length === 0) {
+        args = {};
+      } else if (
+        rawArgs.length === 1 &&
+        rawArgs[0] !== null &&
+        typeof rawArgs[0] === "object" &&
+        !Array.isArray(rawArgs[0])
+      ) {
+        const first = rawArgs[0];
+        if (fields.length === 1) {
+          const [fname, ftype] = fields[0];
+          if (fname in first) {
+            args = first;
+          } else if ((ftype === "vec2" || ftype === "vec3") && ("x" in first || "y" in first)) {
+            args = { [fname]: first };
+          } else {
+            args = first;
+          }
+        } else {
+          args = first;
+        }
+      } else {
+        args = {};
+        for (let i = 0; i < fields.length; i++) {
+          if (i < rawArgs.length) args[fields[i][0]] = rawArgs[i];
+        }
+      }
+      const chunks = [tag];
+      for (const [name, ty] of fields) {
+        const v = args[name] ?? 0;
+        if (ty === "i8" || ty === "u8") chunks.push(v & 0xff);
+        else if (ty === "bool") chunks.push(v ? 1 : 0);
+        else if (ty === "i16") {
+          sview.setInt16(0, v, true);
+          chunks.push(...new Uint8Array(scratch, 0, 2));
+        } else if (ty === "u16") {
+          sview.setUint16(0, v, true);
+          chunks.push(...new Uint8Array(scratch, 0, 2));
+        } else if (ty === "i32") {
+          sview.setInt32(0, v, true);
+          chunks.push(...new Uint8Array(scratch, 0, 4));
+        } else if (ty === "u32") {
+          sview.setUint32(0, v, true);
+          chunks.push(...new Uint8Array(scratch, 0, 4));
+        } else if (ty === "i64") {
+          sview.setBigInt64(0, BigInt(v), true);
+          chunks.push(...new Uint8Array(scratch, 0, 8));
+        } else if (ty === "u64") {
+          sview.setBigUint64(0, BigInt(v), true);
+          chunks.push(...new Uint8Array(scratch, 0, 8));
+        } else if (ty === "f32") {
+          sview.setFloat32(0, v, true);
+          chunks.push(...new Uint8Array(scratch, 0, 4));
+        } else if (ty === "f64") {
+          sview.setFloat64(0, v, true);
+          chunks.push(...new Uint8Array(scratch, 0, 8));
+        } else if (ty === "vec2") {
+          sview.setFloat32(0, v?.x ?? 0, true);
+          sview.setFloat32(4, v?.y ?? 0, true);
+          chunks.push(...new Uint8Array(scratch, 0, 8));
+        } else if (ty === "vec3") {
+          sview.setFloat32(0, v?.x ?? 0, true);
+          sview.setFloat32(4, v?.y ?? 0, true);
+          sview.setFloat32(8, v?.z ?? 0, true);
+          chunks.push(...new Uint8Array(scratch, 0, 12));
+        } else if (ty === "string") {
+          // Truncate to <=255 bytes on a UTF-8 char boundary (matches Rust).
+          let bytes = te.encode(String(v));
+          if (bytes.length > 255) {
+            let n = 255;
+            while (n > 0 && (bytes[n] & 0xc0) === 0x80) n--;
+            bytes = bytes.subarray(0, n);
+          }
+          chunks.push(bytes.length, ...bytes);
+        } else {
+          throw new Error(`unsupported CygMessage/CygInput field type: ${ty}`);
+        }
+      }
+      return new Uint8Array(chunks);
+    };
+  });
+
+  out.decode = (raw) => {
+    const u8 = raw instanceof Uint8Array ? raw : new Uint8Array(raw || 0);
+    if (u8.length < 1) return null;
+    const tag = u8[0];
+    const entry = entries[tag];
+    if (!entry) return null;
+    const [variant, fields] = entry;
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    let off = 1;
+    const obj = { type: variant };
+    for (const [name, ty] of fields) {
+      if (ty === "i8") {
+        if (off + 1 > u8.length) return null;
+        obj[name] = dv.getInt8(off);
+        off += 1;
+      } else if (ty === "u8") {
+        if (off + 1 > u8.length) return null;
+        obj[name] = u8[off];
+        off += 1;
+      } else if (ty === "bool") {
+        if (off + 1 > u8.length) return null;
+        obj[name] = u8[off] !== 0;
+        off += 1;
+      } else if (ty === "i16") {
+        if (off + 2 > u8.length) return null;
+        obj[name] = dv.getInt16(off, true);
+        off += 2;
+      } else if (ty === "u16") {
+        if (off + 2 > u8.length) return null;
+        obj[name] = dv.getUint16(off, true);
+        off += 2;
+      } else if (ty === "i32") {
+        if (off + 4 > u8.length) return null;
+        obj[name] = dv.getInt32(off, true);
+        off += 4;
+      } else if (ty === "u32") {
+        if (off + 4 > u8.length) return null;
+        obj[name] = dv.getUint32(off, true);
+        off += 4;
+      } else if (ty === "i64") {
+        if (off + 8 > u8.length) return null;
+        obj[name] = Number(dv.getBigInt64(off, true));
+        off += 8;
+      } else if (ty === "u64") {
+        if (off + 8 > u8.length) return null;
+        obj[name] = Number(dv.getBigUint64(off, true));
+        off += 8;
+      } else if (ty === "f32") {
+        if (off + 4 > u8.length) return null;
+        const v = dv.getFloat32(off, true);
+        obj[name] = Number.isFinite(v) ? v : 0;
+        off += 4;
+      } else if (ty === "f64") {
+        if (off + 8 > u8.length) return null;
+        const v = dv.getFloat64(off, true);
+        obj[name] = Number.isFinite(v) ? v : 0;
+        off += 8;
+      } else if (ty === "vec2") {
+        if (off + 8 > u8.length) return null;
+        const fin = (n) => (Number.isFinite(n) ? n : 0);
+        obj[name] = { x: fin(dv.getFloat32(off, true)), y: fin(dv.getFloat32(off + 4, true)) };
+        off += 8;
+      } else if (ty === "vec3") {
+        if (off + 12 > u8.length) return null;
+        const fin = (n) => (Number.isFinite(n) ? n : 0);
+        obj[name] = {
+          x: fin(dv.getFloat32(off, true)),
+          y: fin(dv.getFloat32(off + 4, true)),
+          z: fin(dv.getFloat32(off + 8, true)),
+        };
+        off += 12;
+      } else if (ty === "string") {
+        if (off + 1 > u8.length) return null;
+        const len = u8[off];
+        off += 1;
+        if (off + len > u8.length) return null;
+        try {
+          obj[name] = td.decode(u8.subarray(off, off + len));
+        } catch {
+          return null; // invalid UTF-8: Rust decode_bin returns None too
+        }
+        off += len;
+      } else {
+        return null;
+      }
+    }
+    return obj;
+  };
+
+  return out;
+}
+
+export function defineInput(spec) {
+  return defineMessage(spec);
 }

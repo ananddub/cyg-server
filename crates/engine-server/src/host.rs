@@ -194,6 +194,32 @@ impl GameHost {
 
         let listener = tokio::net::TcpListener::bind(http_addr).await?;
         let bound_http = listener.local_addr()?;
+        let mut room_types = cfg.rooms.clone();
+        for (key, meta) in self.wasm.all_room_metas() {
+            let entry = room_types.entry(key).or_default();
+            if entry.filter_by.is_empty() {
+                entry.filter_by = meta.filter_by;
+            }
+            if entry.sort_by.is_empty() {
+                entry.sort_by = meta.sort_by;
+            }
+            if entry.max_clients.is_none() {
+                entry.max_clients = meta.max_clients;
+            }
+        }
+        if let Some(default_meta) = self.wasm.room_meta("default") {
+            for entry in room_types.values_mut() {
+                if entry.filter_by.is_empty() {
+                    entry.filter_by = default_meta.filter_by.clone();
+                }
+                if entry.sort_by.is_empty() {
+                    entry.sort_by = default_meta.sort_by.clone();
+                }
+                if entry.max_clients.is_none() {
+                    entry.max_clients = default_meta.max_clients;
+                }
+            }
+        }
         let mm_state = MatchmakeState::new(self.rooms.clone(), cfg.max_clients, bound_ws.port())
             .with_udp_port(bound_udp.port())
             .with_create_limit(
@@ -203,7 +229,7 @@ impl GameHost {
             .with_address_limits(cfg.limits)
             .with_udp_secret(self.udp_secret)
             .with_telemetry(self.telemetry.clone())
-            .with_room_types(cfg.rooms.clone())
+            .with_room_types(room_types)
             .with_auth(cfg.auth.clone())
             .with_cors_origins(cfg.control.cors_origins.clone());
         self.signaling.set_limits(cfg.limits);
@@ -224,6 +250,7 @@ impl GameHost {
         );
 
         let webhooks = crate::webhook::spawn(&cfg.webhook, self.bus.clone());
+        let backend_ws = crate::backend_ws::spawn(&cfg.backend_ws, self.bus.clone());
         let shutdown_flag = self.supervisor.shutdown_flag();
         let server_cancel = cancel.clone();
         let app = app.into_make_service_with_connect_info::<ClientAddr>();
@@ -250,6 +277,9 @@ impl GameHost {
         self.shutdown();
         if let Some(webhooks) = webhooks {
             webhooks.finish(WEBHOOK_SHUTDOWN_GRACE).await;
+        }
+        if let Some(backend_ws) = backend_ws {
+            backend_ws.finish(WEBHOOK_SHUTDOWN_GRACE).await;
         }
         Ok(())
     }

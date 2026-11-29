@@ -47,5 +47,42 @@ fn bench_voice(c: &mut Criterion) {
     g.finish();
 }
 
-criterion_group!(benches, bench_voice);
+
+// ─── Remaining public API ─────────────────────────────────────────────────────
+fn bench_voice_remaining(c: &mut Criterion) {
+    let mut g = c.benchmark_group("engine_voice");
+
+    g.bench_function("voice_room_new", |b| {
+        b.iter(|| black_box(VoiceRoom::new(VoiceConfig::default())));
+    });
+
+    let mut vroom = VoiceRoom::new(VoiceConfig::default());
+    for i in 0..16u32 {
+        vroom.join(format!("p{i}"), Vec3::new(i as f32, 0.0, 0.0));
+    }
+    g.bench_function("voice_set_global_mute", |b| {
+        b.iter(|| vroom.set_global_mute("p0", black_box(true)));
+    });
+    g.bench_function("voice_set_deafened", |b| {
+        b.iter(|| vroom.set_deafened("p1", black_box(true)));
+    });
+    g.bench_function("voice_set_peer_mute", |b| {
+        b.iter(|| vroom.set_peer_mute("p1", "p2", black_box(true)));
+    });
+    g.bench_function("voice_peer_count_16", |b| {
+        b.iter(|| black_box(vroom.peer_count()));
+    });
+    let pkt = VoicePacket {
+        sender: "p0".into(),
+        seq: 1,
+        opus_payload: Bytes::from(vec![0u8; 64]),
+    };
+    g.bench_function("voice_route_packet_alloc_16_peers", |b| {
+        b.iter(|| black_box(vroom.route_packet(black_box(&pkt))));
+    });
+
+    g.finish();
+}
+
+criterion_group!(benches, bench_voice, bench_voice_remaining);
 criterion_main!(benches);

@@ -14,7 +14,10 @@ use crate::state::{
 };
 use crate::sync::{EntityVal, MAX_MAP_KEY, stamp_state};
 
-use engine_constants::wasm::{ENV_MODULE as ENV, MAX_METADATA_BYTES, MAX_NAV_CELLS};
+use engine_constants::wasm::{
+    ENV_MODULE as ENV, MAX_BACKEND_DATA, MAX_BACKEND_EVENT, MAX_METADATA_BYTES, MAX_NAV_CELLS,
+    MAX_PENDING_BACKEND,
+};
 
 /// A usable physics step length, or `None` to keep the previous one.
 fn step_duration(dt: f32) -> Option<f32> {
@@ -34,27 +37,49 @@ fn get_memory(caller: &mut Caller<'_, HostState>) -> Option<wasmtime::Memory> {
     }
 }
 
-fn read_guest(
-    caller: &mut Caller<'_, HostState>,
+fn guest_range(
+    mem: &wasmtime::Memory,
+    store: &Caller<'_, HostState>,
     ptr: i32,
     len: i32,
-) -> Option<SmallVec<[u8; 256]>> {
+) -> Option<std::ops::Range<usize>> {
     if ptr < 0 || len < 0 {
         return None;
     }
     let len = len as usize;
     if len == 0 {
-        return Some(SmallVec::new());
+        return Some(0..0);
     }
-    let mem = get_memory(caller)?;
-    // Check the range before allocating: `len` is chosen by the guest.
-    let end = (ptr as usize).checked_add(len)?;
-    if len > MAX_GUEST_READ || end > mem.data_size(&mut *caller) {
+    let start = ptr as usize;
+    let end = start.checked_add(len)?;
+    if len > MAX_GUEST_READ || end > mem.data_size(store) {
         return None;
     }
-    let mut buf = smallvec![0u8; len];
-    mem.read(caller, ptr as usize, &mut buf).ok()?;
-    Some(buf)
+    Some(start..end)
+}
+
+fn read_guest_with_store<'a>(
+    caller: &'a mut Caller<'_, HostState>,
+    ptr: i32,
+    len: i32,
+) -> Option<(&'a [u8], &'a mut HostState)> {
+    let mem = get_memory(caller)?;
+    let range = guest_range(&mem, caller, ptr, len)?;
+    let (data, host) = mem.data_and_store_mut(caller);
+    Some((&data[range], host))
+}
+
+fn read_guest(
+    caller: &mut Caller<'_, HostState>,
+    ptr: i32,
+    len: i32,
+) -> Option<SmallVec<[u8; 256]>> {
+    let mem = get_memory(caller)?;
+    let range = guest_range(&mem, caller, ptr, len)?;
+    if range.is_empty() {
+        return Some(SmallVec::new());
+    }
+    Some(SmallVec::from_slice(&mem.data(caller)[range]))
 }
 
 fn write_guest(caller: &mut Caller<'_, HostState>, ptr: i32, data: &[u8]) -> bool {
@@ -114,22 +139,24 @@ fn push_msg(host: &mut HostState, target_player: Option<i32>, kind: &[u8], data:
     out.extend_from_slice(&k_len.to_le_bytes());
     out.extend_from_slice(&kind[..k_len as usize]);
     out.extend_from_slice(data);
-    host.push_delta(OutboundDelta {
-        target_player,
-        reliable: true,
-        data: out,
-    });
+    host.push_delta(OutboundDelta::to_player(target_player, true, out));
+}
+
+fn push_msg_except(host: &mut HostState, except_player: i32, kind: &[u8], data: &[u8]) {
+    let k_len = kind.len().min(u16::MAX as usize) as u16;
+    let mut out = Vec::with_capacity(3 + k_len as usize + data.len());
+    out.push(tag::MESSAGE);
+    out.extend_from_slice(&k_len.to_le_bytes());
+    out.extend_from_slice(&kind[..k_len as usize]);
+    out.extend_from_slice(data);
+    host.push_delta(OutboundDelta::except_player(except_player, true, out));
 }
 
 fn push_state(host: &mut HostState, reliable: bool, data: &[u8]) {
     let mut out = Vec::with_capacity(1 + data.len());
     out.push(tag::STATE);
     out.extend_from_slice(data);
-    host.push_delta(OutboundDelta {
-        target_player: None,
-        reliable,
-        data: out,
-    });
+    host.push_delta(OutboundDelta::to_player(None, reliable, out));
 }
 
 /// `flags` of the field setters: bit 0 reliable, bit 1 view-only.
@@ -173,6 +200,13 @@ fn element(
 ) -> Option<EntityVal> {
     let bytes = read_guest(caller, ptr, len)?;
     let word = || bytes.get(..4).and_then(|b| b.try_into().ok());
+    let qword = || bytes.get(..8).and_then(|b| b.try_into().ok());
+    let f32_at = |off: usize| {
+        bytes
+            .get(off..off + 4)
+            .and_then(|b| b.try_into().ok())
+            .map(f32::from_le_bytes)
+    };
     Some(match u8::try_from(value_kind).ok()? {
         kind::I32 => EntityVal::I32(i32::from_le_bytes(word()?)),
         kind::F32 => EntityVal::F32(f32::from_le_bytes(word()?)),
@@ -181,6 +215,11 @@ fn element(
             EntityVal::Str(String::from_utf8_lossy(&bytes).into())
         }
         kind::REF => EntityVal::Ref(i32::from_le_bytes(word()?)),
+        kind::I64 => EntityVal::I64(i64::from_le_bytes(qword()?)),
+        kind::U64 => EntityVal::U64(u64::from_le_bytes(qword()?)),
+        kind::F64 => EntityVal::F64(f64::from_le_bytes(qword()?)),
+        kind::VEC2 => EntityVal::Vec2([f32_at(0)?, f32_at(4)?]),
+        kind::VEC3 => EntityVal::Vec3([f32_at(0)?, f32_at(4)?, f32_at(8)?]),
         _ => return None,
     })
 }
@@ -212,11 +251,11 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         ENV,
         "host_log",
         |mut caller: Caller<'_, HostState>, level: i32, ptr: i32, len: i32| {
-            let Some(bytes) = read_guest(&mut caller, ptr, len) else {
+            let Some((bytes, host)) = read_guest_with_store(&mut caller, ptr, len) else {
                 return;
             };
-            let msg = String::from_utf8_lossy(&bytes);
-            let room = caller.data().room_id.clone();
+            let msg = String::from_utf8_lossy(bytes);
+            let room = &host.room_id;
             match level {
                 0 => trace!(room = %room, "{msg}"),
                 1 => debug!(room = %room, "{msg}"),
@@ -231,12 +270,12 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         ENV,
         "host_send_to",
         |mut caller: Caller<'_, HostState>, player_id: i32, reliable: i32, ptr: i32, len: i32| {
-            if let Some(data) = read_guest(&mut caller, ptr, len) {
-                caller.data_mut().push_delta(OutboundDelta {
-                    target_player: Some(player_id),
-                    reliable: reliable != 0,
-                    data: data.into_vec(),
-                });
+            if let Some((data, host)) = read_guest_with_store(&mut caller, ptr, len) {
+                host.push_delta(OutboundDelta::to_player(
+                    Some(player_id),
+                    reliable != 0,
+                    data.to_vec(),
+                ));
             }
         },
     )?;
@@ -245,12 +284,12 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         ENV,
         "host_broadcast",
         |mut caller: Caller<'_, HostState>, reliable: i32, ptr: i32, len: i32| {
-            if let Some(data) = read_guest(&mut caller, ptr, len) {
-                caller.data_mut().push_delta(OutboundDelta {
-                    target_player: None,
-                    reliable: reliable != 0,
-                    data: data.into_vec(),
-                });
+            if let Some((data, host)) = read_guest_with_store(&mut caller, ptr, len) {
+                host.push_delta(OutboundDelta::to_player(
+                    None,
+                    reliable != 0,
+                    data.to_vec(),
+                ));
             }
         },
     )?;
@@ -264,13 +303,22 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
          kind_len: i32,
          ptr: i32,
          len: i32| {
-            let Some(kind) = read_guest(&mut caller, kind_ptr, kind_len) else {
+            let Some(mem) = get_memory(&mut caller) else {
                 return;
             };
-            let Some(data) = read_guest(&mut caller, ptr, len) else {
+            let Some(kind_range) = guest_range(&mem, &caller, kind_ptr, kind_len) else {
                 return;
             };
-            push_msg(caller.data_mut(), Some(player_id), &kind, &data);
+            let Some(data_range) = guest_range(&mem, &caller, ptr, len) else {
+                return;
+            };
+            let (mem_data, host) = mem.data_and_store_mut(&mut caller);
+            push_msg(
+                host,
+                Some(player_id),
+                &mem_data[kind_range],
+                &mem_data[data_range],
+            );
         },
     )?;
 
@@ -282,13 +330,45 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
          kind_len: i32,
          ptr: i32,
          len: i32| {
-            let Some(kind) = read_guest(&mut caller, kind_ptr, kind_len) else {
+            let Some(mem) = get_memory(&mut caller) else {
                 return;
             };
-            let Some(data) = read_guest(&mut caller, ptr, len) else {
+            let Some(kind_range) = guest_range(&mem, &caller, kind_ptr, kind_len) else {
                 return;
             };
-            push_msg(caller.data_mut(), None, &kind, &data);
+            let Some(data_range) = guest_range(&mem, &caller, ptr, len) else {
+                return;
+            };
+            let (mem_data, host) = mem.data_and_store_mut(&mut caller);
+            push_msg(host, None, &mem_data[kind_range], &mem_data[data_range]);
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_emit_msg_except",
+        |mut caller: Caller<'_, HostState>,
+         except_player_id: i32,
+         kind_ptr: i32,
+         kind_len: i32,
+         ptr: i32,
+         len: i32| {
+            let Some(mem) = get_memory(&mut caller) else {
+                return;
+            };
+            let Some(kind_range) = guest_range(&mem, &caller, kind_ptr, kind_len) else {
+                return;
+            };
+            let Some(data_range) = guest_range(&mem, &caller, ptr, len) else {
+                return;
+            };
+            let (mem_data, host) = mem.data_and_store_mut(&mut caller);
+            push_msg_except(
+                host,
+                except_player_id,
+                &mem_data[kind_range],
+                &mem_data[data_range],
+            );
         },
     )?;
 
@@ -296,8 +376,8 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         ENV,
         "host_sync_state",
         |mut caller: Caller<'_, HostState>, reliable: i32, ptr: i32, len: i32| {
-            if let Some(data) = read_guest(&mut caller, ptr, len) {
-                push_state(caller.data_mut(), reliable != 0, &data);
+            if let Some((data, host)) = read_guest_with_store(&mut caller, ptr, len) {
+                push_state(host, reliable != 0, data);
             }
         },
     )?;
@@ -312,17 +392,17 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
          reliable: i32,
          ptr: i32,
          len: i32| {
-            if let Some(data) = read_guest(&mut caller, ptr, len) {
+            if let Some((data, host)) = read_guest_with_store(&mut caller, ptr, len) {
                 let mut out = Vec::with_capacity(9 + data.len());
                 out.push(tag::STATE_TIMED);
                 out.extend_from_slice(&s_now_ms.to_le_bytes());
                 out.extend_from_slice(&input_seq.to_le_bytes());
-                out.extend_from_slice(&data);
-                caller.data_mut().push_delta(OutboundDelta {
-                    target_player: (player_id >= 0).then_some(player_id),
-                    reliable: reliable != 0,
-                    data: out,
-                });
+                out.extend_from_slice(data);
+                host.push_delta(OutboundDelta::to_player(
+                    (player_id >= 0).then_some(player_id),
+                    reliable != 0,
+                    out,
+                ));
             }
         },
     )?;
@@ -335,7 +415,7 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
          reliable: i32,
          ptr: i32,
          len: i32| {
-            if let Some(fields) = read_guest(&mut caller, ptr, len) {
+            if let Some((fields, host)) = read_guest_with_store(&mut caller, ptr, len) {
                 let f_len = fields.len().min(u16::MAX as usize) as u16;
                 let mut out = Vec::with_capacity(8 + f_len as usize);
                 out.push(tag::STATE);
@@ -343,11 +423,7 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
                 out.extend_from_slice(&entity_id.to_le_bytes());
                 out.extend_from_slice(&f_len.to_le_bytes());
                 out.extend_from_slice(&fields[..f_len as usize]);
-                caller.data_mut().push_delta(OutboundDelta {
-                    target_player: None,
-                    reliable: reliable != 0,
-                    data: out,
-                });
+                host.push_delta(OutboundDelta::to_player(None, reliable != 0, out));
             }
         },
     )?;
@@ -364,11 +440,7 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
                 Some(players) => players.into_iter().map(Some).collect(),
             };
             for target_player in targets {
-                host.push_delta(OutboundDelta {
-                    target_player,
-                    reliable: true,
-                    data: data.clone(),
-                });
+                host.push_delta(OutboundDelta::to_player(target_player, true, data.clone()));
             }
         },
     )?;
@@ -436,12 +508,12 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
          flags: i32,
          ptr: i32,
          len: i32| {
-            if let Some(bytes) = read_guest(&mut caller, ptr, len)
+            if let Some((bytes, host)) = read_guest_with_store(&mut caller, ptr, len)
                 && bytes.len() <= MAX_FIELD_STRING
             {
-                let s = String::from_utf8_lossy(&bytes).into();
+                let s = String::from_utf8_lossy(bytes).into();
                 set_entity_field(
-                    caller.data_mut(),
+                    host,
                     entity_id,
                     field_id as u8,
                     flags,
@@ -602,11 +674,11 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         let host = caller.data_mut();
         for mut frame in host.sync.flush() {
             stamp_state(&mut frame.data, host.tick, host.server_ms);
-            host.push_delta(OutboundDelta {
-                target_player: frame.player,
-                reliable: frame.reliable,
-                data: frame.data,
-            });
+            host.push_delta(OutboundDelta::to_player(
+                frame.player,
+                frame.reliable,
+                frame.data,
+            ));
         }
     })?;
 
@@ -742,6 +814,67 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
             ));
             1
         },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_backend_emit",
+        |mut caller: Caller<'_, HostState>,
+         event_ptr: i32,
+         event_len: i32,
+         ptr: i32,
+         len: i32|
+         -> i32 {
+            let (Some(event), Some(data)) = (
+                read_guest(&mut caller, event_ptr, event_len),
+                read_guest(&mut caller, ptr, len),
+            ) else {
+                return 0;
+            };
+            let Ok(ev_str) = core::str::from_utf8(&event) else {
+                return 0;
+            };
+            if ev_str.is_empty()
+                || ev_str.starts_with("room.")
+                || ev_str.starts_with("backend.")
+                || !ev_str
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+            {
+                return 0;
+            }
+            if event.len() > MAX_BACKEND_EVENT || data.len() > MAX_BACKEND_DATA {
+                return -3;
+            }
+            let json_bytes = if serde_json::from_slice::<serde_json::Value>(&data).is_ok() {
+                data.into_vec()
+            } else if let Ok(text) = core::str::from_utf8(&data) {
+                let Ok(wrapped) = serde_json::to_vec(text) else {
+                    return 0;
+                };
+                if wrapped.len() > MAX_BACKEND_DATA {
+                    return -3;
+                }
+                wrapped
+            } else {
+                return 0;
+            };
+            let host = caller.data_mut();
+            if !host.backend_enabled {
+                return -1;
+            }
+            if host.backend_out.len() >= MAX_PENDING_BACKEND {
+                return -2;
+            }
+            host.backend_out.push((ev_str.to_owned(), json_bytes));
+            1
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_backend_connected",
+        |caller: Caller<'_, HostState>| -> i32 { i32::from(caller.data().backend_connected) },
     )?;
 
     linker.func_wrap(
@@ -1366,7 +1499,10 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
                 )
             };
             let count = hits.len().min(max_hits.max(0) as usize);
-            let bytes: Vec<u8> = hits[..count].iter().flat_map(hit_record).collect();
+            let mut bytes: SmallVec<[u8; 256]> = SmallVec::with_capacity(count * 24);
+            for h in &hits[..count] {
+                bytes.extend_from_slice(&hit_record(h));
+            }
             if write_guest(&mut caller, out_ptr, &bytes) {
                 count as i32
             } else {
@@ -1519,13 +1655,11 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         ENV,
         "host_register_schema",
         |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| {
-            if let Some(bytes) = read_guest(&mut caller, ptr, len) {
-                let next = bytes.into_vec();
-                let data = caller.data_mut();
-                if data.schema_descriptor.as_deref() != Some(next.as_slice()) {
-                    data.schema_descriptor = Some(next);
-                    data.schema_dirty = true;
-                }
+            if let Some((bytes, data)) = read_guest_with_store(&mut caller, ptr, len)
+                && data.schema_descriptor.as_deref() != Some(bytes)
+            {
+                data.schema_descriptor = Some(bytes.to_vec());
+                data.schema_dirty = true;
             }
         },
     )?;
@@ -1601,6 +1735,23 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
                     &mut state.voice_peer_mutes,
                     (listener_id, speaker_id, muted != 0),
                 );
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
+        "host_auth_error",
+        |mut caller: Caller<'_, HostState>, player_id: i32, code: i32, ptr: i32, len: i32| {
+            let Some(bytes) = read_guest(&mut caller, ptr, len) else {
+                return;
+            };
+            let msg = String::from_utf8_lossy(&bytes).into_owned();
+            let state = caller.data_mut();
+            if state.auth_errors.len() < MAX_PENDING_REQUESTS
+                || state.auth_errors.contains_key(&player_id)
+            {
+                state.auth_errors.insert(player_id, (code, msg));
             }
         },
     )?;

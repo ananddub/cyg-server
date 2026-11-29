@@ -226,9 +226,34 @@ fn a_refused_websocket_join_fails_without_waiting_for_the_timeout() {
     let started = Instant::now();
     let mut player = join(&server, server.ws, policy());
     player.until("the refusal", |e| {
-        *e == ClientEvent::AttemptFailed { code: 1006 }
+        *e == ClientEvent::AttemptFailed { code: 1008 }
     });
     assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(player.count(|e| matches!(e, ClientEvent::Joined { .. })), 0);
+}
+
+#[test]
+fn a_refused_websocket_join_propagates_auth_error_code_and_message() {
+    let wat = r#"
+        (module
+          (import "env" "host_auth_error" (func $auth_err (param i32 i32 i32 i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "level too low")
+          (func (export "on_auth") (param i32) (result i32)
+            (call $auth_err (local.get 0) (i32.const 4003) (i32.const 0) (i32.const 13))
+            (i32.const 0)))
+    "#;
+    let server = Server::start(GameConfig::default(), Some(wat), options());
+    let mut player = join(&server, server.ws, policy());
+    player.until("structured auth error", |e| {
+        *e == ClientEvent::AuthError {
+            code: 4003,
+            message: "level too low".into(),
+        }
+    });
+    player.until("attempt failed", |e| {
+        *e == ClientEvent::AttemptFailed { code: 1008 }
+    });
     assert_eq!(player.count(|e| matches!(e, ClientEvent::Joined { .. })), 0);
 }
 

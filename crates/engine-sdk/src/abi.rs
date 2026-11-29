@@ -20,6 +20,13 @@ unsafe extern "C" {
         len: i32,
     );
     fn host_emit_msg(kind_ptr: *const u8, kind_len: i32, ptr: *const u8, len: i32);
+    fn host_emit_msg_except(
+        except_player_id: i32,
+        kind_ptr: *const u8,
+        kind_len: i32,
+        ptr: *const u8,
+        len: i32,
+    );
     fn host_sync_state(reliable: i32, ptr: *const u8, len: i32);
     fn host_sync_timed(
         player_id: i32,
@@ -95,6 +102,17 @@ unsafe extern "C" {
     ) -> i32;
     fn host_clock_ticks() -> i32;
     fn host_clock_ms() -> f64;
+    fn host_set_metadata(ptr: *const u8, len: i32);
+    fn host_set_private(private: i32);
+    fn host_set_unlisted(unlisted: i32);
+    fn host_set_locked(locked: i32);
+    fn host_set_max_clients(max_clients: i32);
+    fn host_interest_set(entity_id: i32, x: f32, y: f32);
+    fn host_interest_observe(player_id: i32, x: f32, y: f32, radius: f32);
+    fn host_interest_budget(bytes: i32);
+    fn host_view_add(player_id: i32, entity_id: i32);
+    fn host_view_remove(player_id: i32, entity_id: i32);
+    fn host_view_has(player_id: i32, entity_id: i32) -> i32;
     fn host_client_rtt(player_id: i32) -> f32;
     fn host_client_jitter(player_id: i32) -> f32;
     fn host_set_view_delay(player_id: i32, delay_ms: f32);
@@ -207,6 +225,13 @@ unsafe extern "C" {
         ptr: *const u8,
         len: i32,
     ) -> i32;
+    fn host_backend_emit(
+        event_ptr: *const u8,
+        event_len: i32,
+        ptr: *const u8,
+        len: i32,
+    ) -> i32;
+    fn host_backend_connected() -> i32;
     fn host_allow_reconnection(player_id: i32, seconds: i32);
     fn host_physics_position(entity_id: i32, out_ptr: *mut f32) -> i32;
     fn host_physics3d_position(entity_id: i32, out_ptr: *mut f32) -> i32;
@@ -214,6 +239,7 @@ unsafe extern "C" {
     fn host_voice_set_mute(player_id: i32, muted: i32);
     fn host_voice_set_deafened(player_id: i32, deafened: i32);
     fn host_voice_set_peer_mute(listener_id: i32, speaker_id: i32, muted: i32);
+    fn host_auth_error(player_id: i32, code: i32, ptr: *const u8, len: i32);
 }
 
 #[cfg(all(not(target_arch = "wasm32"), not(test)))]
@@ -222,6 +248,7 @@ mod stubs {
     pub(super) unsafe fn host_broadcast(_: i32, _: *const u8, _: i32) {}
     pub(super) unsafe fn host_send_msg(_: i32, _: *const u8, _: i32, _: *const u8, _: i32) {}
     pub(super) unsafe fn host_emit_msg(_: *const u8, _: i32, _: *const u8, _: i32) {}
+    pub(super) unsafe fn host_emit_msg_except(_: i32, _: *const u8, _: i32, _: *const u8, _: i32) {}
     pub(super) unsafe fn host_sync_state(_: i32, _: *const u8, _: i32) {}
     pub(super) unsafe fn host_sync_timed(_: i32, _: u32, _: u32, _: i32, _: *const u8, _: i32) {}
     pub(super) unsafe fn raw_random_u32() -> u32 {
@@ -279,6 +306,19 @@ mod stubs {
     }
     pub(super) unsafe fn host_clock_ms() -> f64 {
         0.0
+    }
+    pub(super) unsafe fn host_set_metadata(_: *const u8, _: i32) {}
+    pub(super) unsafe fn host_set_private(_: i32) {}
+    pub(super) unsafe fn host_set_unlisted(_: i32) {}
+    pub(super) unsafe fn host_set_locked(_: i32) {}
+    pub(super) unsafe fn host_set_max_clients(_: i32) {}
+    pub(super) unsafe fn host_interest_set(_: i32, _: f32, _: f32) {}
+    pub(super) unsafe fn host_interest_observe(_: i32, _: f32, _: f32, _: f32) {}
+    pub(super) unsafe fn host_interest_budget(_: i32) {}
+    pub(super) unsafe fn host_view_add(_: i32, _: i32) {}
+    pub(super) unsafe fn host_view_remove(_: i32, _: i32) {}
+    pub(super) unsafe fn host_view_has(_: i32, _: i32) -> i32 {
+        0
     }
     pub(super) unsafe fn host_client_rtt(_: i32) -> f32 {
         0.0
@@ -420,6 +460,12 @@ mod stubs {
     pub(super) unsafe fn host_webhook(_: i32, _: *const u8, _: i32, _: *const u8, _: i32) -> i32 {
         0
     }
+    pub(super) unsafe fn host_backend_emit(_: *const u8, _: i32, _: *const u8, _: i32) -> i32 {
+        -1
+    }
+    pub(super) unsafe fn host_backend_connected() -> i32 {
+        0
+    }
     pub(super) unsafe fn host_allow_reconnection(_: i32, _: i32) {}
     pub(super) unsafe fn host_physics_position(_: i32, _: *mut f32) -> i32 {
         0
@@ -454,6 +500,7 @@ mod stubs {
     pub(super) unsafe fn host_voice_set_mute(_: i32, _: i32) {}
     pub(super) unsafe fn host_voice_set_deafened(_: i32, _: i32) {}
     pub(super) unsafe fn host_voice_set_peer_mute(_: i32, _: i32, _: i32) {}
+    pub(super) unsafe fn host_auth_error(_: i32, _: i32, _: *const u8, _: i32) {}
 }
 
 #[cfg(all(not(target_arch = "wasm32"), test))]
@@ -487,11 +534,15 @@ mod stubs {
         pub rewind_sweep: Option<(i32, [u32; 6])>,
         pub rewind_blast: Vec<[u32; 6]>,
         pub webhook_ok: bool,
+        pub backend_enabled: bool,
+        pub backend_connected: bool,
+        pub backend_rc: Option<i32>,
         // Recorded calls
         pub sent_to: Vec<(i32, bool, Vec<u8>)>,
         pub broadcasts: Vec<(bool, Vec<u8>)>,
         pub sent_msgs: Vec<(i32, String, Vec<u8>)>,
         pub emitted_msgs: Vec<(String, Vec<u8>)>,
+        pub emitted_msgs_except: Vec<(i32, String, Vec<u8>)>,
         pub synced_states: Vec<(bool, Vec<u8>)>,
         pub synced_timed: Vec<(i32, u32, u32, bool, Vec<u8>)>,
         pub kicked: Vec<i32>,
@@ -499,6 +550,8 @@ mod stubs {
         pub schemas: Vec<String>,
         pub reconnections: Vec<(i32, i32)>,
         pub webhooks: Vec<(i32, String, String)>,
+        pub backend_emits: Vec<(String, Vec<u8>)>,
+        pub auth_errors: Vec<(i32, i32, String)>,
         pub ops: Vec<String>,
     }
 
@@ -529,10 +582,14 @@ mod stubs {
                 rewind_sweep: None,
                 rewind_blast: Vec::new(),
                 webhook_ok: true,
+                backend_enabled: true,
+                backend_connected: true,
+                backend_rc: None,
                 sent_to: Vec::new(),
                 broadcasts: Vec::new(),
                 sent_msgs: Vec::new(),
                 emitted_msgs: Vec::new(),
+                emitted_msgs_except: Vec::new(),
                 synced_states: Vec::new(),
                 synced_timed: Vec::new(),
                 kicked: Vec::new(),
@@ -540,6 +597,8 @@ mod stubs {
                 schemas: Vec::new(),
                 reconnections: Vec::new(),
                 webhooks: Vec::new(),
+                backend_emits: Vec::new(),
+                auth_errors: Vec::new(),
                 ops: Vec::new(),
             }
         }
@@ -592,6 +651,17 @@ mod stubs {
         let kind = unsafe { slice_str(kptr, klen) };
         let bytes = unsafe { slice_bytes(ptr, len) };
         with_mock_host(|h| h.emitted_msgs.push((kind, bytes)));
+    }
+    pub(super) unsafe fn host_emit_msg_except(
+        except_pid: i32,
+        kptr: *const u8,
+        klen: i32,
+        ptr: *const u8,
+        len: i32,
+    ) {
+        let kind = unsafe { slice_str(kptr, klen) };
+        let bytes = unsafe { slice_bytes(ptr, len) };
+        with_mock_host(|h| h.emitted_msgs_except.push((except_pid, kind, bytes)));
     }
     pub(super) unsafe fn host_sync_state(rel: i32, ptr: *const u8, len: i32) {
         let bytes = unsafe { slice_bytes(ptr, len) };
@@ -758,6 +828,53 @@ mod stubs {
     }
     pub(super) unsafe fn host_clock_ms() -> f64 {
         with_mock_host(|h| h.clock_ms)
+    }
+    pub(super) unsafe fn host_set_metadata(ptr: *const u8, len: i32) {
+        let s = if !ptr.is_null() && len > 0 {
+            let bytes = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
+            String::from_utf8_lossy(bytes).into_owned()
+        } else {
+            String::new()
+        };
+        with_mock_host(|h| h.ops.push(format!("set_metadata:{s}")));
+    }
+    pub(super) unsafe fn host_set_private(private: i32) {
+        with_mock_host(|h| h.ops.push(format!("set_private:{private}")));
+    }
+    pub(super) unsafe fn host_set_unlisted(unlisted: i32) {
+        with_mock_host(|h| h.ops.push(format!("set_unlisted:{unlisted}")));
+    }
+    pub(super) unsafe fn host_set_locked(locked: i32) {
+        with_mock_host(|h| h.ops.push(format!("set_locked:{locked}")));
+    }
+    pub(super) unsafe fn host_set_max_clients(max_clients: i32) {
+        with_mock_host(|h| h.ops.push(format!("set_max_clients:{max_clients}")));
+    }
+    pub(super) unsafe fn host_interest_set(entity_id: i32, x: f32, y: f32) {
+        with_mock_host(|h| h.ops.push(format!("interest_set:{entity_id}:{x}:{y}")));
+    }
+    pub(super) unsafe fn host_interest_observe(player_id: i32, x: f32, y: f32, radius: f32) {
+        with_mock_host(|h| h.ops.push(format!("interest_observe:{player_id}:{x}:{y}:{radius}")));
+    }
+    pub(super) unsafe fn host_interest_budget(bytes: i32) {
+        with_mock_host(|h| h.ops.push(format!("interest_budget:{bytes}")));
+    }
+    pub(super) unsafe fn host_view_add(player_id: i32, entity_id: i32) {
+        with_mock_host(|h| h.ops.push(format!("view_add:{player_id}:{entity_id}")));
+    }
+    pub(super) unsafe fn host_view_remove(player_id: i32, entity_id: i32) {
+        with_mock_host(|h| h.ops.push(format!("view_remove:{player_id}:{entity_id}")));
+    }
+    pub(super) unsafe fn host_view_has(player_id: i32, entity_id: i32) -> i32 {
+        with_mock_host(|h| {
+            let add_pos = h.ops.iter().rposition(|o| o == &format!("view_add:{player_id}:{entity_id}"));
+            let rm_pos = h.ops.iter().rposition(|o| o == &format!("view_remove:{player_id}:{entity_id}"));
+            i32::from(match (add_pos, rm_pos) {
+                (Some(a), Some(r)) => a > r,
+                (Some(_), None) => true,
+                _ => false,
+            })
+        })
     }
     pub(super) unsafe fn host_client_rtt(_: i32) -> f32 {
         with_mock_host(|h| h.client_rtt)
@@ -970,6 +1087,36 @@ mod stubs {
             i32::from(h.webhook_ok)
         })
     }
+    pub(super) unsafe fn host_backend_emit(
+        eptr: *const u8,
+        elen: i32,
+        ptr: *const u8,
+        len: i32,
+    ) -> i32 {
+        let ev = unsafe { slice_str(eptr, elen) };
+        let data = unsafe { slice_bytes(ptr, len) };
+        with_mock_host(|h| {
+            if !h.backend_enabled {
+                return -1;
+            }
+            if let Some(rc) = h.backend_rc {
+                return rc;
+            }
+            if ev.is_empty() || ev.starts_with("room.") || ev.starts_with("backend.") {
+                return 0;
+            }
+            if ev.len() > engine_constants::wasm::MAX_BACKEND_EVENT
+                || data.len() > engine_constants::wasm::MAX_BACKEND_DATA
+            {
+                return -3;
+            }
+            h.backend_emits.push((ev, data));
+            1
+        })
+    }
+    pub(super) unsafe fn host_backend_connected() -> i32 {
+        with_mock_host(|h| i32::from(h.backend_connected))
+    }
     pub(super) unsafe fn host_allow_reconnection(pid: i32, secs: i32) {
         with_mock_host(|h| h.reconnections.push((pid, secs)));
     }
@@ -998,6 +1145,10 @@ mod stubs {
     }
     pub(super) unsafe fn host_voice_set_peer_mute(l: i32, s: i32, m: i32) {
         with_mock_host(|h| h.ops.push(format!("voice_peer_mute:{l}:{s}:{m}")));
+    }
+    pub(super) unsafe fn host_auth_error(pid: i32, code: i32, ptr: *const u8, len: i32) {
+        let msg = unsafe { slice_str(ptr, len) };
+        with_mock_host(|h| h.auth_errors.push((pid, code, msg)));
     }
 }
 
@@ -1040,6 +1191,20 @@ pub fn send_msg(player_id: i32, kind: &str, data: &[u8]) {
 pub fn emit_msg(kind: &str, data: &[u8]) {
     let k = kind.as_bytes();
     unsafe { host_emit_msg(k.as_ptr(), k.len() as i32, data.as_ptr(), data.len() as i32) };
+}
+
+#[inline]
+pub fn emit_msg_except(except_player_id: i32, kind: &str, data: &[u8]) {
+    let k = kind.as_bytes();
+    unsafe {
+        host_emit_msg_except(
+            except_player_id,
+            k.as_ptr(),
+            k.len() as i32,
+            data.as_ptr(),
+            data.len() as i32,
+        )
+    };
 }
 
 #[inline]
@@ -1225,6 +1390,62 @@ pub fn clock_ms() -> f64 {
 }
 
 #[inline]
+pub fn set_metadata(json: &str) {
+    unsafe { host_set_metadata(json.as_ptr(), json.len() as i32) };
+}
+
+#[inline]
+pub fn set_private(private: bool) {
+    unsafe { host_set_private(i32::from(private)) };
+}
+
+#[inline]
+pub fn set_unlisted(unlisted: bool) {
+    unsafe { host_set_unlisted(i32::from(unlisted)) };
+}
+
+#[inline]
+pub fn set_locked(locked: bool) {
+    unsafe { host_set_locked(i32::from(locked)) };
+}
+
+#[inline]
+pub fn set_max_clients(max_clients: i32) {
+    unsafe { host_set_max_clients(max_clients) };
+}
+
+#[inline]
+pub fn interest_set(entity_id: i32, x: f32, y: f32) {
+    unsafe { host_interest_set(entity_id, x, y) };
+}
+
+#[inline]
+pub fn interest_observe(player_id: i32, x: f32, y: f32, radius: f32) {
+    unsafe { host_interest_observe(player_id, x, y, radius) };
+}
+
+#[inline]
+pub fn interest_budget(bytes: i32) {
+    unsafe { host_interest_budget(bytes) };
+}
+
+#[inline]
+pub fn view_add(player_id: i32, entity_id: i32) {
+    unsafe { host_view_add(player_id, entity_id) };
+}
+
+#[inline]
+pub fn view_remove(player_id: i32, entity_id: i32) {
+    unsafe { host_view_remove(player_id, entity_id) };
+}
+
+#[inline]
+#[must_use]
+pub fn view_has(player_id: i32, entity_id: i32) -> bool {
+    unsafe { host_view_has(player_id, entity_id) != 0 }
+}
+
+#[inline]
 pub fn client_rtt(player_id: i32) -> f32 {
     unsafe { host_client_rtt(player_id) }
 }
@@ -1240,25 +1461,25 @@ pub fn set_view_delay(player_id: i32, delay_ms: f32) {
 }
 
 #[inline]
-pub fn rewind_record(entity_id: i32, x: f32, y: f32, z: f32) {
-    unsafe { host_rewind_record(entity_id, x, y, z) };
+pub fn rewind_record(entity_id: i32, pos: glam::Vec3) {
+    unsafe { host_rewind_record(entity_id, pos.x, pos.y, pos.z) };
 }
 
 #[inline]
-pub fn rewind_sample(entity_id: i32, target_tick: f32) -> Option<[f32; 3]> {
+pub fn rewind_sample(entity_id: i32, target_tick: f32) -> Option<glam::Vec3> {
     let mut out = [0.0f32; 3];
     if unsafe { host_rewind_sample(entity_id, target_tick, out.as_mut_ptr()) } != 0 {
-        Some(out)
+        Some(glam::Vec3::from_array(out))
     } else {
         None
     }
 }
 
 #[inline]
-pub fn rewind_at_rtt(entity_id: i32, player_id: i32, tick_rate: f32) -> Option<[f32; 3]> {
+pub fn rewind_at_rtt(entity_id: i32, player_id: i32, tick_rate: f32) -> Option<glam::Vec3> {
     let mut out = [0.0f32; 3];
     if unsafe { host_rewind_at_rtt(entity_id, player_id, tick_rate, out.as_mut_ptr()) } != 0 {
-        Some(out)
+        Some(glam::Vec3::from_array(out))
     } else {
         None
     }
@@ -1272,11 +1493,11 @@ pub fn rewind_remove(entity_id: i32) {
 /// A shape rays can hit, in the entity's own space.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum HitShape {
-    Sphere { center: [f32; 3], radius: f32 },
+    Sphere { center: glam::Vec3, radius: f32 },
     /// Aligned with the entity's axes.
-    Box { center: [f32; 3], half: [f32; 3] },
+    Box { center: glam::Vec3, half: glam::Vec3 },
     /// Everything within `radius` of the segment from `a` to `b`.
-    Capsule { a: [f32; 3], b: [f32; 3], radius: f32 },
+    Capsule { a: glam::Vec3, b: glam::Vec3, radius: f32 },
 }
 
 /// What a rewound ray struck.
@@ -1285,33 +1506,38 @@ pub struct RewindHit {
     pub entity_id: i32,
     pub part: i32,
     pub distance: f32,
-    pub point: [f32; 3],
+    pub point: glam::Vec3,
 }
 
 #[inline]
-pub fn rewind_record_pose(entity_id: i32, position: [f32; 3], rotation: [f32; 4]) {
-    let [x, y, z] = position;
-    let [qx, qy, qz, qw] = rotation;
-    unsafe { host_rewind_record_pose(entity_id, x, y, z, qx, qy, qz, qw) };
+pub fn rewind_record_pose(entity_id: i32, position: glam::Vec3, rotation: glam::Quat) {
+    unsafe {
+        host_rewind_record_pose(
+            entity_id,
+            position.x,
+            position.y,
+            position.z,
+            rotation.x,
+            rotation.y,
+            rotation.z,
+            rotation.w,
+        )
+    };
 }
 
 #[inline]
 pub fn add_hitbox(entity_id: i32, part: i32, shape: HitShape) {
     unsafe {
         match shape {
-            HitShape::Sphere {
-                center: [x, y, z],
-                radius,
-            } => host_hitbox_sphere(entity_id, part, x, y, z, radius),
-            HitShape::Box {
-                center: [x, y, z],
-                half: [hx, hy, hz],
-            } => host_hitbox_box(entity_id, part, x, y, z, hx, hy, hz),
-            HitShape::Capsule {
-                a: [ax, ay, az],
-                b: [bx, by, bz],
-                radius,
-            } => host_hitbox_capsule(entity_id, part, ax, ay, az, bx, by, bz, radius),
+            HitShape::Sphere { center, radius } => {
+                host_hitbox_sphere(entity_id, part, center.x, center.y, center.z, radius)
+            }
+            HitShape::Box { center, half } => host_hitbox_box(
+                entity_id, part, center.x, center.y, center.z, half.x, half.y, half.z,
+            ),
+            HitShape::Capsule { a, b, radius } => {
+                host_hitbox_capsule(entity_id, part, a.x, a.y, a.z, b.x, b.y, b.z, radius)
+            }
         }
     }
 }
@@ -1325,23 +1551,21 @@ pub fn clear_hitboxes(entity_id: i32) {
 /// now), passing through entity `ignore`.
 pub fn rewind_raycast(
     shooter: i32,
-    origin: [f32; 3],
-    direction: [f32; 3],
+    origin: glam::Vec3,
+    direction: glam::Vec3,
     max_distance: f32,
     ignore: i32,
 ) -> Option<RewindHit> {
-    let [ox, oy, oz] = origin;
-    let [dx, dy, dz] = direction;
     let mut out = [0u32; 6];
     let hit = unsafe {
         host_rewind_raycast(
             shooter,
-            ox,
-            oy,
-            oz,
-            dx,
-            dy,
-            dz,
+            origin.x,
+            origin.y,
+            origin.z,
+            direction.x,
+            direction.y,
+            direction.z,
             max_distance,
             ignore,
             out.as_mut_ptr(),
@@ -1351,7 +1575,11 @@ pub fn rewind_raycast(
         entity_id: out[0] as i32,
         part: out[1] as i32,
         distance: f32::from_bits(out[2]),
-        point: [out[3], out[4], out[5]].map(f32::from_bits),
+        point: glam::Vec3::new(
+            f32::from_bits(out[3]),
+            f32::from_bits(out[4]),
+            f32::from_bits(out[5]),
+        ),
     })
 }
 
@@ -1360,7 +1588,7 @@ pub fn rewind_raycast(
 pub enum Impact {
     Entity(RewindHit),
     /// The distance travelled and where the ray, or the ball's centre, then is.
-    Wall { distance: f32, point: [f32; 3] },
+    Wall { distance: f32, point: glam::Vec3 },
 }
 
 fn hit_from(record: &[u32]) -> RewindHit {
@@ -1368,7 +1596,11 @@ fn hit_from(record: &[u32]) -> RewindHit {
         entity_id: record[0] as i32,
         part: record[1] as i32,
         distance: f32::from_bits(record[2]),
-        point: [record[3], record[4], record[5]].map(f32::from_bits),
+        point: glam::Vec3::new(
+            f32::from_bits(record[3]),
+            f32::from_bits(record[4]),
+            f32::from_bits(record[5]),
+        ),
     }
 }
 
@@ -1377,24 +1609,22 @@ fn hit_from(record: &[u32]) -> RewindHit {
 /// with shooter `0`.
 pub fn rewind_sweep(
     shooter: i32,
-    origin: [f32; 3],
-    direction: [f32; 3],
+    origin: glam::Vec3,
+    direction: glam::Vec3,
     max_distance: f32,
     radius: f32,
     ignore: i32,
 ) -> Option<Impact> {
-    let [ox, oy, oz] = origin;
-    let [dx, dy, dz] = direction;
     let mut out = [0u32; 7];
     let kind = unsafe {
         host_rewind_sweep(
             shooter,
-            ox,
-            oy,
-            oz,
-            dx,
-            dy,
-            dz,
+            origin.x,
+            origin.y,
+            origin.z,
+            direction.x,
+            direction.y,
+            direction.z,
             max_distance,
             radius,
             ignore,
@@ -1420,19 +1650,18 @@ pub use engine_constants::sdk::MAX_BLAST_HITS;
 /// wall are spared.
 pub fn rewind_blast(
     shooter: i32,
-    center: [f32; 3],
+    center: glam::Vec3,
     radius: f32,
     ignore: i32,
     walls_shield: bool,
 ) -> Vec<RewindHit> {
-    let [x, y, z] = center;
     let mut out = vec![0u32; MAX_BLAST_HITS * 6];
     let count = unsafe {
         host_rewind_blast(
             shooter,
-            x,
-            y,
-            z,
+            center.x,
+            center.y,
+            center.z,
             radius,
             ignore,
             walls_shield as i32,
@@ -1447,23 +1676,19 @@ pub fn rewind_blast(
 
 /// A wall that stops rays, projectiles and blasts, placed in the world. A box is
 /// turned by `rotation` (a quaternion) about its centre; other shapes ignore it.
-pub fn add_wall(shape: HitShape, rotation: [f32; 4]) {
-    let [qx, qy, qz, qw] = rotation;
+pub fn add_wall(shape: HitShape, rotation: glam::Quat) {
     unsafe {
         match shape {
-            HitShape::Sphere {
-                center: [x, y, z],
-                radius,
-            } => host_wall_sphere(x, y, z, radius),
-            HitShape::Box {
-                center: [x, y, z],
-                half: [hx, hy, hz],
-            } => host_wall_box(x, y, z, hx, hy, hz, qx, qy, qz, qw),
-            HitShape::Capsule {
-                a: [ax, ay, az],
-                b: [bx, by, bz],
-                radius,
-            } => host_wall_capsule(ax, ay, az, bx, by, bz, radius),
+            HitShape::Sphere { center, radius } => {
+                host_wall_sphere(center.x, center.y, center.z, radius)
+            }
+            HitShape::Box { center, half } => host_wall_box(
+                center.x, center.y, center.z, half.x, half.y, half.z, rotation.x, rotation.y,
+                rotation.z, rotation.w,
+            ),
+            HitShape::Capsule { a, b, radius } => {
+                host_wall_capsule(a.x, a.y, a.z, b.x, b.y, b.z, radius)
+            }
         }
     }
 }
@@ -1562,5 +1787,51 @@ pub fn webhook(request_id: i32, event: &str, data: &str) -> bool {
             data.as_ptr(),
             data.len() as i32,
         ) != 0
+    }
+}
+
+/// Queue a backend WebSocket event with pre-encoded payload bytes.
+pub fn backend_emit_bytes(event: &str, data: &[u8]) -> Result<(), crate::ctx::EmitError> {
+    let rc = unsafe {
+        host_backend_emit(
+            event.as_ptr(),
+            event.len() as i32,
+            data.as_ptr(),
+            data.len() as i32,
+        )
+    };
+    match rc {
+        1 => Ok(()),
+        -1 => Err(crate::ctx::EmitError::Disabled),
+        -2 => Err(crate::ctx::EmitError::QueueFull),
+        -3 => Err(crate::ctx::EmitError::TooLarge),
+        _ => Err(crate::ctx::EmitError::BadEvent),
+    }
+}
+
+/// True while the host reports the backend WebSocket as connected.
+pub fn backend_connected() -> bool {
+    unsafe { host_backend_connected() != 0 }
+}
+
+/// Report a structured [`AuthError`](crate::AuthError) from `#[game_room]`'s `on_auth` wrapper.
+#[doc(hidden)]
+#[inline]
+pub fn report_auth_error(player_id: i32, code: i32, message: &str) {
+    let bytes = message.as_bytes();
+    unsafe { host_auth_error(player_id, code, bytes.as_ptr(), bytes.len() as i32) };
+}
+
+/// Reclaim a guest buffer previously allocated by the WASM `alloc` export.
+///
+/// # Safety
+/// `ptr` and `len` must originate from a matching `alloc(len)` call and not be aliased.
+#[doc(hidden)]
+#[inline]
+pub unsafe fn take_guest_buf(ptr: i32, len: i32) -> Vec<u8> {
+    if ptr != 0 && len > 0 {
+        unsafe { Vec::from_raw_parts(ptr as *mut u8, len as usize, len as usize) }
+    } else {
+        Vec::new()
     }
 }

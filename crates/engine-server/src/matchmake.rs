@@ -429,6 +429,12 @@ impl MatchmakeState {
         })
     }
 
+    fn variant_def(&self, kind: &str) -> Option<&RoomVariantDef> {
+        self.room_types
+            .get(kind)
+            .or_else(|| self.room_types.get("default"))
+    }
+
     /// Seat the player in the first matching room of `kind`, if any.
     fn join_existing(
         &self,
@@ -437,7 +443,7 @@ impl MatchmakeState {
         data: &Arc<str>,
         now_ms: u64,
     ) -> Option<SeatReservation> {
-        let def = self.room_types.get(kind);
+        let def = self.variant_def(kind);
         let mut candidates = self
             .rooms
             .matchable_rooms(kind, &filter_values(def, options));
@@ -463,7 +469,7 @@ impl MatchmakeState {
                 "room creation rate exceeded",
             ));
         }
-        let def = self.room_types.get(kind);
+        let def = self.variant_def(kind);
         // Server-defined options win over what the client asked for.
         let mut room_options = options.clone();
         if let Some(def) = def {

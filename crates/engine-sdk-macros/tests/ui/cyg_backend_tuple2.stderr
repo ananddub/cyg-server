@@ -1,0 +1,7 @@
+error: CygBackend tuple variants with more than 1 field are not supported; use named fields
+ --> tests/ui/cyg_backend_tuple2.rs:3:10
+  |
+3 | #[derive(CygBackend)]
+  |          ^^^^^^^^^^
+  |
+  = note: this error originates in the derive macro `CygBackend` (in Nightly builds, run with -Z macro-backtrace for more info)

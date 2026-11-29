@@ -20,6 +20,11 @@ pub enum EntityValue {
     Str(SmolStr),
     /// Id of a nested entity or collection.
     Ref(i32),
+    I64(i64),
+    U64(u64),
+    F64(f64),
+    Vec2([f32; 2]),
+    Vec3([f32; 3]),
 }
 
 impl EntityValue {
@@ -31,6 +36,11 @@ impl EntityValue {
             Self::Bool(_) => kind::BOOL,
             Self::Str(_) => kind::STR,
             Self::Ref(_) => kind::REF,
+            Self::I64(_) => kind::I64,
+            Self::U64(_) => kind::U64,
+            Self::F64(_) => kind::F64,
+            Self::Vec2(_) => kind::VEC2,
+            Self::Vec3(_) => kind::VEC3,
         }
     }
 
@@ -41,6 +51,18 @@ impl EntityValue {
             Self::F32(v) => out.put_f32_le(*v),
             Self::Bool(v) => out.put_u8(u8::from(*v)),
             Self::Str(s) => write_str(out, s),
+            Self::I64(v) => out.put_i64_le(*v),
+            Self::U64(v) => out.put_u64_le(*v),
+            Self::F64(v) => out.put_f64_le(*v),
+            Self::Vec2([x, y]) => {
+                out.put_f32_le(*x);
+                out.put_f32_le(*y);
+            }
+            Self::Vec3([x, y, z]) => {
+                out.put_f32_le(*x);
+                out.put_f32_le(*y);
+                out.put_f32_le(*z);
+            }
         }
     }
 }

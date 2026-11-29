@@ -1,0 +1,18 @@
+error[E0599]: no method named `on_backend` found for mutable reference `&mut Room` in the current scope
+  --> tests/ui/game_room_missing_on_backend.rs:11:1
+   |
+11 | #[game_room(backend = Msg)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this error originates in the attribute macro `game_room` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0599]: no associated function or constant named `on_backend` found for struct `Room` in the current scope
+  --> tests/ui/game_room_missing_on_backend.rs:11:1
+   |
+ 9 | struct Room;
+   | ----------- associated function or constant `on_backend` not found for this struct
+10 |
+11 | #[game_room(backend = Msg)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ associated function or constant not found in `Room`
+   |
+   = note: this error originates in the attribute macro `game_room` (in Nightly builds, run with -Z macro-backtrace for more info)

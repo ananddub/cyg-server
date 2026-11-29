@@ -1,3 +1,5 @@
+use glam::{Vec2, Vec3};
+
 use crate::abi::{
     RayHit, physics_raycast, physics_spawn_body, physics_step, physics3d_raycast,
     physics3d_spawn_body, physics3d_step,
@@ -8,8 +10,8 @@ pub struct Physics2dCtx;
 
 impl Physics2dCtx {
     #[inline]
-    pub fn ball(&self, id: i32, kind: i32, x: f32, y: f32, r: f32) -> bool {
-        physics_spawn_body(id, kind, x, y, r)
+    pub fn ball(&self, id: i32, kind: i32, pos: Vec2, r: f32) -> bool {
+        physics_spawn_body(id, kind, pos.x, pos.y, r)
     }
 
     #[inline]
@@ -18,13 +20,13 @@ impl Physics2dCtx {
     }
 
     #[inline]
-    pub fn position(&self, id: i32) -> Option<[f32; 2]> {
-        crate::abi::physics_position(id)
+    pub fn position(&self, id: i32) -> Option<Vec2> {
+        crate::abi::physics_position(id).map(Vec2::from_array)
     }
 
     #[inline]
-    pub fn ray(&self, ox: f32, oy: f32, dx: f32, dy: f32, max: f32) -> RayHit {
-        physics_raycast(ox, oy, dx, dy, max)
+    pub fn ray(&self, origin: Vec2, dir: Vec2, max: f32) -> RayHit {
+        physics_raycast(origin.x, origin.y, dir.x, dir.y, max)
     }
 }
 
@@ -33,8 +35,8 @@ pub struct Physics3dCtx;
 
 impl Physics3dCtx {
     #[inline]
-    pub fn ball(&self, id: i32, kind: i32, x: f32, y: f32, z: f32, r: f32) -> bool {
-        physics3d_spawn_body(id, kind, x, y, z, r)
+    pub fn ball(&self, id: i32, kind: i32, pos: Vec3, r: f32) -> bool {
+        physics3d_spawn_body(id, kind, pos.x, pos.y, pos.z, r)
     }
 
     #[inline]
@@ -43,21 +45,12 @@ impl Physics3dCtx {
     }
 
     #[inline]
-    pub fn position(&self, id: i32) -> Option<[f32; 3]> {
-        crate::abi::physics3d_position(id)
+    pub fn position(&self, id: i32) -> Option<Vec3> {
+        crate::abi::physics3d_position(id).map(Vec3::from_array)
     }
 
     #[inline]
-    pub fn ray(
-        &self,
-        ox: f32,
-        oy: f32,
-        oz: f32,
-        dx: f32,
-        dy: f32,
-        dz: f32,
-        max: f32,
-    ) -> RayHit {
-        physics3d_raycast(ox, oy, oz, dx, dy, dz, max)
+    pub fn ray(&self, origin: Vec3, dir: Vec3, max: f32) -> RayHit {
+        physics3d_raycast(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, max)
     }
 }

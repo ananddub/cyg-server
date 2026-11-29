@@ -1,0 +1,5 @@
+error: unknown #[game_room] option `bogus` (expected filter_by, sort_by, max_clients, msg, input, backend, manual_sync)
+ --> tests/ui/game_room_unknown_opt.rs:6:13
+  |
+6 | #[game_room(bogus = 1)]
+  |             ^^^^^

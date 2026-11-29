@@ -21,6 +21,15 @@ pub const MAX_WEBHOOK_DATA: usize = 64 * 1024;
 /// Maximum length of webhook event name string.
 pub const MAX_WEBHOOK_EVENT: usize = 128;
 
+/// Maximum number of pending backend WS events per WASM room per tick.
+pub const MAX_PENDING_BACKEND: usize = 256;
+
+/// Maximum payload size for a single backend WS event from WASM guest.
+pub const MAX_BACKEND_DATA: usize = 64 * 1024;
+
+/// Maximum length of backend WS event name string.
+pub const MAX_BACKEND_EVENT: usize = 128;
+
 /// Maximum chunk size allowed for reading guest memory.
 pub const MAX_GUEST_READ: usize = 1024 * 1024;
 

@@ -213,6 +213,11 @@ impl MioWsConn {
 
     /// Drain all available WebSocket binary/text payloads via callback without allocating a `Vec`.
     pub fn drain_messages_with(&mut self, mut on_msg: impl FnMut(&[u8])) {
+        self.drain_messages_bytes_with(|b| on_msg(&b));
+    }
+
+    /// Drain all available WebSocket binary/text payloads as zero-copy [`Bytes`].
+    pub fn drain_messages_bytes_with(&mut self, mut on_msg: impl FnMut(Bytes)) {
         if !self.poll_handshake() {
             return;
         }
@@ -223,8 +228,8 @@ impl MioWsConn {
             let message = ws.read();
             self.activity |= message.is_ok();
             match message {
-                Ok(Message::Binary(b)) => on_msg(&b),
-                Ok(Message::Text(t)) => on_msg(t.as_bytes()),
+                Ok(Message::Binary(b)) => on_msg(b),
+                Ok(Message::Text(t)) => on_msg(t.into()),
                 Ok(Message::Pong(payload)) => {
                     // Unrequested and outdated pongs measure nothing.
                     if self.probe.is_some_and(|n| payload[..] == n.to_le_bytes()) {

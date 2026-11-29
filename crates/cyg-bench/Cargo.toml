@@ -10,16 +10,26 @@ criterion = { version = "0.5", features = ["html_reports"] }
 cyg-client = { path = "../cyg-client" }
 engine-bus = { path = "../engine-bus" }
 engine-config = { path = "../engine-config" }
+engine-constants = { path = "../engine-constants" }
+engine-signaling = { path = "../engine-signaling" }
 engine-core = { path = "../engine-core" }
 engine-manager = { path = "../engine-manager" }
 engine-nav = { path = "../engine-nav" }
+engine-net = { path = "../engine-net" }
 engine-physics = { path = "../engine-physics" }
 engine-spatial = { path = "../engine-spatial" }
 engine-schema = { path = "../engine-schema" }
+engine-sdk = { path = "../engine-sdk" }
 engine-voice = { path = "../engine-voice" }
 engine-wasm = { path = "../engine-wasm" }
-engine-webrtc-protocol = { path = "../engine-webrtc-protocol" }
+engine-webrtc-protocol = { path = "../engine-webrtc-protocol", features = ["secure"] }
 glam = "0.32"
+polyanya = "0.16"
+smol_str = "0.3"
+serde_json = "1"
+glam30 = { package = "glam", version = "0.30" }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt"] }
 
 [[bench]]
 name = "sdk_client"
@@ -63,4 +73,32 @@ harness = false
 
 [[bench]]
 name = "view"
+harness = false
+
+[[bench]]
+name = "sdk"
+harness = false
+
+[[bench]]
+name = "schema"
+harness = false
+
+[[bench]]
+name = "client_types"
+harness = false
+
+[[bench]]
+name = "client_ffi"
+harness = false
+
+[[bench]]
+name = "net"
+harness = false
+
+[[bench]]
+name = "signaling"
+harness = false
+
+[[bench]]
+name = "config"
 harness = false

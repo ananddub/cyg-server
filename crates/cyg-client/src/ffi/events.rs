@@ -32,6 +32,8 @@ pub const EVENT_SPAWN_REMOVED: i32 = 17;
 pub const EVENT_PREDICTED_EVENT_CONFIRMED: i32 = 18;
 /// `out_a` holds `channel_id`, `out_b` holds `key as u32`.
 pub const EVENT_PREDICTED_EVENT_REJECTED: i32 = 19;
+/// `out_a` holds `code as u32`, `out_data` holds the UTF-8 reason message.
+pub const EVENT_AUTH_ERROR: i32 = 20;
 /// An output buffer is too small. The event stays queued and the length
 /// out-parameters hold the negated sizes required.
 pub const EVENT_BUFFER_TOO_SMALL: i32 = -2;
@@ -72,6 +74,7 @@ pub unsafe extern "C" fn cyg_client_pop_event(
         Some(ClientEvent::Voice {
             speaker, payload, ..
         }) => (speaker.len(), payload.len()),
+        Some(ClientEvent::AuthError { message, .. }) => (0, message.len()),
         Some(_) => (0, 0),
     };
     // A null pointer means the caller does not want that part.
@@ -164,6 +167,16 @@ pub unsafe extern "C" fn cyg_client_pop_event(
                 unsafe { *out_a = code };
             }
             EVENT_ATTEMPT_FAILED
+        }
+        ClientEvent::AuthError { code, message } => {
+            if !out_a.is_null() {
+                unsafe { *out_a = code as u32 };
+            }
+            let d_res = unsafe { write_out(out_data_ptr, out_data_cap, message.as_bytes()) };
+            if !out_data_len.is_null() {
+                unsafe { *out_data_len = d_res };
+            }
+            EVENT_AUTH_ERROR
         }
         ClientEvent::Left { code } => {
             if !out_a.is_null() {

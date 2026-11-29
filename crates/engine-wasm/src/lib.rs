@@ -8,7 +8,7 @@ pub mod state;
 pub mod sync;
 
 pub use error::WasmError;
-pub use room::WasmRoom;
+pub use room::{AuthRefusal, WasmRoom};
 pub use runtime::WasmRuntime;
 pub use engine_webrtc_protocol::state::tag::SYNC_END as TAG_SYNC_END;
 pub use sync::{EntityVal, MAX_ENTITY_FIELDS, SyncState};

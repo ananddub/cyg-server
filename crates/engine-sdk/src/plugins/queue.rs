@@ -1,6 +1,6 @@
 //! Matchmaking queue room: groups waiting players by `max_players` or `max_wait_ticks`.
 
-use crate::{GameRoom, RoomContext};
+use crate::{Client, GameRoom, RoomContext};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuedPlayer {
@@ -108,7 +108,10 @@ impl QueueRoom {
 }
 
 impl GameRoom for QueueRoom {
-    fn on_join(&mut self, _ctx: &RoomContext, player_id: i32) {
+    type Options = ();
+
+    fn on_join(&mut self, _ctx: &RoomContext, client: Client, _options: ()) {
+        let player_id = client.id();
         if !self.queue.iter().any(|q| q.player_id == player_id) {
             self.queue.push(QueuedPlayer {
                 player_id,
@@ -131,7 +134,8 @@ impl GameRoom for QueueRoom {
         }
     }
 
-    fn on_leave(&mut self, _ctx: &RoomContext, player_id: i32) {
+    fn on_leave(&mut self, _ctx: &RoomContext, client: Client, _consented: bool) {
+        let player_id = client.id();
         self.queue.retain(|q| q.player_id != player_id);
     }
 }

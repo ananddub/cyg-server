@@ -91,6 +91,9 @@ impl<const K: usize> AoiTracker<K> {
                 out.left.push(old_id);
             }
         }
+        out.entered.sort_unstable();
+        out.stayed.sort_unstable();
+        out.left.sort_unstable();
 
         std::mem::swap(prev, &mut self.scratch_exit);
     }

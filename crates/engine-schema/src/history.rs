@@ -144,6 +144,10 @@ impl SnapshotHistory {
                     }
                     out.spawned.push(EntityPatch { entity_id, patches });
                 }
+                out.spawned.sort_unstable_by_key(|e| e.entity_id);
+                for ent in &mut out.spawned {
+                    ent.patches.sort_unstable_by_key(|p| p.field_idx);
+                }
                 false
             }
             Some(base) => {
@@ -155,6 +159,7 @@ impl SnapshotHistory {
                         out.despawned.push(entity_id);
                     }
                 }
+                out.despawned.sort_unstable();
 
                 // 2. Spawned: in target but not in base
                 for (&entity_id, target_fields) in &target.entities {
@@ -166,9 +171,11 @@ impl SnapshotHistory {
                                 op: PatchOp::Set(val.clone()),
                             });
                         }
+                        patches.sort_unstable_by_key(|p| p.field_idx);
                         out.spawned.push(EntityPatch { entity_id, patches });
                     }
                 }
+                out.spawned.sort_unstable_by_key(|e| e.entity_id);
 
                 // 3. Updated: in both, check which fields changed
                 for (&entity_id, target_fields) in &target.entities {
@@ -187,10 +194,12 @@ impl SnapshotHistory {
                             }
                         }
                         if !patches.is_empty() {
+                            patches.sort_unstable_by_key(|p| p.field_idx);
                             out.updated.push(EntityPatch { entity_id, patches });
                         }
                     }
                 }
+                out.updated.sort_unstable_by_key(|e| e.entity_id);
 
                 true
             }

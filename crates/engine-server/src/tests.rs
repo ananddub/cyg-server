@@ -74,7 +74,11 @@ fn host_boot_bind_peer_tick_and_graceful_shutdown() {
         })
         .unwrap();
 
-    let player_id = reply_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let engine_bus::BindResult::Bound(player_id) =
+        reply_rx.recv_timeout(Duration::from_secs(2)).unwrap()
+    else {
+        panic!("expected Bound");
+    };
     assert_eq!(player_id, 1);
 
     host.bus.inputs.push(InputMsg {
@@ -277,7 +281,7 @@ fn live_reliable_udp_acks_and_deduplicates_inputs() {
 
     // Respond to BindPeer command and verify only 1 deduplicated input was pushed
     if let Ok(engine_bus::SimCommand::BindPeer { reply, .. }) = host.bus.commands.rx.try_recv() {
-        let _ = reply.send(99);
+        let _ = reply.send(engine_bus::BindResult::Bound(99));
     }
     // Note: net_pump calls ensure_bound on each packet; since we sent 2 packets before replying,
     // at most 1st was dropped by BindPeer or deduplicated after Ack. Either way <= 1 input!
@@ -401,8 +405,8 @@ fn builtin_relay_queue_and_lobby_rooms_work_without_wasm() {
             reply: r2,
         })
         .unwrap();
-    assert!(rx1.recv().unwrap() > 0);
-    assert!(rx2.recv().unwrap() > 0);
+    assert!(matches!(rx1.recv().unwrap(), engine_bus::BindResult::Bound(id) if id > 0));
+    assert!(matches!(rx2.recv().unwrap(), engine_bus::BindResult::Bound(id) if id > 0));
 
     let deadline = Instant::now() + Duration::from_secs(1);
     let mut matched = Vec::new();
@@ -436,7 +440,7 @@ fn builtin_relay_queue_and_lobby_rooms_work_without_wasm() {
             reply: r3,
         })
         .unwrap();
-    assert!(rx3.recv().unwrap() > 0);
+    assert!(matches!(rx3.recv().unwrap(), engine_bus::BindResult::Bound(id) if id > 0));
 
     let lobby_snap = host
         .bus

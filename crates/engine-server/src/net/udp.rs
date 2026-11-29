@@ -171,7 +171,7 @@ fn handle_frame(
             };
             let reorder = entry.reorder.get_or_insert_with(Default::default);
             for packet in reorder.push(hdr.seq, Bytes::copy_from_slice(pkt), now_ms) {
-                handle_data(state, key, &packet, now_ms, default_room, bus, rooms);
+                handle_data_bytes(state, key, packet, now_ms, default_room, bus, rooms);
             }
             return;
         }
@@ -198,11 +198,36 @@ fn handle_data(
         };
         let asm = entry.frag_assembler.get_or_insert_with(Default::default);
         if let Ok(Some(full)) = asm.push(payload, now_ms) {
-            handle_message(state, key, &full, now_ms, default_room, bus, rooms);
+            deliver_datagram_bytes(state, key, full, now_ms, default_room, bus, rooms, Via::NativeUdp);
         }
         return;
     }
     handle_message(state, key, pkt, now_ms, default_room, bus, rooms);
+}
+
+/// Pass on a [`Bytes`]-backed data frame zero-copy, assembling fragments if needed.
+fn handle_data_bytes(
+    state: &mut NetState,
+    key: PeerKey,
+    pkt: Bytes,
+    now_ms: u64,
+    default_room: &str,
+    bus: &Bus,
+    rooms: Option<&RoomRegistry>,
+) {
+    if let Ok((hdr, payload)) = decode_frame(&pkt)
+        && hdr.frame_flags().contains(FrameFlags::FRAGMENTED)
+    {
+        let Some(entry) = state.peers.get_mut(key) else {
+            return;
+        };
+        let asm = entry.frag_assembler.get_or_insert_with(Default::default);
+        if let Ok(Some(full)) = asm.push(payload, now_ms) {
+            deliver_datagram_bytes(state, key, full, now_ms, default_room, bus, rooms, Via::NativeUdp);
+        }
+        return;
+    }
+    deliver_datagram_bytes(state, key, pkt, now_ms, default_room, bus, rooms, Via::NativeUdp);
 }
 
 fn send_to(
@@ -300,6 +325,32 @@ pub(crate) fn deliver_datagram(
         return;
     }
     state.deliver(key, bus, default_room, via, raw, now_ms);
+}
+
+pub(crate) fn deliver_datagram_bytes(
+    state: &mut NetState,
+    key: PeerKey,
+    raw: Bytes,
+    now_ms: u64,
+    default_room: &str,
+    bus: &Bus,
+    rooms: Option<&RoomRegistry>,
+    via: Via,
+) {
+    if let Ok((hdr, body)) = decode_frame(&raw)
+        && hdr.opcode == Opcode::Join as u8
+    {
+        let accepted = std::str::from_utf8(body).is_ok_and(|token| {
+            state.join_with_token(key, token, rooms, bus, default_room, now_ms)
+        });
+        if accepted {
+            state.ensure_bound(key, bus, default_room, now_ms);
+        } else if state.options.require_seat_ticket {
+            state.evict_peer(key, bus, None);
+        }
+        return;
+    }
+    state.deliver_bytes(key, bus, default_room, via, raw, now_ms);
 }
 
 fn handle_ack(

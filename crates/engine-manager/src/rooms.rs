@@ -1,4 +1,4 @@
-//! Concurrent room registry, seat reservations, hibernation, and idle reaping (`scc::HashMap` + `FxBuildHasher`).
+//! Concurrent room registry, seat reservations, hibernation, and idle reaping (`scc::HashMap` with default `RandomState`).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use engine_bus::RoomPhase;
 use engine_config::LifecycleConfig;
 use parking_lot::Mutex;
-use rustc_hash::FxBuildHasher;
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 
@@ -142,12 +141,12 @@ impl RoomMeta {
 }
 
 pub struct RoomRegistry {
-    rooms: scc::HashMap<RoomId, RoomMeta, FxBuildHasher>,
-    seats: scc::HashMap<SmolStr, SeatTicket, FxBuildHasher>,
+    rooms: scc::HashMap<RoomId, RoomMeta>,
+    seats: scc::HashMap<SmolStr, SeatTicket>,
     /// Seat tokens of disconnected players inside their reconnection window.
-    held: scc::HashMap<SmolStr, SeatTicket, FxBuildHasher>,
+    held: scc::HashMap<SmolStr, SeatTicket>,
     /// Join data of claimed tickets until the simulation seats the player.
-    claimed: scc::HashMap<SmolStr, SeatTicket, FxBuildHasher>,
+    claimed: scc::HashMap<SmolStr, SeatTicket>,
     listeners: Mutex<Vec<RoomEventListener>>,
     max_rooms: u32,
     count: AtomicUsize,
@@ -156,10 +155,10 @@ pub struct RoomRegistry {
 impl RoomRegistry {
     pub fn new(max_rooms: u32) -> Self {
         Self {
-            rooms: scc::HashMap::with_hasher(FxBuildHasher),
-            seats: scc::HashMap::with_hasher(FxBuildHasher),
-            held: scc::HashMap::with_hasher(FxBuildHasher),
-            claimed: scc::HashMap::with_hasher(FxBuildHasher),
+            rooms: scc::HashMap::new(),
+            seats: scc::HashMap::new(),
+            held: scc::HashMap::new(),
+            claimed: scc::HashMap::new(),
             listeners: Mutex::new(Vec::new()),
             max_rooms: max_rooms.max(1),
             count: AtomicUsize::new(0),
@@ -273,6 +272,7 @@ impl RoomRegistry {
             }
             true
         });
+        out.sort_by(|a, b| a.id.cmp(&b.id));
         out
     }
 
@@ -555,6 +555,7 @@ impl RoomRegistry {
             out.push(r.summary());
             true
         });
+        out.sort_by(|a, b| a.id.cmp(&b.id));
         out
     }
 

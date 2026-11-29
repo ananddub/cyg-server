@@ -49,6 +49,7 @@ pub const MAX_COMMANDS_PER_TICK: usize = 4;
 
 pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 pub const WEBHOOK_POLL_INTERVAL: Duration = Duration::from_millis(5);
+pub const BACKEND_POLL_INTERVAL: Duration = WEBHOOK_POLL_INTERVAL;
 pub const DEFAULT_GROUP_SIZE: usize = 2;
 pub const DEFAULT_MAX_WAIT_TICKS: u64 = 1280;
 pub const DEFAULT_MATCH_ROOM: &str = "match";

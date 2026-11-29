@@ -1,0 +1,7 @@
+error: CygBackend only supports enums
+ --> tests/ui/cyg_backend_on_struct.rs:4:1
+  |
+4 | / struct NotEnum {
+5 | |     a: u32,
+6 | | }
+  | |_^

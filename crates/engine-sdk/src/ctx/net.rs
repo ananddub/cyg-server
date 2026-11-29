@@ -2,8 +2,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::abi::{
-    broadcast, emit_msg, send_msg as host_send_msg, send_to, sync_state as host_sync_state,
-    sync_timed as host_sync_timed,
+    broadcast, emit_msg, emit_msg_except, send_msg as host_send_msg, send_to,
+    sync_state as host_sync_state, sync_timed as host_sync_timed,
 };
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -22,12 +22,20 @@ impl NetCtx {
 
     #[inline]
     pub fn broadcast(&self, data: &[u8]) {
-        broadcast(true, data);
+        let framed = crate::envelope::encode_message("broadcast", data);
+        broadcast(true, &framed);
     }
 
     #[inline]
     pub fn broadcast_fast(&self, data: &[u8]) {
-        broadcast(false, data);
+        let framed = crate::envelope::encode_message("broadcast", data);
+        broadcast(false, &framed);
+    }
+
+    /// Broadcast pre-framed envelope bytes without wrapping (`TAG_STATE`, etc.).
+    #[inline]
+    pub fn broadcast_raw(&self, reliable: bool, data: &[u8]) {
+        broadcast(reliable, data);
     }
 
     #[inline]
@@ -38,6 +46,11 @@ impl NetCtx {
     #[inline]
     pub fn emit(&self, kind: &str, data: &[u8]) {
         emit_msg(kind, data);
+    }
+
+    #[inline]
+    pub fn emit_except(&self, except_pid: i32, kind: &str, data: &[u8]) {
+        emit_msg_except(except_pid, kind, data);
     }
 
     #[inline]
@@ -60,6 +73,44 @@ impl NetCtx {
         }
     }
 
+    /// Send a typed enum message to one player without needing a string message kind.
+    #[inline]
+    pub fn send_enum<T: Serialize>(&self, pid: i32, msg: &T) {
+        self.send_typed(pid, "", msg);
+    }
+
+    /// Broadcast a typed enum message to all players without needing a string message kind.
+    #[inline]
+    pub fn emit_enum<T: Serialize>(&self, msg: &T) {
+        self.emit_typed("", msg);
+    }
+
+    /// Send a `#[derive(CygMessage)]` event to one specific client.
+    #[inline]
+    pub fn send_event<M: crate::CygMessage>(&self, client: crate::Client, event: &M) {
+        M::register();
+        self.msg(client.id(), event.event_name(), &event.encode_event_json());
+    }
+
+    /// Broadcast a `#[derive(CygMessage)]` event to all clients except `except`.
+    #[inline]
+    pub fn broadcast_except<M: crate::CygMessage>(&self, except: crate::Client, event: &M) {
+        M::register();
+        self.emit_except(except.id(), event.event_name(), &event.encode_event_json());
+    }
+
+    /// Send a byte-by-byte binary `#[derive(CygMessage)]` enum message to one client.
+    #[inline]
+    pub fn send_bin<M: crate::CygMessage>(&self, client: crate::Client, msg: &M) {
+        self.msg(client.id(), crate::messages::BIN_MSG_KIND, &msg.encode_bin());
+    }
+
+    /// Broadcast a byte-by-byte binary `#[derive(CygMessage)]` enum message to all clients.
+    #[inline]
+    pub fn broadcast_bin<M: crate::CygMessage>(&self, msg: &M) {
+        self.emit(crate::messages::BIN_MSG_KIND, &msg.encode_bin());
+    }
+
     #[inline]
     pub fn sync(&self, state: &[u8]) {
         host_sync_state(false, state);
@@ -73,6 +124,12 @@ impl NetCtx {
     #[inline]
     pub fn sync_timed(&self, pid: i32, s_now_ms: u32, input_seq: u32, reliable: bool, state: &[u8]) {
         host_sync_timed(pid, s_now_ms, input_seq, reliable, state);
+    }
+
+    /// Stamp a timed state frame with the host's current `clock_ms()` automatically.
+    #[inline]
+    pub fn sync_timed_now(&self, pid: i32, input_seq: u32, reliable: bool, state: &[u8]) {
+        host_sync_timed(pid, crate::abi::clock_ms() as u32, input_seq, reliable, state);
     }
 
     #[inline]
@@ -96,5 +153,24 @@ impl NetCtx {
     #[inline]
     pub fn decode<T: DeserializeOwned>(&self, data: &[u8]) -> Option<T> {
         postcard::from_bytes(data).ok()
+    }
+
+    /// Zero-copy unaligned read of a `bytemuck::Pod` input/command struct from raw bytes.
+    #[inline]
+    pub fn decode_pod<T: bytemuck::AnyBitPattern>(&self, data: &[u8]) -> Option<T> {
+        let size = core::mem::size_of::<T>();
+        (data.len() >= size).then(|| bytemuck::pod_read_unaligned(&data[..size]))
+    }
+
+    /// Zero-alloc send of a `bytemuck::NoUninit` struct directly from its stack bytes.
+    #[inline]
+    pub fn send_pod<T: bytemuck::NoUninit>(&self, pid: i32, reliable: bool, val: &T) {
+        send_to(pid, reliable, bytemuck::bytes_of(val));
+    }
+
+    /// Zero-alloc broadcast of a `bytemuck::NoUninit` struct directly from its stack bytes.
+    #[inline]
+    pub fn broadcast_pod<T: bytemuck::NoUninit>(&self, reliable: bool, val: &T) {
+        broadcast(reliable, bytemuck::bytes_of(val));
     }
 }

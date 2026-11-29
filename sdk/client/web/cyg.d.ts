@@ -26,13 +26,44 @@ export class ArrayView<V = any> extends Array<V> {
   onChange(cb: (value: V, index: number) => void): Unsubscribe;
 }
 
-export interface RoomState {
+export type EntityViewOf<T> = {
+  readonly id: number;
+  onChange(cb: (entity: EntityViewOf<T>) => void): Unsubscribe;
+  listen<K extends keyof T & string>(
+    field: K,
+    cb: (value: T[K], previous: T[K] | undefined) => void,
+    immediate?: boolean,
+  ): Unsubscribe;
+} & {
+  readonly [K in keyof T]: StateFieldView<T[K]>;
+};
+
+export type StateFieldView<F> =
+  0 extends 1 & F ? any :
+  F extends MapView<infer V> ? MapView<0 extends 1 & V ? any : V extends Record<string, any> ? EntityViewOf<V> : V> :
+  F extends ArrayView<infer V> ? ArrayView<0 extends 1 & V ? any : V extends Record<string, any> ? EntityViewOf<V> : V> :
+  F extends Record<string, any> ? EntityViewOf<F> :
+  F;
+
+export interface RoomStateBase<S = any> {
   readonly entities: EntityCollection;
-  readonly root: EntityView | undefined;
   getF32(entityId: number, field: string): number | undefined;
   getI32(entityId: number, field: string): number | undefined;
   getStr(entityId: number, field: string): string | undefined;
+  listen<K extends (0 extends 1 & S ? string : keyof S & string)>(
+    field: K,
+    cb: (
+      value: 0 extends 1 & S ? any : K extends keyof S ? S[K] : any,
+      previous: 0 extends 1 & S ? any : (K extends keyof S ? S[K] : any) | undefined,
+    ) => void,
+    immediate?: boolean,
+  ): Unsubscribe;
+  onChange(cb: (state: 0 extends 1 & S ? EntityView : EntityViewOf<S>) => void): Unsubscribe;
 }
+
+export type RoomState<S = any> = 0 extends 1 & S
+  ? RoomStateBase<any> & Record<string, any>
+  : RoomStateBase<S> & { readonly [K in keyof S]: StateFieldView<S[K]> };
 
 export interface ReconnectionOptions {
   enabled?: boolean;
@@ -83,12 +114,14 @@ export interface Prediction<S = Record<string, number>> {
   stop(): void;
 }
 
-export class Room {
+export class Room<S = any> {
   readonly name: string;
   readonly roomId: string;
   readonly sessionId: string;
   readonly reconnectionToken: string;
-  readonly state: RoomState;
+  readonly state: RoomState<S>;
+  /** Typed input encoder Proxy populated from `__input_schema` sent on join. */
+  readonly input: MessageCodec;
   /** The server's clock in milliseconds, once estimated. */
   readonly serverTime: number | undefined;
   /** The server's ticks a second, once seated. */
@@ -105,6 +138,16 @@ export class Room {
     /** `betweenTicks`: draw smoothly between commands, up to a tick later. */
     options?: { smoothing?: number; betweenTicks?: boolean },
   ): Prediction;
+  /** Predict the player's own entity using a shared Rust `#[predict_step]` WASM module. */
+  predictWasm(
+    entity: EntityView | number,
+    wasmUrlOrBytes: string | URL | Uint8Array | ArrayBuffer | WebAssembly.Module | WebAssembly.Instance,
+    options?: {
+      fields?: string | string[] | Record<string, InterpolationRule | true>;
+      smoothing?: number;
+      betweenTicks?: boolean;
+    },
+  ): Promise<Prediction>;
   /** Optimistically spawn a local entity and return its stable `localId`. */
   spawnPredict(options?: {
     kind?: number;
@@ -158,14 +201,18 @@ export class Room {
   readonly renderTime: number | undefined;
   /** A numeric field as it should be drawn at `time` (default: this frame). */
   sample(entity: EntityView | number, field: string, time?: number): number | undefined;
-  static create(name: string, ws: WebSocket | null, wasmUrlOrBytes?: string | URL | Uint8Array | ArrayBuffer): Promise<Room>;
+  static create<S = any>(name: string, ws: WebSocket | null, wasmUrlOrBytes?: string | URL | Uint8Array | ArrayBuffer): Promise<Room<S>>;
   onMessage(type: string, cb: (data: any, raw: Uint8Array) => void): Unsubscribe;
-  onStateChange(cb: (state: RoomState) => void): Unsubscribe;
+  onStateChange(cb: (state: RoomState<S>) => void): Unsubscribe;
   onTimedState(cb: (serverMs: number, inputSeq: number, payload: Uint8Array) => void): Unsubscribe;
-  onLeave(cb: (code: number) => void): void;
+  onLeave(cb: (code: number) => void): Unsubscribe;
   onDrop(cb: (code: number) => void): Unsubscribe;
   onReconnect(cb: () => void): Unsubscribe;
   send(type: string, data?: string | Uint8Array | Record<string, any>): void;
+  /** Send a byte-by-byte synced enum message built with `defineMessage`. */
+  sendEnum(bytes: Uint8Array | number[]): void;
+  /** Subscribe to byte-by-byte synced enum messages (`codec` from `defineMessage`, or a spec). */
+  onEnum<T = any>(codec: MessageCodec | MessageSpec, cb: (msg: T) => void): Unsubscribe;
   sendInput(bytes: Uint8Array, reliable?: boolean, tick?: number): void;
   ping(cb: (milliseconds: number) => void): void;
   /** This client tick's command (at most 128 bytes); its number, if sent. */
@@ -180,7 +227,7 @@ export class Room {
   pushRemoteSnapshot(entityId: number, serverMs: number, x: number, y: number, z?: number): void;
   sampleRemote(entityId: number, renderMs: number): [number, number, number] | null;
   handlePacket(bytes: Uint8Array): void;
-  reconnect(): Promise<Room>;
+  reconnect(): Promise<Room<S>>;
   /** Leave the room; `onLeave` then reports the close code. */
   leave(consented?: boolean): void;
 }
@@ -188,14 +235,31 @@ export class Room {
 /** Needs the wasm module: `await loadCygWasm()` first. */
 export function seatWsUrl(baseWsUrl: string, seat?: SeatReservation | null): string;
 
+export interface AuthError extends Error {
+  readonly code: number;
+}
+
 export class Client {
   readonly auth: { token: string | null };
   constructor(url: string, wasmUrlOrBytes?: string | URL | Uint8Array | ArrayBuffer, options?: ClientOptions);
-  joinOrCreate(roomName: string, options?: Record<string, any>): Promise<Room>;
-  create(roomName: string, options?: Record<string, any>): Promise<Room>;
-  join(roomName: string, options?: Record<string, any>): Promise<Room>;
-  joinById(roomId: string, options?: Record<string, any>): Promise<Room>;
+  joinOrCreate<S = any>(roomName: string, options?: Record<string, any>): Promise<Room<S>>;
+  create<S = any>(roomName: string, options?: Record<string, any>): Promise<Room<S>>;
+  join<S = any>(roomName: string, options?: Record<string, any>): Promise<Room<S>>;
+  joinById<S = any>(roomId: string, options?: Record<string, any>): Promise<Room<S>>;
   getAvailableRooms(type?: string): Promise<RoomListing[]>;
-  consumeSeatReservation(seat: SeatReservation): Promise<Room>;
-  reconnect(reconnectionToken: string): Promise<Room>;
+  consumeSeatReservation<S = any>(seat: SeatReservation): Promise<Room<S>>;
+  reconnect<S = any>(reconnectionToken: string): Promise<Room<S>>;
 }
+
+export type WireType =
+  | "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64"
+  | "f32" | "f64" | "bool" | "vec2" | "vec3" | "string";
+export type MessageSpec =
+  | Record<string, Array<[string, WireType]>>
+  | Array<[string, Array<[string, WireType]>]>;
+export type MessageCodec = {
+  [variant: string]: any;
+  decode(raw: Uint8Array | ArrayBuffer | number[]): ({ type: string } & Record<string, any>) | null;
+};
+export function defineMessage(spec: MessageSpec): MessageCodec;
+export function defineInput(spec: MessageSpec): MessageCodec;

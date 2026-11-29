@@ -1,6 +1,7 @@
 //! Authoritative game host, pinned simulation loop, pinned `mio` UDP pump, and watchdog.
 
 pub mod auth;
+pub mod backend_ws;
 #[cfg(test)]
 mod command_tests;
 mod commands;
@@ -25,7 +26,11 @@ where
 pub use net::{PacketKind, classify_packet, run_mio_udp_pump};
 
 #[cfg(test)]
+mod backend_ws_tests;
+#[cfg(test)]
 mod feature_tests;
+#[cfg(test)]
+mod flows_transport_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]

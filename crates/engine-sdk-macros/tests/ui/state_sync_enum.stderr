@@ -1,0 +1,8 @@
+error: StateSync only supports structs
+ --> tests/ui/state_sync_enum.rs:4:1
+  |
+4 | / enum BadState {
+5 | |     #[default]
+6 | |     Idle,
+7 | | }
+  | |_^

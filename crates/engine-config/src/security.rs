@@ -43,6 +43,19 @@ fn is_loopback_bind(addr: &str) -> bool {
     a == "127.0.0.1" || a == "localhost" || a == "::1"
 }
 
+fn is_loopback_ws_url(url: &str) -> bool {
+    let Some(rest) = url.trim().strip_prefix("ws://") else {
+        return false;
+    };
+    let host_port = rest.split('/').next().unwrap_or("");
+    let host = if let Some(h) = host_port.strip_prefix('[') {
+        h.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    is_loopback_bind(host)
+}
+
 fn is_weak_or_placeholder(secret: &str) -> bool {
     let s = secret.trim();
     s.len() < 16
@@ -79,6 +92,23 @@ pub fn audit_secrets(cfg: &GameConfig) -> Vec<SecretIssue> {
         issues.push(SecretIssue {
             field: "webhook.secret",
             reason: "placeholder or shorter than 16 chars on non-loopback bind",
+        });
+    }
+
+    if cfg.backend_ws.enabled() && is_weak_or_placeholder(&cfg.backend_ws.secret) {
+        issues.push(SecretIssue {
+            field: "backend_ws.secret",
+            reason: "placeholder or shorter than 16 chars on non-loopback bind",
+        });
+    }
+
+    if cfg.backend_ws.enabled()
+        && cfg.backend_ws.url.trim().starts_with("ws://")
+        && !is_loopback_ws_url(&cfg.backend_ws.url)
+    {
+        issues.push(SecretIssue {
+            field: "backend_ws.url",
+            reason: "plain ws:// to non-loopback host on non-loopback bind",
         });
     }
 

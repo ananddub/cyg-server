@@ -44,6 +44,11 @@ pub enum ClientEvent {
     AttemptFailed {
         code: u32,
     },
+    /// The room refused the join with a structured error code and message.
+    AuthError {
+        code: i32,
+        message: String,
+    },
     /// The room is over, or the server dropped the connection.
     Left {
         code: u32,

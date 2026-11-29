@@ -1,9 +1,15 @@
 //! CYG Game Server Guest SDK (`engine-sdk`) for building Core WASM rooms (`wasm32-unknown-unknown`).
 
+extern crate self as engine_sdk;
+
 pub mod abi;
+pub mod backend;
+pub mod client;
+pub mod clock;
+pub mod collections;
 pub mod ctx;
 pub mod envelope;
-pub mod macros;
+pub mod messages;
 pub mod plugins;
 pub mod room;
 pub mod state;
@@ -17,17 +23,33 @@ pub use abi::{
 };
 pub use engine_constants::wasm::WASM_ABI_VERSION;
 pub use bytemuck::{Pod, Zeroable, bytes_of, from_bytes};
+pub use backend::{BackendCodecError, CygBackend};
+pub use client::{Client, JoinOptions};
+pub use clock::{ClockCtx, RoomClock, TimerId};
+pub use collections::{ArraySchema, MapKey, MapSchema, MapValue, Nested};
+pub use engine_sdk_macros::{AutoSync, CygBackend, CygInput, CygMessage, StateSync, game_room};
 pub use ctx::{
-    NavCtx, NetCtx, Physics2dCtx, Physics3dCtx, RoomContext, Spatial2dCtx, Spatial3dCtx, VoiceCtx,
+    BackendCtx, EmitError, InterestCtx, NavCtx, NetCtx, Physics2dCtx, Physics3dCtx, RoomContext,
+    Spatial2dCtx, Spatial3dCtx, VoiceCtx,
 };
 pub use envelope::{Envelope, decode_envelope, encode_message, encode_state, encode_state_timed};
+pub use messages::{CygInput, CygMessage, message_descriptor, write_dts, write_state_views_ts};
 pub use plugins::{LobbyListing, LobbyRoom, PluginSet, QueueRoom, QueuedPlayer, RelayRoom, RoomPlugin};
+pub use glam::{self, Quat, Vec2, Vec3};
 pub use postcard;
-pub use room::GameRoom;
+#[doc(hidden)]
+pub use room::AutoSyncRoom;
+pub use room::{AuthError, GameRoom};
+pub use serde;
 pub use serde::{Deserialize, Serialize};
+pub use serde_json;
+#[doc(hidden)]
+pub use serde as __serde;
+#[doc(hidden)]
+pub use serde_json as __json;
 pub use state::{
-    MapTracker, OP_REMOVE, OP_UPSERT, SplitPatch, StateSync, StateTracker, SyncField,
-    schema_descriptor,
+    MapTracker, OP_REMOVE, OP_UPSERT, Private, PrivateMap, SplitPatch, StateSync, StateTracker,
+    StateView, SyncField, Syncable, schema_descriptor,
 };
 
 #[cfg(test)]

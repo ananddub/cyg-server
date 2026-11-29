@@ -127,7 +127,7 @@ pub(crate) fn handle_ws_token(
         state.evict_peer(key, bus, Some(poller));
         return;
     }
-    let mut msgs: smallvec::SmallVec<[Vec<u8>; 4]> = smallvec::SmallVec::new();
+    let mut msgs: smallvec::SmallVec<[bytes::Bytes; 4]> = smallvec::SmallVec::new();
     let closed = {
         let Some(entry) = state.peers.get_mut(key) else {
             return;
@@ -138,7 +138,7 @@ pub(crate) fn handle_ws_token(
         let Some(ref mut ws) = entry.ws else {
             return;
         };
-        ws.drain_messages_with(|b| msgs.push(b.to_vec()));
+        ws.drain_messages_bytes_with(|b| msgs.push(b));
         if ws.take_activity() {
             entry.last_seen = now_ms;
         }
@@ -149,7 +149,7 @@ pub(crate) fn handle_ws_token(
     };
     state.measure_websocket(key, bus, now_ms);
     for raw in msgs {
-        state.deliver(key, bus, default_room, Via::Browser, &raw, now_ms);
+        state.deliver_bytes(key, bus, default_room, Via::Browser, raw, now_ms);
     }
     if closed {
         state.evict_peer(key, bus, Some(poller));

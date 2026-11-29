@@ -20,8 +20,31 @@ pub use engine_constants::wasm::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboundDelta {
     pub target_player: Option<i32>,
+    pub except_player: Option<i32>,
     pub reliable: bool,
     pub data: Vec<u8>,
+}
+
+impl OutboundDelta {
+    #[inline]
+    pub fn to_player(target_player: Option<i32>, reliable: bool, data: Vec<u8>) -> Self {
+        Self {
+            target_player,
+            except_player: None,
+            reliable,
+            data,
+        }
+    }
+
+    #[inline]
+    pub fn except_player(except_player: i32, reliable: bool, data: Vec<u8>) -> Self {
+        Self {
+            target_player: None,
+            except_player: Some(except_player),
+            reliable,
+            data,
+        }
+    }
 }
 
 /// How the room asked to appear in matchmaking.
@@ -39,6 +62,8 @@ pub struct HostState {
     pub room_options: serde_json::Value,
     /// Per player: `{"options": {...}, "auth": {...} | null}`.
     pub join_data: FxHashMap<i32, serde_json::Value>,
+    /// Auth rejection `(code, message)` reported by `on_auth` for a `player_id`.
+    pub auth_errors: FxHashMap<i32, (i32, String)>,
     pub listing: ListingRequest,
     pub listing_changed: bool,
     pub webhooks_enabled: bool,
@@ -46,6 +71,10 @@ pub struct HostState {
     pub webhook_requests: Vec<(i32, String, String)>,
     /// Requests still waiting for a reply.
     pub webhooks_pending: usize,
+    pub backend_enabled: bool,
+    pub backend_connected: bool,
+    /// `(event, json_bytes)` not yet handed to the backend_ws dispatcher.
+    pub backend_out: Vec<(String, Vec<u8>)>,
     pub tick: i32,
     /// Length of a tick in seconds, as last run.
     pub tick_seconds: f32,
@@ -165,11 +194,15 @@ impl HostState {
             room_type: room_id.clone(),
             room_options: serde_json::Value::Null,
             join_data: FxHashMap::default(),
+            auth_errors: FxHashMap::default(),
             listing: ListingRequest::default(),
             listing_changed: false,
             webhooks_enabled: false,
             webhook_requests: Vec::new(),
             webhooks_pending: 0,
+            backend_enabled: false,
+            backend_connected: false,
+            backend_out: Vec::new(),
             room_id,
             tick: 0,
             tick_seconds: 1.0 / 60.0,

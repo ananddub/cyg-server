@@ -2,7 +2,35 @@ use super::*;
 use engine_bus::Bus;
 use engine_config::LifecycleConfig;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+#[test]
+fn list_rooms_is_sorted_by_id() {
+    let reg = RoomRegistry::new(16);
+    reg.create_room("z-room", "arena", 4, false, 1_000).unwrap();
+    reg.create_room("a-room", "arena", 4, false, 1_000).unwrap();
+    reg.create_room("m-room", "arena", 4, false, 1_000).unwrap();
+    let ids: Vec<String> = reg.list_rooms().into_iter().map(|r| r.id.to_string()).collect();
+    assert_eq!(ids, vec!["a-room", "m-room", "z-room"]);
+}
+
+#[test]
+fn room_registry_hash_dos_resistance_smoke() {
+    let n = 50_000u32;
+    let reg = RoomRegistry::new(n);
+    let start = Instant::now();
+    for i in 0..n {
+        // Adversarial same-prefix/same-suffix and structured keys
+        let id = format!("room-{:08x}-suffix", i.wrapping_mul(0x9E37_79B9));
+        reg.create_room(id, "duo", 4, false, 1_000).unwrap();
+    }
+    let elapsed = start.elapsed();
+    assert_eq!(reg.room_count(), n as usize);
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "inserting {n} rooms took {elapsed:?} (expected < 2s with RandomState)"
+    );
+}
 
 #[test]
 fn room_registry_lifecycle_seats_hibernation_and_reap() {

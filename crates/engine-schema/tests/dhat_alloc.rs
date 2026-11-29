@@ -3,10 +3,12 @@
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
+use engine_constants::MAX_SNAPSHOT_BYTES;
 use engine_schema::{
     DirtyMask, DynamicDeltaBatch, EntityPatch, FieldFlags, FieldPatch, PatchOp,
-    PriorityAccumulator, SchemaDescriptor, SchemaField, StateView, WireEncoder, WireKind,
-    WireMessage, WireValue, filter_batch_for_view_into,
+    PriorityAccumulator, SchemaDescriptor, SchemaField, SchemaError, StateView, WireEncoder,
+    WireKind, WireMessage, WireValue, decompress_snapshot, filter_batch_for_view_into,
+    partition_owner_fields_into,
 };
 
 #[test]
@@ -67,8 +69,21 @@ fn dhat_zero_alloc_hot_paths() {
         removed: Vec::with_capacity(16),
     };
 
-    // Warmup filter_batch_for_view_into so Vec capacities are pre-allocated
+    // Warmup filter_batch_for_view_into & partition_owner_fields_into so Vec capacities are pre-allocated
     filter_batch_for_view_into(&batch, &desc, &view, Some(1), &mut out_batch);
+    let mut part_pub = DynamicDeltaBatch {
+        tick: 0,
+        ack_seq: 0,
+        updated: Vec::with_capacity(100),
+        removed: Vec::with_capacity(16),
+    };
+    let mut part_own = DynamicDeltaBatch {
+        tick: 0,
+        ack_seq: 0,
+        updated: Vec::with_capacity(1),
+        removed: Vec::new(),
+    };
+    partition_owner_fields_into(&batch, &desc, 1, &mut part_pub, &mut part_own);
 
     let mut encoder = WireEncoder::new();
     let msg = WireMessage::Delta(out_batch.clone());
@@ -89,6 +104,7 @@ fn dhat_zero_alloc_hot_paths() {
     for _ in 0..50 {
         view.update_visible(&visible_ids, &mut entered, &mut exited);
         filter_batch_for_view_into(&batch, &desc, &view, Some(1), &mut out_batch);
+        partition_owner_fields_into(&batch, &desc, 1, &mut part_pub, &mut part_own);
         let _encoded = encoder.encode(&msg);
         for id in 1..=64u32 {
             acc.accumulate_distance(id, id as f32 * 2.0, 100.0);
@@ -104,5 +120,26 @@ fn dhat_zero_alloc_hot_paths() {
         alloc_blocks,
         0,
         "expected 0 heap allocations in schema hot paths, got {alloc_blocks} blocks ({alloc_bytes} bytes)"
+    );
+
+    // ─── Malformed snapshot headers must never reserve large buffers ─────────
+    // Regression for the decompression-bomb finding: a crafted 4-byte size
+    // prefix (up to u32::MAX ~ 4 GiB) used to be reserved up front by
+    // lz4_flex before the decompression failed. The cap must reject the
+    // header while allocating only a few bytes.
+    let before = dhat::HeapStats::get();
+    for declared in [u32::MAX, u32::MAX / 2, (MAX_SNAPSHOT_BYTES + 1) as u32] {
+        let mut bomb = declared.to_le_bytes().to_vec();
+        bomb.extend_from_slice(&[0xFF; 16]);
+        assert!(matches!(
+            decompress_snapshot(&bomb),
+            Err(SchemaError::SnapshotTooLarge { .. })
+        ));
+    }
+    let after = dhat::HeapStats::get();
+    let bomb_bytes = after.total_bytes - before.total_bytes;
+    assert!(
+        bomb_bytes < 4_096,
+        "oversized snapshot headers allocated {bomb_bytes} bytes; the size cap must reject before allocating"
     );
 }

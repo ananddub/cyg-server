@@ -10,7 +10,7 @@ use tracing::{info, warn};
 
 use super::demux::PeerRoute;
 use super::state::NetState;
-use super::udp::deliver_datagram;
+use super::udp::deliver_datagram_bytes;
 
 pub(crate) fn handle_quic_packet(
     state: &mut NetState,
@@ -109,10 +109,10 @@ fn handle_quic_events(
                             _ => continue,
                         }
                     }
-                    deliver_datagram(
+                    deliver_datagram_bytes(
                         state,
                         key,
-                        &message,
+                        message,
                         now_ms,
                         default_room,
                         bus,

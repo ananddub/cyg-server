@@ -299,7 +299,7 @@ fn core_wasm_runs_colyseus_style_assemblyscript_room() {
         1
     );
 
-    room.call_on_leave(1).expect("on_leave");
+    room.call_on_leave(1, true).expect("on_leave");
     let leave_out = room.take_outbound();
     assert!(leave_out.iter().any(|d| {
         d.data == [0x02, 4, 0, b'c', b'h', b'a', b't', b'1', b' ', b'l', b'e', b'f', b't', b'.']
@@ -776,7 +776,7 @@ mod shuttle_tests {
                 room.call_on_tick(1, 0.016).unwrap();
                 let out = room.take_outbound();
                 assert_eq!(out.len(), 2);
-                room.call_on_leave(7).unwrap();
+                room.call_on_leave(7, true).unwrap();
             });
 
             watchdog.join().unwrap();

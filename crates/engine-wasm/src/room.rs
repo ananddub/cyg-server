@@ -7,6 +7,12 @@ use crate::runtime::WasmRuntime;
 use crate::state::{HostState, OutboundDelta};
 use crate::sync::stamp_state;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthRefusal {
+    pub code: i32,
+    pub message: String,
+}
+
 pub struct WasmRoom {
     store: Store<HostState>,
     memory: Memory,
@@ -14,11 +20,13 @@ pub struct WasmRoom {
     on_create_fn: Option<TypedFunc<(), ()>>,
     on_auth_fn: Option<TypedFunc<i32, i32>>,
     on_webhook_fn: Option<TypedFunc<(i32, i32, i32, i32), ()>>,
+    on_backend_fn: Option<TypedFunc<(i32, i32, i32, i32), ()>>,
     on_join_fn: Option<TypedFunc<i32, ()>>,
     on_tick_fn: Option<TypedFunc<(i32, f32), ()>>,
     on_input_fn: Option<TypedFunc<(i32, i32, i32), ()>>,
     on_command_fn: Option<TypedFunc<(i32, i32, i32, i32), ()>>,
-    on_leave_fn: Option<TypedFunc<i32, ()>>,
+    on_leave_fn: Option<TypedFunc<(i32, i32), ()>>,
+    on_leave_legacy_fn: Option<TypedFunc<i32, ()>>,
     on_drop_fn: Option<TypedFunc<i32, ()>>,
     on_reconnect_fn: Option<TypedFunc<i32, ()>>,
     on_dispose_fn: Option<TypedFunc<(), ()>>,
@@ -44,6 +52,7 @@ impl WasmRoom {
             ),
         );
         store.data_mut().webhooks_enabled = runtime.webhooks_enabled();
+        store.data_mut().backend_enabled = runtime.backend_enabled();
         let limits = runtime.rewind_limits();
         store.data_mut().default_view_delay_ms = limits.interpolation_ms;
         store.data_mut().max_rewind_ms = limits.max_rewind_ms;
@@ -80,6 +89,9 @@ impl WasmRoom {
         let on_webhook_fn = instance
             .get_typed_func::<(i32, i32, i32, i32), ()>(&mut store, "on_webhook")
             .ok();
+        let on_backend_fn = instance
+            .get_typed_func::<(i32, i32, i32, i32), ()>(&mut store, "on_backend")
+            .ok();
         let on_join_fn = instance
             .get_typed_func::<i32, ()>(&mut store, "on_join")
             .ok();
@@ -93,8 +105,15 @@ impl WasmRoom {
             .get_typed_func::<(i32, i32, i32, i32), ()>(&mut store, "on_command")
             .ok();
         let on_leave_fn = instance
-            .get_typed_func::<i32, ()>(&mut store, "on_leave")
+            .get_typed_func::<(i32, i32), ()>(&mut store, "on_leave")
             .ok();
+        let on_leave_legacy_fn = if on_leave_fn.is_none() {
+            instance
+                .get_typed_func::<i32, ()>(&mut store, "on_leave")
+                .ok()
+        } else {
+            None
+        };
         let on_drop_fn = instance
             .get_typed_func::<i32, ()>(&mut store, "on_drop")
             .ok();
@@ -115,11 +134,13 @@ impl WasmRoom {
             on_create_fn,
             on_auth_fn,
             on_webhook_fn,
+            on_backend_fn,
             on_join_fn,
             on_tick_fn,
             on_input_fn,
             on_command_fn,
             on_leave_fn,
+            on_leave_legacy_fn,
             on_drop_fn,
             on_reconnect_fn,
             on_dispose_fn,
@@ -177,13 +198,35 @@ impl WasmRoom {
         }
     }
 
+    /// Ask the room whether the player may join, returning any structured
+    /// `AuthError` reported by the guest if refused. Rooms without `on_auth` accept.
+    pub fn call_on_auth_with_reason(
+        &mut self,
+        player_id: i32,
+    ) -> Result<Result<(), Option<AuthRefusal>>, WasmError> {
+        let Some(ref f) = self.on_auth_fn else {
+            return Ok(Ok(()));
+        };
+        self.store.data_mut().auth_errors.remove(&player_id);
+        self.store.set_epoch_deadline(self.epoch_deadline);
+        let accepted = f.call(&mut self.store, player_id)? != 0;
+        if accepted {
+            self.store.data_mut().auth_errors.remove(&player_id);
+            Ok(Ok(()))
+        } else {
+            let err = self
+                .store
+                .data_mut()
+                .auth_errors
+                .remove(&player_id)
+                .map(|(code, message)| AuthRefusal { code, message });
+            Ok(Err(err))
+        }
+    }
+
     /// Ask the room whether the player may join. Rooms without `on_auth` accept.
     pub fn call_on_auth(&mut self, player_id: i32) -> Result<bool, WasmError> {
-        let Some(ref f) = self.on_auth_fn else {
-            return Ok(true);
-        };
-        self.store.set_epoch_deadline(self.epoch_deadline);
-        Ok(f.call(&mut self.store, player_id)? != 0)
+        Ok(self.call_on_auth_with_reason(player_id)?.is_ok())
     }
 
     /// Matchmaking visibility changes requested since the last call.
@@ -317,6 +360,30 @@ impl WasmRoom {
         std::mem::take(&mut self.store.data_mut().webhook_requests)
     }
 
+    /// Outbound backend WS events queued since the last call.
+    pub fn take_backend_out(&mut self) -> Vec<(String, Vec<u8>)> {
+        std::mem::take(&mut self.store.data_mut().backend_out)
+    }
+
+    /// Update the cached backend WS connection flag visible to `ctx.backend().connected()`.
+    pub fn set_backend_connected(&mut self, connected: bool) {
+        self.store.data_mut().backend_connected = connected;
+    }
+
+    /// Deliver an inbound backend WS event to `on_backend(ev_ptr, ev_len, ptr, len)`.
+    /// Returns `Ok(false)` when the guest does not export `on_backend`.
+    pub fn call_on_backend(&mut self, event: &str, data: &[u8]) -> Result<bool, WasmError> {
+        let Some(ref on_backend) = self.on_backend_fn else {
+            return Ok(false);
+        };
+        let on_backend = on_backend.clone();
+        self.store.set_epoch_deadline(self.epoch_deadline);
+        let (ep, el) = self.write_payload(event.as_bytes())?;
+        let (dp, dl) = self.write_payload(data)?;
+        on_backend.call(&mut self.store, (ep, el, dp, dl))?;
+        Ok(true)
+    }
+
     /// Hand a reply to `on_webhook(request_id, status, ptr, len)`.
     pub fn call_on_webhook(
         &mut self,
@@ -351,8 +418,11 @@ impl WasmRoom {
         Ok(())
     }
 
-    pub fn call_on_leave(&mut self, player_id: i32) -> Result<(), WasmError> {
+    pub fn call_on_leave(&mut self, player_id: i32, consented: bool) -> Result<(), WasmError> {
         if let Some(ref f) = self.on_leave_fn {
+            self.store.set_epoch_deadline(self.epoch_deadline);
+            f.call(&mut self.store, (player_id, i32::from(consented)))?;
+        } else if let Some(ref f) = self.on_leave_legacy_fn {
             self.store.set_epoch_deadline(self.epoch_deadline);
             f.call(&mut self.store, player_id)?;
         }
@@ -477,6 +547,7 @@ impl WasmRoom {
         host.reported_view_delay_ms.remove(&player_id);
         host.peer_jitter_ms.remove(&player_id);
         host.join_data.remove(&player_id);
+        host.auth_errors.remove(&player_id);
         host.sync.forget_player(player_id);
         host.reconnect_windows.remove(&player_id);
     }

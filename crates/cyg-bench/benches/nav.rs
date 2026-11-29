@@ -1,3 +1,9 @@
+//! Benchmarks for `engine-nav`: grid A*, navmesh paths, and mesh construction.
+//!
+//! SKIPPED (with reason):
+//! - `NavMesh2D::from_file`: reads a mesh file from the filesystem.
+//! - `NavMesh2D::from_bytes`: polyanya 0.16 exposes no public serializer to produce fixture
+//!   bytes from within the workspace (external tooling writes them).
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use engine_nav::{NavGrid2D, NavMesh2D, NavMesh3D};
 
@@ -52,5 +58,56 @@ fn bench_nav(c: &mut Criterion) {
     g.finish();
 }
 
-criterion_group!(benches, bench_nav);
+criterion_group!(benches, bench_nav, bench_nav_remaining);
 criterion_main!(benches);
+
+// ─── Remaining public API (see file header for skip reasons) ─────────────────
+fn bench_nav_remaining(c: &mut Criterion) {
+    use criterion::BatchSize;
+    use glam30::Vec2;
+    use polyanya::{Polygon, Vertex};
+
+    let mut g = c.benchmark_group("engine_nav");
+
+    // 64x64 open grid, 8-direction A* (corner-safe, octile heuristic)
+    let nav_open = NavGrid2D::new(64, 64, vec![0u8; 64 * 64]);
+    g.bench_function("astar_8dir_64x64_open", |b| {
+        b.iter(|| black_box(nav_open.find_path_8dir(black_box((0, 0)), black_box((60, 60)))));
+    });
+    g.bench_function("grid_from_json", |b| {
+        let json = r#"{"width":4,"height":4,"solid":[0,0,0,0,0,1,0,0,0,0,0,0,0,0,1,0]}"#;
+        b.iter(|| black_box(NavGrid2D::from_json(json).unwrap()));
+    });
+    g.bench_function("grid_new", |b| {
+        b.iter_batched(
+            || vec![0u8; 64 * 64],
+            |solid| black_box(NavGrid2D::new(64, 64, solid)),
+            BatchSize::SmallInput,
+        );
+    });
+
+    // NavMesh2D::new — direct polyanya Mesh build from a 2-triangle square
+    let vertices = vec![
+        Vertex { coords: Vec2::new(0.0, 0.0), polygons: vec![0, 1], is_corner: false },
+        Vertex { coords: Vec2::new(10.0, 0.0), polygons: vec![0, u32::MAX], is_corner: true },
+        Vertex { coords: Vec2::new(10.0, 10.0), polygons: vec![0, 1], is_corner: false },
+        Vertex { coords: Vec2::new(0.0, 10.0), polygons: vec![1, u32::MAX], is_corner: true },
+    ];
+    let polygons = vec![
+        Polygon { vertices: vec![0, 1, 2], is_one_way: false },
+        Polygon { vertices: vec![0, 2, 3], is_one_way: false },
+    ];
+    g.bench_function("navmesh2d_new_2tris", |b| {
+        b.iter(|| black_box(NavMesh2D::new(vertices.clone(), polygons.clone()).unwrap()));
+    });
+
+    // NavMesh3D ctor + baked-data wrapper (rerecast payload is opaque here)
+    g.bench_function("navmesh3d_new", |b| {
+        b.iter(|| black_box(NavMesh3D::new()));
+    });
+    g.bench_function("navmesh3d_from_baked", |b| {
+        b.iter(|| black_box(NavMesh3D::from_baked(vec![0u8; 128])));
+    });
+
+    g.finish();
+}

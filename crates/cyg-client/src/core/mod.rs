@@ -64,6 +64,7 @@ pub struct ClientState {
     pub(crate) unsent_changes: Option<Vec<u8>>,
     events: VecDeque<ClientEvent>,
     dropped_events: u64,
+    pub(crate) last_auth_error: Option<(i32, String)>,
     fragments: FragmentAssembler,
     /// Reliable sequence space, acknowledgements and retransmission.
     pub link: ReliableUdpState,
@@ -112,6 +113,18 @@ impl ClientState {
         self.tick_rate
     }
 
+    /// The last structured `AuthError` received from the server, if any.
+    pub fn last_auth_error(&self) -> Option<(i32, &str)> {
+        self.last_auth_error
+            .as_ref()
+            .map(|(code, msg)| (*code, msg.as_str()))
+    }
+
+    /// Take and clear the last structured `AuthError`, if any.
+    pub fn take_last_auth_error(&mut self) -> Option<(i32, String)> {
+        self.last_auth_error.take()
+    }
+
     pub fn new() -> Self {
         Self {
             seq: 1,
@@ -123,6 +136,7 @@ impl ClientState {
             unsent_changes: None,
             events: VecDeque::new(),
             dropped_events: 0,
+            last_auth_error: None,
             fragments: FragmentAssembler::new(),
             link: ReliableUdpState::new(),
             prediction: PredictionState::new(),

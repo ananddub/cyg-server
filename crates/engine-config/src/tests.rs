@@ -232,4 +232,66 @@ fn mutation_killing_config_clamp_security_tls_and_rates() {
 
     sec_cfg.seat_secret = "123456789012345".into(); // 15 chars
     assert!(!audit_secrets(&sec_cfg).is_empty());
+
+    // 7. BackendWsConfig defaults, clamp, TOML roundtrip, and security checks
+    let mut bws = crate::BackendWsConfig::default();
+    assert!(!bws.enabled());
+    assert_eq!(bws.reconnect_min_ms, 250);
+    assert_eq!(bws.reconnect_max_ms, 15_000);
+    assert_eq!(bws.outbox_cap, 8_192);
+    assert_eq!(bws.outbox_max_bytes, 16_777_216);
+    assert_eq!(bws.outbox_ttl_ms, 300_000);
+    assert_eq!(bws.ack_timeout_ms, 10_000);
+    assert_eq!(bws.ack_every, 32);
+    assert_eq!(bws.ack_delay_ms, 20);
+    assert_eq!(bws.replay_inbox_window, 4_096);
+    assert_eq!(bws.max_inbound_per_tick, 256);
+
+    bws.reconnect_min_ms = 1;
+    bws.reconnect_max_ms = 10;
+    bws.heartbeat_ms = 500;
+    bws.heartbeat_timeout_ms = 100;
+    bws.outbox_cap = 2;
+    bws.ack_every = 0;
+    bws.max_inbound_per_tick = 99_999;
+    bws.clamp();
+    assert_eq!(bws.reconnect_min_ms, 50);
+    assert_eq!(bws.reconnect_max_ms, 50);
+    assert_eq!(bws.heartbeat_ms, 1_000);
+    assert_eq!(bws.heartbeat_timeout_ms, 2_000);
+    assert_eq!(bws.outbox_cap, 16);
+    assert_eq!(bws.ack_every, 1);
+    assert_eq!(bws.max_inbound_per_tick, 4_096);
+
+    let toml_str = r#"
+[backend_ws]
+url = "wss://backend.example.com/cyg"
+secret = "0123456789abcdef"
+server_id = "gs-eu-1"
+outbox_cap = 1024
+"#;
+    let parsed: GameConfig = toml::from_str(toml_str).unwrap();
+    assert!(parsed.backend_ws.enabled());
+    assert_eq!(parsed.backend_ws.server_id, "gs-eu-1");
+    assert_eq!(parsed.backend_ws.outbox_cap, 1024);
+
+    let mut sec_bws = GameConfig::default();
+    sec_bws.control.dev_mode = false;
+    sec_bws.control.bind_addr = "0.0.0.0".into();
+    sec_bws.seat_secret = "1234567890123456".into();
+    sec_bws.control.seat_secret = "1234567890123456".into();
+    sec_bws.control.session.signing_key = "1234567890123456".into();
+    sec_bws.control.session.refresh_signing_key = "1234567890123456".into();
+    sec_bws.control.session.server_key = "1234567890123456".into();
+    sec_bws.backend_ws.url = "ws://127.0.0.1:9000/cyg".into();
+    sec_bws.backend_ws.secret = "short".into();
+    let issues = audit_secrets(&sec_bws);
+    assert!(issues.iter().any(|i| i.field == "backend_ws.secret"));
+
+    sec_bws.backend_ws.secret = "1234567890123456".into();
+    assert!(audit_secrets(&sec_bws).is_empty());
+
+    sec_bws.backend_ws.url = "ws://remote.example.com/cyg".into();
+    let issues = audit_secrets(&sec_bws);
+    assert!(issues.iter().any(|i| i.field == "backend_ws.url"));
 }

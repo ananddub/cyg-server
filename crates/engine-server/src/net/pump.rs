@@ -58,6 +58,38 @@ pub(crate) fn push_decoded_input(
     if raw.is_empty() {
         return;
     }
+    push_decoded_input_inner(bus, state, key, player_id, via, raw, None);
+}
+
+pub(crate) fn push_decoded_input_bytes(
+    bus: &Bus,
+    state: &mut NetState,
+    key: PeerKey,
+    player_id: i64,
+    via: Via,
+    raw: Bytes,
+) {
+    if raw.is_empty() {
+        return;
+    }
+    push_decoded_input_inner(bus, state, key, player_id, via, &raw, Some(&raw));
+}
+
+fn push_decoded_input_inner(
+    bus: &Bus,
+    state: &mut NetState,
+    key: PeerKey,
+    player_id: i64,
+    via: Via,
+    raw: &[u8],
+    owned: Option<&Bytes>,
+) {
+    let to_bytes = |sub: &[u8]| -> Bytes {
+        match owned {
+            Some(b) => b.slice_ref(sub),
+            None => Bytes::copy_from_slice(sub),
+        }
+    };
     let mut command = false;
     let (seq, payload) = if let Ok((hdr, body)) = decode_frame(raw) {
         match hdr.opcode() {
@@ -68,9 +100,7 @@ pub(crate) fn push_decoded_input(
             }
             Ok(Opcode::Voice) => {
                 if allow_voice(state, key) {
-                    state
-                        .voice_inbox
-                        .push((key, hdr.seq, Bytes::copy_from_slice(body)));
+                    state.voice_inbox.push((key, hdr.seq, to_bytes(body)));
                 }
                 return;
             }
@@ -134,7 +164,7 @@ pub(crate) fn push_decoded_input(
     bus.inputs.push(InputMsg {
         player_id,
         seq,
-        payload: Bytes::copy_from_slice(payload),
+        payload: to_bytes(payload),
         arrival_ns: mono_ns(),
         via,
         command,

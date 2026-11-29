@@ -10,6 +10,9 @@ pub enum SchemaError {
     #[error("lz4 snapshot decompression failed: {0}")]
     Decompress(#[from] lz4_flex::block::DecompressError),
 
+    #[error("snapshot declares {declared} bytes, exceeding the {max} byte limit")]
+    SnapshotTooLarge { declared: usize, max: usize },
+
     #[error("invalid schema descriptor: {0}")]
     InvalidDescriptor(&'static str),
 

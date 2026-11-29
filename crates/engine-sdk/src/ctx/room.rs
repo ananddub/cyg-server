@@ -6,7 +6,10 @@ use crate::abi::{
     HitShape, Impact, RewindHit, add_hitbox, add_wall, clear_hitboxes, clear_walls,
     rewind_blast, rewind_raycast, rewind_record_pose, rewind_sweep,
 };
-use crate::ctx::{NavCtx, NetCtx, Physics2dCtx, Physics3dCtx, Spatial2dCtx, Spatial3dCtx, VoiceCtx};
+use crate::ctx::{
+    BackendCtx, InterestCtx, NavCtx, NetCtx, Physics2dCtx, Physics3dCtx, Spatial2dCtx,
+    Spatial3dCtx, VoiceCtx,
+};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RoomContext;
@@ -18,7 +21,55 @@ impl RoomContext {
     }
 
     #[inline]
+    pub fn backend(&self) -> BackendCtx {
+        BackendCtx
+    }
+
+    /// Wrap `player_id` into a [`crate::Client`] handle with JWT auth, options, RTT, and messaging.
+    #[inline]
+    pub fn client(&self, player_id: i32) -> crate::Client {
+        crate::Client::new(player_id)
+    }
+
+    /// Flush a [`crate::Syncable`] (`StateTracker` / `MapTracker`) to the room.
+    #[inline]
+    pub fn sync(&self, tracker: &mut impl crate::Syncable) -> bool {
+        tracker.flush_to(&self.net())
+    }
+
+    /// Broadcast a `#[derive(CygMessage)]` event to all connected clients.
+    #[inline]
+    pub fn emit<M: crate::CygMessage>(&self, event: &M) {
+        M::register();
+        self.net()
+            .emit(event.event_name(), &event.encode_event_json());
+    }
+
+    /// Broadcast a `#[derive(CygMessage)]` event to all connected clients.
+    #[inline]
+    pub fn broadcast<M: crate::CygMessage>(&self, event: &M) {
+        self.emit(event);
+    }
+
+    /// Broadcast a `#[derive(CygMessage)]` event to all connected clients except `except`.
+    #[inline]
+    pub fn broadcast_except<M: crate::CygMessage>(&self, except: crate::Client, event: &M) {
+        self.net().broadcast_except(except, event);
+    }
+
+    /// Room's deterministic timer clock (`set_timeout` / `set_interval` / `after` / `every`).
+    #[inline]
+    pub fn clock(&self) -> crate::clock::ClockCtx {
+        crate::clock::ClockCtx
+    }
+
+    #[inline]
     pub fn s2d(&self) -> Spatial2dCtx {
+        Spatial2dCtx
+    }
+
+    #[inline]
+    pub fn spatial2d(&self) -> Spatial2dCtx {
         Spatial2dCtx
     }
 
@@ -28,12 +79,32 @@ impl RoomContext {
     }
 
     #[inline]
+    pub fn spatial3d(&self) -> Spatial3dCtx {
+        Spatial3dCtx
+    }
+
+    #[inline]
+    pub fn interest(&self) -> InterestCtx {
+        InterestCtx
+    }
+
+    #[inline]
     pub fn p2d(&self) -> Physics2dCtx {
         Physics2dCtx
     }
 
     #[inline]
+    pub fn physics2d(&self) -> Physics2dCtx {
+        Physics2dCtx
+    }
+
+    #[inline]
     pub fn p3d(&self) -> Physics3dCtx {
+        Physics3dCtx
+    }
+
+    #[inline]
+    pub fn physics3d(&self) -> Physics3dCtx {
         Physics3dCtx
     }
 
@@ -87,6 +158,75 @@ impl RoomContext {
         crate::abi::allow_reconnection(pid, seconds);
     }
 
+    /// Update the room's matchmaking metadata JSON (Colyseus `this.setMetadata(...)`).
+    #[inline]
+    pub fn set_metadata(&self, json: &str) {
+        crate::abi::set_metadata(json);
+    }
+
+    /// Serialize `val` as JSON and update the room's matchmaking metadata.
+    #[inline]
+    pub fn set_metadata_typed<T: serde::Serialize>(&self, val: &T) {
+        if let Ok(json) = serde_json::to_string(val) {
+            crate::abi::set_metadata(&json);
+        }
+    }
+
+    /// Mark the room as private/unlisted for matchmaking (`this.setPrivate(...)`).
+    #[inline]
+    pub fn set_private(&self, private: bool) {
+        crate::abi::set_private(private);
+    }
+
+    /// Hide or show the room in public room listings.
+    #[inline]
+    pub fn set_unlisted(&self, unlisted: bool) {
+        crate::abi::set_unlisted(unlisted);
+    }
+
+    /// Lock the room so no new players can join (`this.lock()`).
+    #[inline]
+    pub fn lock(&self) {
+        crate::abi::set_locked(true);
+    }
+
+    /// Unlock the room so new players can join (`this.unlock()`).
+    #[inline]
+    pub fn unlock(&self) {
+        crate::abi::set_locked(false);
+    }
+
+    /// Set the room's locked state.
+    #[inline]
+    pub fn set_locked(&self, locked: bool) {
+        crate::abi::set_locked(locked);
+    }
+
+    /// Dynamically adjust `maxClients` for this room.
+    #[inline]
+    pub fn set_max_clients(&self, max_clients: i32) {
+        crate::abi::set_max_clients(max_clients);
+    }
+
+    /// Grant `client` visibility to a host-tracked entity (`host_view_add`, Colyseus `client.view.add(entity)`).
+    #[inline]
+    pub fn view_add(&self, client: crate::Client, entity_id: i32) {
+        crate::abi::view_add(client.id(), entity_id);
+    }
+
+    /// Revoke `client` visibility to a host-tracked entity (`host_view_remove`, Colyseus `client.view.remove(entity)`).
+    #[inline]
+    pub fn view_remove(&self, client: crate::Client, entity_id: i32) {
+        crate::abi::view_remove(client.id(), entity_id);
+    }
+
+    /// Check whether `client` can currently see a host-tracked entity (`host_view_has`).
+    #[inline]
+    #[must_use]
+    pub fn view_has(&self, client: crate::Client, entity_id: i32) -> bool {
+        crate::abi::view_has(client.id(), entity_id)
+    }
+
     #[inline]
     pub fn win(&self, pid: i32) {
         finish_match(pid);
@@ -124,9 +264,9 @@ impl RoomContext {
         set_view_delay(pid, delay_ms);
     }
 
-    /// Record a position and orientation (a quaternion) for this tick.
+    /// Record a position and orientation (`glam::Quat`) for this tick.
     #[inline]
-    pub fn rewind_record_pose(&self, entity_id: i32, position: [f32; 3], rotation: [f32; 4]) {
+    pub fn rewind_record_pose(&self, entity_id: i32, position: glam::Vec3, rotation: glam::Quat) {
         rewind_record_pose(entity_id, position, rotation);
     }
 
@@ -147,8 +287,8 @@ impl RoomContext {
     pub fn rewind_raycast(
         &self,
         shooter: i32,
-        origin: [f32; 3],
-        direction: [f32; 3],
+        origin: glam::Vec3,
+        direction: glam::Vec3,
         max_distance: f32,
         ignore: i32,
     ) -> Option<RewindHit> {
@@ -161,8 +301,8 @@ impl RoomContext {
     pub fn rewind_sweep(
         &self,
         shooter: i32,
-        origin: [f32; 3],
-        direction: [f32; 3],
+        origin: glam::Vec3,
+        direction: glam::Vec3,
         max_distance: f32,
         radius: f32,
         ignore: i32,
@@ -175,7 +315,7 @@ impl RoomContext {
     pub fn rewind_blast(
         &self,
         shooter: i32,
-        center: [f32; 3],
+        center: glam::Vec3,
         radius: f32,
         ignore: i32,
         walls_shield: bool,
@@ -185,7 +325,7 @@ impl RoomContext {
 
     /// Part of the world that stops rays, projectiles and blasts.
     #[inline]
-    pub fn add_wall(&self, shape: HitShape, rotation: [f32; 4]) {
+    pub fn add_wall(&self, shape: HitShape, rotation: glam::Quat) {
         add_wall(shape, rotation);
     }
 
@@ -195,17 +335,17 @@ impl RoomContext {
     }
 
     #[inline]
-    pub fn rewind_record(&self, entity_id: i32, x: f32, y: f32, z: f32) {
-        rewind_record(entity_id, x, y, z);
+    pub fn rewind_record(&self, entity_id: i32, pos: glam::Vec3) {
+        rewind_record(entity_id, pos);
     }
 
     #[inline]
-    pub fn rewind_sample(&self, entity_id: i32, target_tick: f32) -> Option<[f32; 3]> {
+    pub fn rewind_sample(&self, entity_id: i32, target_tick: f32) -> Option<glam::Vec3> {
         rewind_sample(entity_id, target_tick)
     }
 
     #[inline]
-    pub fn rewind_at_rtt(&self, entity_id: i32, pid: i32, tick_rate: f32) -> Option<[f32; 3]> {
+    pub fn rewind_at_rtt(&self, entity_id: i32, pid: i32, tick_rate: f32) -> Option<glam::Vec3> {
         rewind_at_rtt(entity_id, pid, tick_rate)
     }
 

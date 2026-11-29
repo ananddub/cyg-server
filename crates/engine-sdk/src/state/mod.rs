@@ -1,0 +1,303 @@
+//! Colyseus-style `#[derive(StateSync)]` state synchronization with reliable/unreliable auto-diff & snapshots.
+//!
+//! The wire format is the one `cyg-client` decodes: a stream of
+//! `[OP_UPSERT][entity i32][field u8][kind u8][value]` and `[OP_REMOVE][entity i32]`.
+
+mod private;
+mod registry;
+mod tracker;
+mod view;
+
+pub use private::{Private, PrivateMap};
+pub use registry::{
+    SdkOnce, field_id, push_field, push_field_id, register_fields, schema_descriptor,
+};
+pub use tracker::{MapTracker, StateTracker};
+pub use view::StateView;
+
+use engine_webrtc_protocol::state::{kind, op};
+
+use crate::ctx::NetCtx;
+
+pub const OP_UPSERT: u8 = op::UPSERT;
+pub const OP_REMOVE: u8 = op::REMOVE;
+
+pub const KIND_I32: u8 = kind::I32;
+pub const KIND_F32: u8 = kind::F32;
+pub const KIND_BOOL: u8 = kind::BOOL;
+pub const KIND_STR: u8 = kind::STR;
+pub const KIND_REF: u8 = kind::REF;
+pub const KIND_I64: u8 = kind::I64;
+pub const KIND_U64: u8 = kind::U64;
+pub const KIND_F64: u8 = kind::F64;
+pub const KIND_VEC2: u8 = kind::VEC2;
+pub const KIND_VEC3: u8 = kind::VEC3;
+
+/// A value type that can be replicated to clients.
+pub trait SyncField {
+    const KIND: u8;
+    /// True only for `Private<T>` so broadcast diff/snapshot can skip it at compile time.
+    const IS_PRIVATE: bool = false;
+    fn encode_value(&self, out: &mut Vec<u8>);
+    /// Bitwise/value equality used by delta diffing (treats identical `NaN` bit patterns as equal).
+    fn field_eq(&self, other: &Self) -> bool;
+    /// Register any nested schema fields (no-op for primitives).
+    #[inline]
+    fn register_children() {}
+    /// Emit child collection/entity operations on initial snapshot (no-op for primitives).
+    #[inline]
+    fn encode_children_snapshot(&self, _out: &mut Vec<u8>) {}
+    /// Diff nested collections/entities into `rel` / `unrel` (no-op for primitives).
+    #[inline]
+    fn diff_children(&self, _prev: &mut Self, _rel: &mut Vec<u8>, _unrel: &mut Vec<u8>) {}
+    /// Sync a `Private<T>` field directly to its owner client (`O(1)`).
+    /// When `force` is `true` (initial entity add), sends even if `self == prev`.
+    #[inline]
+    fn sync_private(
+        &self,
+        _entity_id: i32,
+        _field_id: u8,
+        _reliable: bool,
+        _force: bool,
+        _prev: &mut Self,
+        _scratch: &mut Vec<u8>,
+        _net: &NetCtx,
+    ) -> bool {
+        false
+    }
+    /// Append a `Private<T>` field into `buf` only when `pid` matches its owner.
+    #[inline]
+    fn snapshot_private(&self, _entity_id: i32, _field_id: u8, _pid: i32, _buf: &mut Vec<u8>) {}
+}
+
+macro_rules! int_sync_field {
+    ($($ty:ty),*) => {$(
+        impl SyncField for $ty {
+            const KIND: u8 = KIND_I32;
+            fn encode_value(&self, out: &mut Vec<u8>) {
+                out.extend_from_slice(&i32::from(*self).to_le_bytes());
+            }
+            fn field_eq(&self, other: &Self) -> bool {
+                self == other
+            }
+        }
+    )*};
+}
+int_sync_field!(i8, u8, i16, u16, i32);
+
+impl SyncField for u32 {
+    const KIND: u8 = KIND_I32;
+    /// Sent as the same 32 bits; read it back with `as u32`.
+    fn encode_value(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_le_bytes());
+    }
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl SyncField for f32 {
+    const KIND: u8 = KIND_F32;
+    fn encode_value(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_le_bytes());
+    }
+    fn field_eq(&self, other: &Self) -> bool {
+        self.to_bits() == other.to_bits()
+    }
+}
+
+impl SyncField for bool {
+    const KIND: u8 = KIND_BOOL;
+    fn encode_value(&self, out: &mut Vec<u8>) {
+        out.push(u8::from(*self));
+    }
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl SyncField for String {
+    const KIND: u8 = KIND_STR;
+    fn encode_value(&self, out: &mut Vec<u8>) {
+        debug_assert!(
+            self.len() <= u16::MAX as usize,
+            "synced string truncated from {} to {} bytes",
+            self.len(),
+            u16::MAX
+        );
+        let mut len = self.len().min(u16::MAX as usize);
+        while !self.is_char_boundary(len) {
+            len -= 1;
+        }
+        out.extend_from_slice(&(len as u16).to_le_bytes());
+        out.extend_from_slice(&self.as_bytes()[..len]);
+    }
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl SyncField for i64 {
+    const KIND: u8 = KIND_I64;
+    fn encode_value(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_le_bytes());
+    }
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl SyncField for u64 {
+    const KIND: u8 = KIND_U64;
+    fn encode_value(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_le_bytes());
+    }
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl SyncField for f64 {
+    const KIND: u8 = KIND_F64;
+    fn encode_value(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_le_bytes());
+    }
+    fn field_eq(&self, other: &Self) -> bool {
+        self.to_bits() == other.to_bits()
+    }
+}
+
+impl SyncField for glam::Vec2 {
+    const KIND: u8 = KIND_VEC2;
+    fn encode_value(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.x.to_le_bytes());
+        out.extend_from_slice(&self.y.to_le_bytes());
+    }
+    fn field_eq(&self, other: &Self) -> bool {
+        self.x.to_bits() == other.x.to_bits() && self.y.to_bits() == other.y.to_bits()
+    }
+}
+
+impl SyncField for glam::Vec3 {
+    const KIND: u8 = KIND_VEC3;
+    fn encode_value(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.x.to_le_bytes());
+        out.extend_from_slice(&self.y.to_le_bytes());
+        out.extend_from_slice(&self.z.to_le_bytes());
+    }
+    fn field_eq(&self, other: &Self) -> bool {
+        self.x.to_bits() == other.x.to_bits()
+            && self.y.to_bits() == other.y.to_bits()
+            && self.z.to_bits() == other.z.to_bits()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SplitPatch {
+    pub reliable: Option<Vec<u8>>,
+    pub unreliable: Option<Vec<u8>>,
+}
+
+impl SplitPatch {
+    pub fn is_empty(&self) -> bool {
+        self.reliable.is_none() && self.unreliable.is_none()
+    }
+}
+
+/// Uniform interface for [`StateTracker`], [`MapTracker`], and [`PrivateMap`] so rooms can
+/// flush/snapshot multiple trackers cleanly.
+pub trait Syncable {
+    fn send_snapshot_to(&self, net: &NetCtx, pid: i32);
+    fn flush_to(&mut self, net: &NetCtx) -> bool;
+    #[inline]
+    fn send_snapshot_with_view(&self, net: &NetCtx, pid: i32, _view: &StateView) {
+        self.send_snapshot_to(net, pid);
+    }
+    #[inline]
+    fn flush_with_view(&mut self, net: &NetCtx, _view: &StateView) -> bool {
+        self.flush_to(net)
+    }
+}
+
+/// Trait implemented automatically by `#[derive(StateSync)]` for dirty-field auto-diff and snapshots.
+pub trait StateSync: Clone + Default + PartialEq + 'static {
+    fn descriptor() -> &'static [(&'static str, bool)];
+    /// Auto-generated TypeScript interface definition for this state struct.
+    fn ts_definition() -> &'static str {
+        ""
+    }
+    /// Auto-generated typed TypeScript view class (`{Name}View`) wrapping `EntityView` with zero `Proxy`.
+    fn ts_view_class() -> &'static str {
+        ""
+    }
+    /// Whether this struct has any `#[sync(view)]` / `#[sync(view = tag)]` fields.
+    #[inline]
+    fn has_view_fields() -> bool {
+        false
+    }
+    /// Announce every field to the host so clients can resolve names.
+    fn register();
+    /// Append changed public fields into caller buffers and update only dirty fields in `prev`.
+    fn diff_and_sync(&self, entity_id: i32, prev: &mut Self, rel: &mut Vec<u8>, unrel: &mut Vec<u8>);
+    /// Sync any `Private<T>` fields directly to their owner clients (`O(1)` per dirty field).
+    #[inline]
+    fn flush_private(
+        &self,
+        _entity_id: i32,
+        _force: bool,
+        _prev: &mut Self,
+        _scratch: &mut Vec<u8>,
+        _net: &NetCtx,
+    ) -> bool {
+        false
+    }
+    /// Append changed `#[sync(view)]` fields matching `tag_mask` without mutating `prev`.
+    #[inline]
+    fn diff_view(
+        &self,
+        _entity_id: i32,
+        _prev: &Self,
+        _tag_mask: u64,
+        _rel: &mut Vec<u8>,
+        _unrel: &mut Vec<u8>,
+    ) {
+    }
+    /// Append changed fields of entity `entity_id` into caller-provided scratch buffers.
+    fn diff_into(&self, entity_id: i32, prev: &Self, rel: &mut Vec<u8>, unrel: &mut Vec<u8>) {
+        let mut scratch = prev.clone();
+        self.diff_and_sync(entity_id, &mut scratch, rel, unrel);
+    }
+    /// Append all public fields of entity `entity_id` into `buf`.
+    fn snapshot_into(&self, entity_id: i32, buf: &mut Vec<u8>);
+    /// Append any `Private<T>` fields owned by `pid` into `buf`.
+    #[inline]
+    fn snapshot_private_into(&self, _entity_id: i32, _pid: i32, _buf: &mut Vec<u8>) {}
+    /// Append `#[sync(view)]` fields matching `tag_mask` into `buf`.
+    #[inline]
+    fn snapshot_view_into(&self, _entity_id: i32, _tag_mask: u64, _buf: &mut Vec<u8>) {}
+    /// Changed fields of entity `entity_id`.
+    fn diff_for(&self, entity_id: i32, prev: &Self) -> SplitPatch {
+        let cap = Self::descriptor().len().saturating_mul(8);
+        let mut rel = Vec::with_capacity(cap);
+        let mut unrel = Vec::with_capacity(cap);
+        self.diff_into(entity_id, prev, &mut rel, &mut unrel);
+        SplitPatch {
+            reliable: (!rel.is_empty()).then_some(rel),
+            unreliable: (!unrel.is_empty()).then_some(unrel),
+        }
+    }
+    /// All fields of entity `entity_id`.
+    fn snapshot_for(&self, entity_id: i32) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(Self::descriptor().len().saturating_mul(8));
+        self.snapshot_into(entity_id, &mut buf);
+        buf
+    }
+
+    fn diff_split(&self, prev: &Self) -> SplitPatch {
+        self.diff_for(0, prev)
+    }
+
+    fn snapshot(&self) -> Vec<u8> {
+        self.snapshot_for(0)
+    }
+}

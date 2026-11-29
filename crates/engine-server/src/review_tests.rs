@@ -399,7 +399,7 @@ fn slow_bind_requests_one_seat_and_keeps_early_inputs() {
         }
     }
     assert_eq!(replies.len(), 1, "exactly one bind request per peer");
-    let _ = replies.pop().unwrap().send(7);
+    let _ = replies.pop().unwrap().send(engine_bus::BindResult::Bound(7));
 
     let mut received = Vec::new();
     wait_until("queued inputs", || {
@@ -579,7 +579,10 @@ fn bind(server: &Server, peer: &str, room: &str, seat: SeatClaim) -> i64 {
             reply,
         })
         .unwrap();
-    answer.recv_timeout(Duration::from_secs(2)).unwrap()
+    match answer.recv_timeout(Duration::from_secs(2)).unwrap() {
+        engine_bus::BindResult::Bound(id) => id,
+        engine_bus::BindResult::Refused(_) => -1,
+    }
 }
 
 fn drop_peer(server: &Server, peer: &str) {

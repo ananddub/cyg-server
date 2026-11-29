@@ -18,7 +18,8 @@ pub use history::{DEFAULT_HISTORY_CAPACITY, SnapshotHistory, TickSnapshot, apply
 pub use packet::{
     BaselineDeltaBatch, DirtyMask, DynamicDeltaBatch, EntityPatch, FieldPatch, PatchOp,
     SplitDeltaBatch, WireEncoder, WireMessage, WireValue, compress_snapshot, decode_wire,
-    decompress_snapshot, encode_wire, partition_owner_fields, split_by_reliability,
+    decompress_snapshot, encode_wire, partition_owner_fields, partition_owner_fields_into,
+    split_by_reliability,
 };
 pub use priority::{
     BandwidthBudgetConfig, BandwidthBudgeter, DEFAULT_BATCH_PREAMBLE_BYTES,

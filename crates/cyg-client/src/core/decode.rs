@@ -1,6 +1,7 @@
 //! Incoming packets and server payloads.
 
 use bytes::Buf;
+use engine_webrtc_protocol::state::decode_auth_error;
 use engine_webrtc_protocol::{FrameFlags, decode_frame};
 use smol_str::SmolStr;
 use zerocopy::FromBytes;
@@ -134,6 +135,7 @@ impl ClientState {
                 if let Ok((joined, rest)) = JoinedWire::read_from_prefix(&body[1..]) {
                     // Rooms without synced state send no snapshot.
                     self.finish_resync();
+                    self.last_auth_error = None;
                     // Older servers do not say.
                     self.tick_rate = U16Wire::read_from_prefix(rest)
                         .ok()
@@ -143,6 +145,12 @@ impl ClientState {
                     self.push_event(ClientEvent::Joined {
                         player_id: joined.player_id.get(),
                     });
+                }
+            }
+            TAG_AUTH_ERROR => {
+                if let Some((code, message)) = decode_auth_error(body) {
+                    self.last_auth_error = Some((code, message.clone()));
+                    self.push_event(ClientEvent::AuthError { code, message });
                 }
             }
             _ => {}

@@ -1,6 +1,7 @@
 //! Configuration schemas, layered TOML/Env loaders, key rotation, and secret auditing.
 
 pub mod auth;
+pub mod backend_ws;
 pub mod control;
 pub mod game;
 pub mod lifecycle;
@@ -16,6 +17,7 @@ pub mod webhook;
 
 pub use control::{AgonesConfig, ControlConfig, QuotaConfig, QuotaScope, SessionConfig};
 pub use auth::AuthConfig;
+pub use backend_ws::BackendWsConfig;
 pub use webhook::WebhookConfig;
 pub use game::{DEV_SEAT_SECRET, FeaturesConfig, GameConfig, RoomVariantDef, Runtime};
 pub use lifecycle::LifecycleConfig;

@@ -3,6 +3,8 @@
 use bitcode::{Decode, Encode};
 use bytes::Bytes;
 
+use engine_constants::schema::MAX_SNAPSHOT_BYTES;
+
 use crate::descriptor::SchemaDescriptor;
 use crate::error::SchemaError;
 use crate::flags::FieldFlags;
@@ -192,36 +194,89 @@ pub fn partition_owner_fields(
     desc: &SchemaDescriptor,
     owner_entity_id: u32,
 ) -> (DynamicDeltaBatch, DynamicDeltaBatch) {
-    let mut public_entities = Vec::new();
+    let (private_mask, owner_only_mask, _) = desc.flag_masks();
+    if desc.fields.len() <= 64 && (private_mask | owner_only_mask) == 0 {
+        return (
+            batch.clone(),
+            DynamicDeltaBatch {
+                tick: batch.tick,
+                ack_seq: batch.ack_seq,
+                updated: Vec::new(),
+                removed: Vec::new(),
+            },
+        );
+    }
+
+    let mut public_entities = Vec::with_capacity(batch.updated.len());
     let mut owner_entities = Vec::new();
 
     for ent in &batch.updated {
-        let mut pub_patches = Vec::new();
-        let mut priv_patches = Vec::new();
+        let is_owner = ent.entity_id == owner_entity_id;
+        let (mut pub_count, mut priv_count) = (0usize, 0usize);
         for p in &ent.patches {
-            let flags = desc.field_flags(p.field_idx);
-            if flags.contains(FieldFlags::PRIVATE) {
+            let (is_private, is_owner_only) = patch_privacy(desc, p.field_idx, private_mask, owner_only_mask);
+            if is_private {
                 continue;
             }
-            if flags.contains(FieldFlags::OWNER_ONLY) {
-                if ent.entity_id == owner_entity_id {
-                    priv_patches.push(p.clone());
+            if is_owner_only {
+                if is_owner {
+                    priv_count += 1;
                 }
             } else {
-                pub_patches.push(p.clone());
+                pub_count += 1;
             }
         }
-        if !pub_patches.is_empty() {
+
+        if pub_count > 0 && priv_count == 0 {
+            let mut pub_patches = Vec::with_capacity(pub_count);
+            for p in &ent.patches {
+                let (is_private, is_owner_only) =
+                    patch_privacy(desc, p.field_idx, private_mask, owner_only_mask);
+                if !is_private && !is_owner_only {
+                    pub_patches.push(p.clone());
+                }
+            }
             public_entities.push(EntityPatch {
                 entity_id: ent.entity_id,
                 patches: pub_patches,
             });
-        }
-        if !priv_patches.is_empty() {
-            owner_entities.push(EntityPatch {
-                entity_id: ent.entity_id,
-                patches: priv_patches,
-            });
+        } else if pub_count > 0 || priv_count > 0 {
+            let mut pub_patches = if pub_count > 0 {
+                Vec::with_capacity(pub_count)
+            } else {
+                Vec::new()
+            };
+            let mut priv_patches = if priv_count > 0 {
+                Vec::with_capacity(priv_count)
+            } else {
+                Vec::new()
+            };
+            for p in &ent.patches {
+                let (is_private, is_owner_only) =
+                    patch_privacy(desc, p.field_idx, private_mask, owner_only_mask);
+                if is_private {
+                    continue;
+                }
+                if is_owner_only {
+                    if is_owner {
+                        priv_patches.push(p.clone());
+                    }
+                } else {
+                    pub_patches.push(p.clone());
+                }
+            }
+            if !pub_patches.is_empty() {
+                public_entities.push(EntityPatch {
+                    entity_id: ent.entity_id,
+                    patches: pub_patches,
+                });
+            }
+            if !priv_patches.is_empty() {
+                owner_entities.push(EntityPatch {
+                    entity_id: ent.entity_id,
+                    patches: priv_patches,
+                });
+            }
         }
     }
 
@@ -239,6 +294,102 @@ pub fn partition_owner_fields(
             removed: Vec::new(),
         },
     )
+}
+
+/// Partition a [`DynamicDeltaBatch`] into reusable `public` and `owner` scratch batches.
+/// Zero heap allocations once `public` and `owner` capacities have warmed up.
+pub fn partition_owner_fields_into(
+    batch: &DynamicDeltaBatch,
+    desc: &SchemaDescriptor,
+    owner_entity_id: u32,
+    public: &mut DynamicDeltaBatch,
+    owner: &mut DynamicDeltaBatch,
+) {
+    public.tick = batch.tick;
+    public.ack_seq = batch.ack_seq;
+    public.removed.clear();
+    public.removed.extend_from_slice(&batch.removed);
+
+    owner.tick = batch.tick;
+    owner.ack_seq = batch.ack_seq;
+    owner.removed.clear();
+
+    let (private_mask, owner_only_mask, _) = desc.flag_masks();
+    let old_pub_len = public.updated.len();
+    let old_own_len = owner.updated.len();
+    let mut pub_idx = 0usize;
+    let mut own_idx = 0usize;
+
+    for ent in &batch.updated {
+        let is_owner = ent.entity_id == owner_entity_id;
+        let mut pub_slot: Option<usize> = None;
+        let mut own_slot: Option<usize> = None;
+
+        for p in &ent.patches {
+            let (is_private, is_owner_only) =
+                patch_privacy(desc, p.field_idx, private_mask, owner_only_mask);
+            if is_private {
+                continue;
+            }
+            if is_owner_only {
+                if is_owner {
+                    let idx = *own_slot.get_or_insert_with(|| {
+                        let idx = own_idx;
+                        if idx < old_own_len {
+                            owner.updated[idx].entity_id = ent.entity_id;
+                            owner.updated[idx].patches.clear();
+                        } else {
+                            owner.updated.push(EntityPatch {
+                                entity_id: ent.entity_id,
+                                patches: Vec::new(),
+                            });
+                        }
+                        own_idx += 1;
+                        idx
+                    });
+                    owner.updated[idx].patches.push(p.clone());
+                }
+            } else {
+                let idx = *pub_slot.get_or_insert_with(|| {
+                    let idx = pub_idx;
+                    if idx < old_pub_len {
+                        public.updated[idx].entity_id = ent.entity_id;
+                        public.updated[idx].patches.clear();
+                    } else {
+                        public.updated.push(EntityPatch {
+                            entity_id: ent.entity_id,
+                            patches: Vec::new(),
+                        });
+                    }
+                    pub_idx += 1;
+                    idx
+                });
+                public.updated[idx].patches.push(p.clone());
+            }
+        }
+    }
+
+    public.updated.truncate(pub_idx);
+    owner.updated.truncate(own_idx);
+}
+
+#[inline]
+fn patch_privacy(
+    desc: &SchemaDescriptor,
+    field_idx: u8,
+    private_mask: u64,
+    owner_only_mask: u64,
+) -> (bool, bool) {
+    if (field_idx as usize) < 64 {
+        let bit = 1u64 << field_idx;
+        ((private_mask & bit) != 0, (owner_only_mask & bit) != 0)
+    } else {
+        let flags = desc.field_flags(field_idx);
+        (
+            flags.contains(FieldFlags::PRIVATE),
+            flags.contains(FieldFlags::OWNER_ONLY),
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Encode, Decode)]
@@ -292,11 +443,28 @@ pub fn decode_wire(bytes: &[u8]) -> Result<WireMessage, SchemaError> {
 /// Compress a large state snapshot using fast `lz4_flex` with prepended uncompressed size.
 #[inline]
 pub fn compress_snapshot(raw: &[u8]) -> Vec<u8> {
+    debug_assert!(
+        raw.len() <= MAX_SNAPSHOT_BYTES,
+        "snapshot exceeds MAX_SNAPSHOT_BYTES ({MAX_SNAPSHOT_BYTES}); the decoder will reject it"
+    );
     lz4_flex::compress_prepend_size(raw)
 }
 
 /// Decompress an LZ4 snapshot created by [`compress_snapshot`].
+///
+/// The 4-byte size prefix is untrusted whenever the payload can come from a
+/// remote peer. It is validated against [`MAX_SNAPSHOT_BYTES`] *before* any
+/// allocation: lz4_flex's `decompress_size_prepended` would otherwise reserve
+/// up to `u32::MAX` (~4 GiB) of heap from a handful of crafted input bytes
+/// (memory-amplification DoS).
 #[inline]
 pub fn decompress_snapshot(compressed: &[u8]) -> Result<Vec<u8>, SchemaError> {
-    Ok(lz4_flex::decompress_size_prepended(compressed)?)
+    let (declared, rest) = lz4_flex::block::uncompressed_size(compressed)?;
+    if declared > MAX_SNAPSHOT_BYTES {
+        return Err(SchemaError::SnapshotTooLarge {
+            declared,
+            max: MAX_SNAPSHOT_BYTES,
+        });
+    }
+    Ok(lz4_flex::decompress(rest, declared)?)
 }

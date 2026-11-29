@@ -18,7 +18,11 @@ members = [
     "crates/engine-manager",
     "crates/engine-server",
     "crates/engine-sdk",
+    "crates/engine-sdk-macros",
     "crates/cyg-client",
+    "crates/cyg-web",
+    "crates/cyg-shared-engine",
+    "crates/cyg-shared-engine-macros",
     "crates/cyg-loadtest",
     "crates/cyg-bench",
 ]

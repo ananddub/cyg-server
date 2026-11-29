@@ -1,0 +1,6 @@
+error: duplicate backend event name `foo`
+ --> tests/ui/cyg_backend_dup_name.rs:6:5
+  |
+6 | /     #[event("foo")]
+7 | |     Bar,
+  | |_______^

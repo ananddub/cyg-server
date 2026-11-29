@@ -23,6 +23,8 @@ pub const TAG_PONG: u8 = tag::PONG;
 pub const TAG_JOINED: u8 = tag::JOINED;
 /// The server processed commands up to a number.
 pub const TAG_COMMAND_ACK: u8 = tag::COMMAND_ACK;
+/// Join refused by the room: carries `code` and `message`.
+pub const TAG_AUTH_ERROR: u8 = tag::AUTH_ERROR;
 
 pub const OP_UPSERT: u8 = op::UPSERT;
 pub const OP_REMOVE: u8 = op::REMOVE;

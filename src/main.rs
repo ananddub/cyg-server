@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use clap::Parser;
@@ -28,13 +28,37 @@ struct Cli {
     #[arg(short, long)]
     tick_rate: Option<u32>,
 
-    /// Path to the default core `.wasm` room module (auto-cached as blake3 `.cwasm`)
+    /// Path to the default core `.wasm` room module (auto-cached as blake3 `.cwasm`).
+    /// Overrides `wasm_module` from the config when given.
     #[arg(long)]
     wasm: Option<PathBuf>,
 
     /// Log filter used when `RUST_LOG` is unset
     #[arg(long, default_value = "info")]
     log_level: String,
+}
+
+/// `cyg.toml` in the working directory is used when `--config` is not given.
+fn config_path(explicit: Option<PathBuf>) -> Option<PathBuf> {
+    explicit.or_else(|| {
+        let p = PathBuf::from("cyg.toml");
+        p.is_file().then_some(p)
+    })
+}
+
+/// The module to boot: an explicit `--wasm` wins; otherwise `wasm_module` from the config file
+/// (relative paths resolve against the config's directory) when that file exists.
+fn resolve_wasm(cli_wasm: Option<&Path>, config: Option<&Path>, wasm_module: &Path) -> Option<PathBuf> {
+    if let Some(w) = cli_wasm {
+        return Some(w.to_path_buf());
+    }
+    let cfg = config?;
+    let path = if wasm_module.is_absolute() {
+        wasm_module.to_path_buf()
+    } else {
+        cfg.parent().unwrap_or(Path::new("")).join(wasm_module)
+    };
+    path.is_file().then_some(path)
 }
 
 #[tokio::main]
@@ -48,7 +72,8 @@ async fn main() -> Result<()> {
         .with_thread_names(true)
         .init();
 
-    let mut cfg = engine_config::load_config(cli.config.as_deref())?;
+    let config_file = config_path(cli.config.clone());
+    let mut cfg = engine_config::load_config(config_file.as_deref())?;
     if let Some(port) = cli.port {
         cfg.port = port;
     }
@@ -59,8 +84,10 @@ async fn main() -> Result<()> {
         cfg.tick_rate = tick_rate;
     }
 
+    let cfg_wasm_module = cfg.wasm_module.clone();
     let host = GameHost::boot(cfg)?;
-    if let Some(wasm_path) = cli.wasm.as_deref() {
+    let wasm = resolve_wasm(cli.wasm.as_deref(), config_file.as_deref(), &cfg_wasm_module);
+    if let Some(wasm_path) = wasm.as_deref() {
         let bytes = std::fs::read(wasm_path)?;
         let cache_base = wasm_path.with_extension("cwasm");
         unsafe {
@@ -76,4 +103,32 @@ async fn main() -> Result<()> {
     host.serve_until_shutdown().await?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_wasm_flag_wins() {
+        let r = resolve_wasm(Some(Path::new("/x/a.wasm")), Some(Path::new("/p/cyg.toml")), Path::new("game.wasm"));
+        assert_eq!(r.as_deref(), Some(Path::new("/x/a.wasm")));
+    }
+
+    #[test]
+    fn wasm_module_resolves_next_to_the_config() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(t.path().join("game.wasm"), b"\0asm").unwrap();
+        let cfg = t.path().join("cyg.toml");
+        assert_eq!(resolve_wasm(None, Some(&cfg), Path::new("game.wasm")), Some(t.path().join("game.wasm")));
+        assert_eq!(resolve_wasm(None, Some(&cfg), Path::new("missing.wasm")), None);
+        let abs = t.path().join("game.wasm");
+        assert_eq!(resolve_wasm(None, Some(&cfg), &abs), Some(abs.clone()));
+        assert_eq!(resolve_wasm(None, None, Path::new("game.wasm")), None, "no config, no auto module");
+    }
+
+    #[test]
+    fn explicit_config_path_is_kept() {
+        assert_eq!(config_path(Some(PathBuf::from("a.toml"))), Some(PathBuf::from("a.toml")));
+    }
 }

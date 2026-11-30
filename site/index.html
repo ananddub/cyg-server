@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CYG — Server-Authoritative Netcode. Zero Boilerplate.</title>
+<meta name="description" content="CYG is a Rust multiplayer game engine: Wasmtime guest rooms, WebRTC binary deltas, and client-side prediction in browser WebAssembly.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23ededf0'/%3E%3Crect x='9' y='9' width='14' height='14' rx='3' fill='%2309090b'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="backdrop"></div>
+
+<nav class="top">
+  <div class="wrap">
+    <a class="logo" href="#"><i></i>CYG</a>
+    <div class="links">
+      <a href="#demo">Play</a>
+      <a href="#code">Code</a>
+      <a href="#compare">Compare</a>
+    </div>
+    <div class="spacer"></div>
+    <a class="btn primary" href="#start">Get started</a>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap wide">
+    <span class="pill"><b></b>Server-authoritative multiplayer engine for Rust</span>
+    <h1>Shoot first. <span class="soft">The server catches up.</span></h1>
+    <p class="sub">This arena is a live netcode simulation. Aim with the mouse, fire, then drag the lag sliders and watch CYG rewind time to confirm your hit.</p>
+
+    <div class="stage" id="demo">
+      <div class="toolbar">
+        <div class="seg" id="modes" role="group" aria-label="View">
+          <button type="button" data-mode="split" aria-pressed="true">Split</button>
+          <button type="button" data-mode="client" aria-pressed="false">Client</button>
+          <button type="button" data-mode="server" aria-pressed="false">Server</button>
+        </div>
+        <div class="ctl"><label for="ping">Latency <output id="pingO">80 ms</output></label>
+          <input id="ping" type="range" min="0" max="400" step="5" value="80"></div>
+        <div class="ctl"><label for="loss">Packet loss <output id="lossO">5 %</output></label>
+          <input id="loss" type="range" min="0" max="30" step="1" value="5"></div>
+        <button class="btn spike" id="spike" type="button">⚡ Spike lag +300ms</button>
+      </div>
+
+      <div class="panes" id="panes" data-mode="split" tabindex="0" aria-label="Game arena. Move with W A S D or arrow keys, aim with the mouse, click or press space to fire.">
+        <div class="pane" id="paneC">
+          <canvas id="cvC"></canvas>
+          <div class="ov tag" id="tagC"></div>
+          <div class="ov tel" id="telC"></div>
+        </div>
+        <div class="pane" id="paneS">
+          <canvas id="cvS"></canvas>
+          <div class="ov tag srv" id="tagS"></div>
+          <div class="ov tel" id="telS"></div>
+        </div>
+        <button class="mute" id="mute" type="button" aria-pressed="false"></button>
+        <div class="hint" id="hint"><kbd>Click</kbd> / <kbd>Space</kbd> fire <i></i> <kbd>W A S D</kbd> move <i></i> mouse to aim</div>
+      </div>
+
+      <div class="hud" aria-live="off">
+        <div class="stat"><small>RTT</small><b><span id="sRtt">80</span><em>ms</em></b></div>
+        <div class="stat"><small>Rewind window</small><b><span id="sRew">—</span><em>ms</em></b></div>
+        <div class="stat"><small>Server-confirmed</small><b><span id="sAcc">—</span><em>%</em></b></div>
+        <div class="stat"><small>Drones down</small><b id="sKills">0</b></div>
+        <div class="stat"><small>Packets lost</small><b id="sLost">0</b></div>
+        <div class="stat"><small>FPS</small><b id="sFps">60</b></div>
+      </div>
+    </div>
+    <p class="foot-note">Browser simulation of the lag-compensation model (60 Hz server, 20 Hz snapshots, lossy delayed links) — not a live CYG server. The rewind window is the full gap between what you saw when you fired and when the shot reached the server: round-trip delay plus interpolation.</p>
+
+    <div class="quick" id="start">
+      <header><span>terminal</span><button class="btn copy" id="copy" type="button" aria-label="Copy quickstart commands">Copy</button></header>
+<pre id="qs"><span class="p">$ </span>cargo install cyg
+<span class="p">$ </span>cyg new my-game
+<span class="p">$ </span>cd my-game &amp;&amp; cyg dev</pre>
+    </div>
+    <div class="hero-meta"><span>Rooms run as Wasmtime guests</span><span>WebRTC + WebSocket transport</span><span>Typed state, auto-synced</span></div>
+  </div>
+</header>
+
+<section id="code">
+  <div class="wrap">
+    <div class="eyebrow">Zero netcode</div>
+    <h2>Write the game. Not the plumbing.</h2>
+    <p class="lede">State, entities and messages are plain Rust types. CYG generates the schema, the binary delta encoding, the client bindings and the prediction runtime.</p>
+
+    <div class="code-shell reveal">
+      <div class="tabs" role="tablist">
+        <button role="tab" id="tabRs" aria-selected="true" aria-controls="codeView">Rust server · src/lib.rs</button>
+        <button role="tab" id="tabTs" aria-selected="false" aria-controls="codeView">TypeScript client · client.ts</button>
+        <span class="meta" id="lines"></span>
+      </div>
+      <div class="code-body">
+        <pre id="codeView" role="tabpanel" tabindex="0"><code></code></pre>
+        <div class="notes">
+          <h4>What you didn't write</h4>
+          <ul id="noteList"></ul>
+          <div class="callout"><s>3 crates to wire together.</s><s>Manual WASM fetch &amp; init.</s><s>ID-range hacks for entities.</s>
+            <div style="margin-top:10px">One crate. One command. It just syncs.</div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="compare">
+  <div class="wrap">
+    <div class="eyebrow">CYG vs Colyseus 0.18</div>
+    <h2>Same ergonomics. Different ceiling.</h2>
+    <p class="lede">Colyseus set the bar for approachable multiplayer. CYG keeps that experience and moves the hot path out of a garbage-collected runtime.</p>
+
+    <div class="cmp reveal" id="cmp">
+      <div class="cmp-head"><div class="k-h"></div><div class="us">CYG</div><div class="them">Colyseus 0.18</div></div>
+
+      <div class="cmp-row"><div class="k">Tick latency</div>
+        <div class="v">&lt; 1 ms<small>Wasmtime guest room, native Rust</small><div class="bar"><i class="us" style="--w:7%"></i></div></div>
+        <div class="v">8–15 ms<small>Node / V8 event loop</small><div class="bar"><i class="them" style="--w:75%"></i></div></div></div>
+
+      <div class="cmp-row"><div class="k">Client prediction</div>
+        <div class="v">Microsecond WASM<small>same Rust code as the server</small><div class="bar"><i class="us" style="--w:6%"></i></div></div>
+        <div class="v">JS reconciler<small>hand-written, separate codepath</small><div class="bar"><i class="them" style="--w:60%"></i></div></div></div>
+
+      <div class="cmp-row"><div class="k">Transport</div>
+        <div class="v">WebRTC DataChannels + WebSocket<small>unreliable UDP-style for inputs &amp; deltas</small></div>
+        <div class="v">WebSocket (TCP)<small>head-of-line blocking under loss</small></div></div>
+
+      <div class="cmp-row"><div class="k">Memory &amp; GC</div>
+        <div class="v">Zero GC pauses<small>deterministic allocation</small><div class="bar"><i class="us" style="--w:4%"></i></div></div>
+        <div class="v">V8 GC pauses<small>latency spikes at scale</small><div class="bar"><i class="them" style="--w:55%"></i></div></div></div>
+
+      <div class="cmp-row"><div class="k">State layout</div>
+        <div class="v">Typed named maps<small><code>Map&lt;Player&gt;</code></small></div>
+        <div class="v">Typed named maps<small><code>MapSchema&lt;Player&gt;</code> — parity</small></div></div>
+    </div>
+    <p class="foot-note">Bars are relative magnitudes for the metrics shown (lower is better). Latency and GC figures describe design characteristics and typical ranges, not a controlled benchmark — measure with your own game.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="cta reveal">
+      <h2>Ship multiplayer this afternoon.</h2>
+      <p class="lede" style="margin:0 auto">Scaffold, run and iterate with hot reload. The server, the client SDK and the transport are already connected.</p>
+      <div class="row">
+        <button class="btn primary" type="button" id="copy2">Copy: cargo install cyg</button>
+        <a class="btn" href="#demo">Back to the arena</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer><div class="wrap"><span>CYG — multiplayer engine for Rust</span><span>Server-authoritative · Wasmtime · WebRTC · WebAssembly</span></div></footer>
+
+<script src="app.js" defer></script>
+</body>
+</html>

@@ -27,6 +27,14 @@ pub struct CliSection {
     pub dts_out: Option<String>,
 }
 
+/// The optional `[client]` table of `cyg.toml`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ClientSection {
+    /// Tree-shake the predict exports out of `game.wasm` into `game.predict.wasm`.
+    #[serde(default)]
+    pub slice: bool,
+}
+
 /// A Cargo package the project builds to wasm.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrateInfo {
@@ -71,6 +79,7 @@ pub struct Project {
     /// The whole `cyg.toml`.
     pub config: toml::Value,
     pub cli: CliSection,
+    pub client_cfg: ClientSection,
     pub name: String,
     pub room: CrateInfo,
     pub predict: Option<CrateInfo>,
@@ -116,6 +125,10 @@ impl Project {
             Some(v) => v.clone().try_into().context("invalid [cli] table in cyg.toml")?,
             None => CliSection::default(),
         };
+        let client_cfg: ClientSection = match config.get("client") {
+            Some(v) => v.clone().try_into().context("invalid [client] table in cyg.toml")?,
+            None => ClientSection::default(),
+        };
         let name = config
             .get("name")
             .and_then(|n| n.as_str())
@@ -137,7 +150,24 @@ impl Project {
             .map(|d| CrateInfo::load(&d))
             .transpose()?;
         let client = resolve(&root, &cli.client, "client", "package.json");
-        Ok(Self { root, config_path, config, cli, name, room, predict, client })
+        Ok(Self { root, config_path, config, cli, client_cfg, name, room, predict, client })
+    }
+
+    /// Single-crate layout: the project root itself is the one package holding room + predict.
+    pub fn is_single(&self) -> bool {
+        self.room.dir == self.root
+    }
+
+    /// Base name of the built artifacts: `game` for the single layout, `room` otherwise.
+    pub fn wasm_stem(&self) -> &'static str {
+        if self.is_single() { "game" } else { "room" }
+    }
+
+    /// Where `cyg-server` looks for the module: `wasm_module` (relative to `cyg.toml`), default
+    /// `game.wasm`.
+    pub fn wasm_module_path(&self) -> PathBuf {
+        let rel = self.config.get("wasm_module").and_then(|v| v.as_str()).unwrap_or("game.wasm");
+        self.root.join(rel)
     }
 
     /// `web_port` from `cyg.toml` (the server default is 3000).
@@ -149,7 +179,8 @@ impl Project {
         if self.cli.dts_types.is_empty() {
             return None;
         }
-        let rel = self.cli.dts_out.as_deref().unwrap_or("client/src/cyg.generated.d.ts");
+        let default = if self.is_single() { "client/src/cyg.d.ts" } else { "client/src/cyg.generated.d.ts" };
+        let rel = self.cli.dts_out.as_deref().unwrap_or(default);
         Some(self.root.join(rel))
     }
 }
@@ -213,6 +244,38 @@ mod tests {
         assert_eq!(p.web_port(), 3000);
         // name falls back to the directory name
         assert_eq!(p.name, t.path().file_name().unwrap().to_string_lossy());
+    }
+
+    #[test]
+    fn single_crate_layout_and_client_slice() {
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "cyg.toml", "[client]\nslice = true\n");
+        krate(t.path(), ".", "solo", "");
+        let p = Project::discover(t.path()).unwrap();
+        assert!(p.is_single() && p.client_cfg.slice);
+        assert!(p.dts_out().is_none());
+        write(t.path(), "cyg.toml", "[cli]\ndts_types = [\"solo::W\"]\n");
+        let p = Project::discover(t.path()).unwrap();
+        assert!(p.dts_out().unwrap().ends_with("client/src/cyg.d.ts"));
+        write(t.path(), "cyg.toml", "[client]\nslice = true\n");
+        let p = Project::discover(t.path()).unwrap();
+        assert_eq!(p.wasm_stem(), "game");
+        assert!(p.wasm_module_path().ends_with("game.wasm"));
+        write(t.path(), "cyg.toml", "wasm_module = \"out/x.wasm\"\n");
+        let p = Project::discover(t.path()).unwrap();
+        assert!(!p.client_cfg.slice && p.wasm_module_path().ends_with("out/x.wasm"));
+        write(t.path(), "cyg.toml", "[client]\nslice = 3\n");
+        assert!(Project::discover(t.path()).unwrap_err().to_string().contains("[client]"));
+    }
+
+    #[test]
+    fn multi_crate_layout_is_not_single() {
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "cyg.toml", "");
+        krate(t.path(), "room", "r", "");
+        let p = Project::discover(t.path()).unwrap();
+        assert!(!p.is_single());
+        assert_eq!(p.wasm_stem(), "room");
     }
 
     #[test]

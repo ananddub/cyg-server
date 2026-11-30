@@ -13,6 +13,7 @@ struct RoomMetaAttr {
     server_msg_ty: Option<TokenTree>,
     input_ty: Option<TokenTree>,
     backend_ty: Option<TokenTree>,
+    options_ty: Option<TokenTree>,
     manual_sync: bool,
 }
 
@@ -102,13 +103,16 @@ fn parse_attr(attr: TokenStream) -> Result<RoomMetaAttr, TokenStream> {
             "input" => {
                 meta.input_ty = Some(val.clone());
             }
+            "options" => {
+                meta.options_ty = Some(val.clone());
+            }
             "backend" => {
                 meta.backend_ty = Some(val.clone());
             }
             other => {
                 return Err(Error::new_at_tokens(
                     key,
-                    format!("unknown #[game_room] option `{other}` (expected filter_by, sort_by, max_clients, msg, server_msg, input, backend, manual_sync)"),
+                    format!("unknown #[game_room] option `{other}` (expected filter_by, sort_by, max_clients, msg, server_msg, input, backend, options, manual_sync)"),
                 )
                 .to_compile_error());
             }
@@ -116,6 +120,99 @@ fn parse_attr(attr: TokenStream) -> Result<RoomMetaAttr, TokenStream> {
         i += 3;
     }
     Ok(meta)
+}
+
+const HOOKS: [&str; 7] =
+    ["on_create", "on_join", "on_leave", "on_step", "on_message", "on_tick", "on_auth"];
+
+/// Lower an inherent `impl Room { #[on_create] fn ... }` into the inherent impl plus a
+/// forwarding `impl GameRoom for Room`. Returns the tokens and the typed `on_message` fn name.
+fn lower_unified(
+    imp: &mut venial::Impl,
+    meta: &RoomMetaAttr,
+) -> Result<(TokenStream, Option<proc_macro2::Ident>), TokenStream> {
+    let ty = imp.self_ty.clone();
+    let mut found: Vec<(String, proc_macro2::Ident)> = Vec::new();
+    for m in imp.body_items.iter_mut() {
+        let venial::ImplMember::AssocFunction(f) = m else { continue };
+        let mut hook = None;
+        f.attributes.retain(|a| {
+            let name = a.path.iter().map(|t| t.to_string()).collect::<String>();
+            let name = name.rsplit("::").next().unwrap_or("").to_owned();
+            if HOOKS.contains(&name.as_str()) {
+                hook = Some(name);
+                false
+            } else {
+                true
+            }
+        });
+        if let Some(h) = hook {
+            if found.iter().any(|(n, _)| *n == h) {
+                return Err(Error::new_at_tokens(&f.name, format!("duplicate #[{h}] hook"))
+                    .to_compile_error());
+            }
+            found.push((h, f.name.clone()));
+        }
+    }
+    let get = |h: &str| found.iter().find(|(n, _)| n == h).map(|(_, i)| i.clone());
+    let opts = match &meta.options_ty {
+        Some(t) => quote! { #t },
+        None => quote! { () },
+    };
+    let mut typed_msg_fn = None;
+    let mut fwd = Vec::new();
+    if let Some(f) = get("on_create") {
+        fwd.push(quote! { fn on_create(&mut self, ctx: &engine_sdk::RoomContext) { self.#f(ctx) } });
+    }
+    if let Some(f) = get("on_auth") {
+        fwd.push(quote! {
+            fn on_auth(&mut self, ctx: &engine_sdk::RoomContext, client: engine_sdk::Client, options: &Self::Options)
+                -> Result<(), engine_sdk::AuthError> { self.#f(ctx, client, options) }
+        });
+    }
+    if let Some(f) = get("on_join") {
+        fwd.push(quote! {
+            fn on_join(&mut self, ctx: &engine_sdk::RoomContext, client: engine_sdk::Client, options: Self::Options) {
+                self.#f(ctx, client, options)
+            }
+        });
+    }
+    if let Some(f) = get("on_leave") {
+        fwd.push(quote! {
+            fn on_leave(&mut self, ctx: &engine_sdk::RoomContext, client: engine_sdk::Client, consented: bool) {
+                self.#f(ctx, client, consented)
+            }
+        });
+    }
+    if let Some(f) = get("on_step") {
+        fwd.push(quote! { fn on_step(&mut self, ctx: &engine_sdk::RoomContext, tick: i32, dt: f32) { self.#f(ctx, tick, dt) } });
+    }
+    if let Some(f) = get("on_tick") {
+        fwd.push(quote! { fn on_tick(&mut self, ctx: &engine_sdk::RoomContext, tick: i32, dt: f32) { self.#f(ctx, tick, dt) } });
+    }
+    if let Some(f) = get("on_message") {
+        if meta.msg_ty.is_some() {
+            typed_msg_fn = Some(f);
+        } else {
+            fwd.push(quote! {
+                fn on_message(&mut self, ctx: &engine_sdk::RoomContext, client: engine_sdk::Client, msg_type: &str, payload: &[u8]) {
+                    self.#f(ctx, client, msg_type, payload)
+                }
+            });
+        }
+    }
+    // Strip the (now handled) hook attributes from the emitted inherent impl.
+    let inherent = quote! { #imp };
+    Ok((
+        quote! {
+            #inherent
+            impl engine_sdk::GameRoom for #ty {
+                type Options = #opts;
+                #(#fwd)*
+            }
+        },
+        typed_msg_fn,
+    ))
 }
 
 pub fn expand(attr_tokens: TokenStream, item_tokens: TokenStream) -> TokenStream {
@@ -134,10 +231,24 @@ pub fn expand(attr_tokens: TokenStream, item_tokens: TokenStream) -> TokenStream
                 .to_compile_error();
         }
     };
-    let has_options_type = imp.body_items.iter().any(|m| {
+    let mut typed_msg_fn: Option<proc_macro2::Ident> = None;
+    let unified_out = if imp.trait_ty.is_none() {
+        match lower_unified(&mut imp, &meta) {
+            Ok((ts, f)) => {
+                typed_msg_fn = f;
+                Some(ts)
+            }
+            Err(e) => return e,
+        }
+    } else {
+        None
+    };
+    let has_options_type = unified_out.is_some() || imp.body_items.iter().any(|m| {
         matches!(m, venial::ImplMember::AssocType(t) if t.name.to_string() == "Options")
     });
-    let item_out = if has_options_type {
+    let item_out = if let Some(ts) = unified_out {
+        ts
+    } else if has_options_type {
         item_tokens
     } else {
         if let Ok(Item::Impl(dummy)) = venial::parse_item(quote! { impl __Dummy { type Options = (); } })
@@ -211,11 +322,14 @@ pub fn expand(attr_tokens: TokenStream, item_tokens: TokenStream) -> TokenStream
         quote! {}
     };
 
+    let typed_call = typed_msg_fn
+        .clone()
+        .unwrap_or_else(|| proc_macro2::Ident::new("on_message", proc_macro2::Span::call_site()));
     let msg_dispatch = if let Some(msg_ty) = &meta.msg_ty {
         quote! {
             if !consumed {
                 if let Some(__typed_msg) = <#msg_ty as engine_sdk::CygMessage>::decode_envelope_msg(msg_type, body) {
-                    r.on_message(&engine_sdk::RoomContext, client, __typed_msg);
+                    r.#typed_call(&engine_sdk::RoomContext, client, __typed_msg);
                 } else {
                     <#ty as engine_sdk::GameRoom>::on_message(
                         r,
@@ -310,7 +424,7 @@ pub fn expand(attr_tokens: TokenStream, item_tokens: TokenStream) -> TokenStream
 
         static __CYG_ROOM_CELL: __CygRoomCell = __CygRoomCell(std::cell::UnsafeCell::new(None));
 
-        fn __cyg_with_room<R>(f: impl FnOnce(&mut #ty) -> R) -> R {
+        fn __cyg_with_room<__CygR>(f: impl FnOnce(&mut #ty) -> __CygR) -> __CygR {
             let slot = unsafe { &mut *__CYG_ROOM_CELL.0.get() };
             f(slot.get_or_insert_with(Default::default))
         }
@@ -420,12 +534,21 @@ pub fn expand(attr_tokens: TokenStream, item_tokens: TokenStream) -> TokenStream
                 if let Some(p) = <#ty as engine_sdk::GameRoom>::plugins(r) {
                     p.dispatch_tick(&engine_sdk::RoomContext, tick, dt);
                 }
+                <#ty as engine_sdk::GameRoom>::on_step(r, &engine_sdk::RoomContext, tick, dt);
                 <#ty as engine_sdk::GameRoom>::on_tick(r, &engine_sdk::RoomContext, tick, dt);
                 engine_sdk::clock::tick_room_clock((dt as f64) * 1000.0, |timer_id| {
                     <#ty as engine_sdk::GameRoom>::on_timer(r, &engine_sdk::RoomContext, timer_id);
                 });
                 <#ty as engine_sdk::GameRoom>::auto_sync(r, &engine_sdk::RoomContext);
                 #auto_sync_tick_expr
+            });
+        }
+
+        /// Pure simulation step (also used by client-side prediction).
+        #[unsafe(no_mangle)]
+        pub extern "C" fn cyg_predict_step(tick: i32, dt: f32) {
+            __cyg_with_room(|r| {
+                <#ty as engine_sdk::GameRoom>::on_step(r, &engine_sdk::RoomContext, tick, dt);
             });
         }
 

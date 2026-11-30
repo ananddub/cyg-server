@@ -82,6 +82,36 @@ fn clear_timer(inner: &mut RoomInner) {
     }
 }
 
+thread_local! {
+    /// Compiled game modules by content digest.
+    static MODULE_CACHE: RefCell<std::collections::HashMap<String, js_sys::WebAssembly::Module>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+/// A no-op stub for every function import of `module`, so the authoritative
+/// `game.wasm` instantiates in the browser without host imports.
+fn stub_imports(module: &js_sys::WebAssembly::Module) -> js_sys::Object {
+    let imports = js_sys::Object::new();
+    for d in js_sys::WebAssembly::Module::imports(module).iter() {
+        let get = |k: &str| js_sys::Reflect::get(&d, &k.into()).unwrap_or(JsValue::UNDEFINED);
+        let (m, n, kind) = (get("module"), get("name"), get("kind"));
+        let ns = match js_sys::Reflect::get(&imports, &m) {
+            Ok(v) if v.is_object() => v,
+            _ => {
+                let o: JsValue = js_sys::Object::new().into();
+                let _ = js_sys::Reflect::set(&imports, &m, &o);
+                o
+            }
+        };
+        let val: JsValue = match kind.as_string().as_deref() {
+            Some("function") => js_sys::Function::new_no_args("return 0").into(),
+            _ => continue,
+        };
+        let _ = js_sys::Reflect::set(&ns, &n, &val);
+    }
+    imports
+}
+
 #[wasm_bindgen]
 pub struct Room {
     inner: Rc<RefCell<RoomInner>>,
@@ -269,7 +299,7 @@ impl Room {
             wasm_source
         } else if wasm_source.is_instance_of::<js_sys::WebAssembly::Module>() {
             let module: js_sys::WebAssembly::Module = wasm_source.unchecked_into();
-            let imports = js_sys::Object::new();
+            let imports = stub_imports(&module);
             JsFuture::from(js_sys::WebAssembly::instantiate_module(&module, &imports)).await?
         } else {
             let bytes = if let Some(url) = wasm_source.as_string() {
@@ -293,12 +323,29 @@ impl Room {
             } else {
                 wasm_source
             };
-            let result = JsFuture::from(js_sys::WebAssembly::instantiate_buffer(
-                &js_sys::Uint8Array::new(&bytes).to_vec(),
-                &js_sys::Object::new(),
-            ))
-            .await?;
-            js_sys::Reflect::get(&result, &"instance".into())?
+            let digest = arg3
+                .as_ref()
+                .filter(|o| o.is_object())
+                .and_then(|o| opt(o, "digest").as_string());
+            let cached = digest
+                .as_ref()
+                .and_then(|d| MODULE_CACHE.with(|c| c.borrow().get(d).cloned()));
+            let module = match cached {
+                Some(m) => m,
+                None => {
+                    let m: js_sys::WebAssembly::Module = JsFuture::from(
+                        js_sys::WebAssembly::compile(&js_sys::Uint8Array::new(&bytes)),
+                    )
+                    .await?
+                    .unchecked_into();
+                    if let Some(d) = digest {
+                        MODULE_CACHE.with(|c| c.borrow_mut().insert(d, m.clone()));
+                    }
+                    m
+                }
+            };
+            let imports = stub_imports(&module);
+            JsFuture::from(js_sys::WebAssembly::instantiate_module(&module, &imports)).await?
         };
 
         let wasm = WasmStep::from_instance(&instance)?;

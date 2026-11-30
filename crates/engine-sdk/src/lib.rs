@@ -9,6 +9,7 @@ pub mod clock;
 pub mod collections;
 pub mod ctx;
 pub mod envelope;
+pub mod input;
 pub mod messages;
 pub mod plugins;
 pub mod room;
@@ -27,11 +28,12 @@ pub use backend::{BackendCodecError, CygBackend};
 pub use client::{Client, JoinOptions};
 pub use clock::{ClockCtx, RoomClock, TimerId};
 pub use collections::{ArraySchema, MapKey, MapSchema, MapValue, Nested};
-pub use engine_sdk_macros::{AutoSync, CygBackend, CygInput, CygMessage, StateSync, game_room};
+pub use engine_sdk_macros::{AutoSync, CygBackend, CygInput, CygMessage, StateSync, game_room, room};
 pub use ctx::{
     BackendCtx, EmitError, InterestCtx, NavCtx, NetCtx, Physics2dCtx, Physics3dCtx, RoomContext,
     Spatial2dCtx, Spatial3dCtx, VoiceCtx,
 };
+pub use input::{ClientInputs, Input, InputBuffer, PushError, Reject, RewindRing};
 pub use envelope::{Envelope, decode_envelope, encode_message, encode_state, encode_state_timed};
 pub use messages::{CygInput, CygMessage, message_descriptor, write_dts, write_state_views_ts};
 pub use plugins::{LobbyListing, LobbyRoom, PluginSet, QueueRoom, QueuedPlayer, RelayRoom, RoomPlugin};

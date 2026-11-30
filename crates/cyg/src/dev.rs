@@ -29,16 +29,17 @@ impl Drop for Proc {
     }
 }
 
-/// Arguments handed to `cyg-server` (pure; unit-tested).
-pub fn server_args(config: &Path, wasm: &Path, port: Option<u16>, web_port: u16) -> Vec<String> {
-    let mut v = vec![
-        "--config".into(),
-        config.display().to_string(),
-        "--wasm".into(),
-        wasm.display().to_string(),
-        "--web-port".into(),
-        web_port.to_string(),
-    ];
+/// Arguments handed to `cyg-server` (pure; unit-tested). `wasm` is passed (`--wasm`) only for
+/// the multi-crate layout; single-crate projects rely on `cyg-server` reading `wasm_module`
+/// from the config.
+pub fn server_args(config: &Path, wasm: Option<&Path>, port: Option<u16>, web_port: u16) -> Vec<String> {
+    let mut v = vec!["--config".into(), config.display().to_string()];
+    if let Some(w) = wasm {
+        v.push("--wasm".into());
+        v.push(w.display().to_string());
+    }
+    v.push("--web-port".into());
+    v.push(web_port.to_string());
     if let Some(p) = port {
         v.push("--port".into());
         v.push(p.to_string());
@@ -53,7 +54,7 @@ pub fn server_url(web_port: u16) -> String {
 
 fn spawn_server(bin: &Path, p: &Project, room: &Path, port: Option<u16>, web_port: u16) -> Result<Proc> {
     let child = Command::new(bin)
-        .args(server_args(&p.config_path, room, port, web_port))
+        .args(server_args(&p.config_path, (!p.is_single()).then_some(room), port, web_port))
         .current_dir(&p.root)
         .spawn()
         .with_context(|| format!("starting {}", bin.display()))?;
@@ -117,10 +118,10 @@ mod tests {
 
     #[test]
     fn server_args_wire_config_wasm_and_ports() {
-        let a = server_args(Path::new("/p/cyg.toml"), Path::new("/t/room.wasm"), None, 3100);
+        let a = server_args(Path::new("/p/cyg.toml"), Some(Path::new("/t/room.wasm")), None, 3100);
         assert_eq!(a, ["--config", "/p/cyg.toml", "--wasm", "/t/room.wasm", "--web-port", "3100"]);
-        let a = server_args(Path::new("c"), Path::new("w"), Some(9000), 1);
-        assert_eq!(&a[a.len() - 2..], ["--port", "9000"]);
+        let a = server_args(Path::new("c"), None, Some(9000), 1);
+        assert_eq!(a, ["--config", "c", "--web-port", "1", "--port", "9000"]);
     }
 
     #[test]

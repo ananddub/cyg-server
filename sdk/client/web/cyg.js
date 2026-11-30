@@ -81,6 +81,60 @@ export async function loadCygWasm(wasmUrlOrBytes) {
   return _wasmExports;
 }
 
+/** Compiled game modules by content digest. */
+const _moduleCache = new Map();
+
+/** A no-op / trapping stub for every import of `module` (host imports the browser lacks). */
+export function stubImports(module, { trap = false } = {}) {
+  const imports = {};
+  for (const { module: mod, name, kind } of WebAssembly.Module.imports(module)) {
+    const ns = (imports[mod] ??= {});
+    if (kind === "function") {
+      ns[name] = trap
+        ? () => {
+            throw new Error(`host import ${mod}.${name} is not available in the browser`);
+          }
+        : () => 0;
+    } else if (kind === "memory") {
+      ns[name] = new WebAssembly.Memory({ initial: 1, maximum: 65536 });
+    } else if (kind === "table") {
+      ns[name] = new WebAssembly.Table({ initial: 0, element: "anyfunc" });
+    } else if (kind === "global") {
+      ns[name] = new WebAssembly.Global({ value: "i32", mutable: false }, 0);
+    }
+  }
+  return imports;
+}
+
+/** Hex digest of the bytes, used when the join handshake gave none. */
+async function bytesDigest(bytes) {
+  const buf = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Compile `source` (bytes or a Module), cached by `digest`, and instantiate it with
+ * stubbed host imports so the one authoritative `game.wasm` runs in the browser.
+ */
+export async function instantiateGameWasm(source, { digest, trap = false } = {}) {
+  let module;
+  if (source instanceof WebAssembly.Module) {
+    module = source;
+  } else {
+    const key = digest ?? (await bytesDigest(source));
+    module = _moduleCache.get(key);
+    if (!module) {
+      module = await WebAssembly.compile(source);
+      _moduleCache.set(key, module);
+    }
+  }
+  return WebAssembly.instantiate(module, stubImports(module, { trap }));
+}
+
+export function clearWasmModuleCache() {
+  _moduleCache.clear();
+}
+
 class WasmBridge {
   constructor(exports) {
     this.w = exports;
@@ -959,6 +1013,46 @@ function addCollectionEvents(target) {
   });
 }
 
+const _snaps = new WeakMap();
+const lerp = (a, b, t) => a + (b - a) * t;
+
+/**
+ * Remote-entity snapshot interpolation: numeric fields blend between the two
+ * latest distinct snapshots (`alpha` 0..1; above 1 extrapolates, clamped to 2).
+ */
+function interpolatedOf(collection, alpha) {
+  let snap = _snaps.get(collection);
+  if (!snap) _snaps.set(collection, (snap = { prev: new Map(), curr: new Map() }));
+  const now = new Map();
+  const entries = collection instanceof Map ? collection.entries() : [...collection].entries();
+  for (const [key, entity] of entries) {
+    const f = {};
+    for (const k of Object.keys(entity)) if (typeof entity[k] === "number") f[k] = entity[k];
+    now.set(key, f);
+  }
+  let same = now.size === snap.curr.size;
+  if (same) {
+    outer: for (const [key, f] of now) {
+      const c = snap.curr.get(key);
+      if (!c) { same = false; break; }
+      for (const k in f) if (f[k] !== c[k]) { same = false; break outer; }
+    }
+  }
+  if (!same) {
+    snap.prev = snap.curr;
+    snap.curr = now;
+  }
+  const t = Math.min(Math.max(alpha, 0), 2);
+  const out = new Map();
+  for (const [key, c] of snap.curr) {
+    const p = snap.prev.get(key) ?? c;
+    const o = {};
+    for (const k in c) o[k] = k in p ? lerp(p[k], c[k], t) : c[k];
+    out.set(key, o);
+  }
+  return out;
+}
+
 class EntityCollection extends Map {
   constructor() {
     super();
@@ -981,6 +1075,9 @@ class EntityCollection extends Map {
     return this._change.add(cb);
   }
 
+  interpolated(alpha = 1) {
+    return interpolatedOf(this, alpha);
+  }
 }
 
 /** A synced `MapSchema`. */
@@ -1010,6 +1107,10 @@ export class ArrayView extends Array {
 
   onChange(cb) {
     return this._change.add(cb);
+  }
+
+  interpolated(alpha = 1) {
+    return interpolatedOf(this, alpha);
   }
 }
 
@@ -1265,6 +1366,36 @@ class Prediction {
     }
     const values = core.predictionView(passed, this._smoothing, part);
     return values ? this._object(values) : undefined;
+  }
+
+  /**
+   * Fixed-timestep accumulator: `dt` seconds passed; `makeCommand()` is called once
+   * per whole tick and its command is sent and applied. Returns the ticks run.
+   */
+  tick(dt, makeCommand) {
+    const core = this._core;
+    if (!core) return 0;
+    const rate = core.tickRate() || 60;
+    const step = 1 / rate;
+    this._acc = Math.min((this._acc ?? 0) + dt, step * 8);
+    let n = 0;
+    while (this._acc >= step) {
+      this._acc -= step;
+      const cmd = makeCommand?.();
+      if (cmd !== undefined && cmd !== null) this.command(cmd);
+      n++;
+    }
+    this._alpha = this._acc / step;
+    return n;
+  }
+
+  /** The state to draw: eased corrections, extrapolated by the sub-tick `alpha`. */
+  render(alpha = this._alpha ?? 0) {
+    const view = this.view(0);
+    if (!view) return view;
+    const vel = this._velocity?.(view);
+    if (vel) for (const k in vel) if (k in view) view[k] += vel[k] * alpha / (this._room.core.tickRate() || 60);
+    return view;
   }
 
   stop() {
@@ -1662,6 +1793,18 @@ export class Room {
    * predicts one entity; calling again replaces it.
    */
   predict(entity, fields, step, { smoothing = 12, betweenTicks = false, _world } = {}) {
+    // `predict(room.state.players, room.selfId, { step, fields })`
+    if (entity instanceof Map || Array.isArray(entity)) {
+      const o = step ?? {};
+      const self = entity instanceof Map ? entity.get(fields) : entity[fields];
+      if (!self) throw new Error("predict: the collection has no entry for selfId");
+      if (typeof o.step !== "function" || !o.fields) {
+        throw new Error("predict(collection, selfId) needs options { fields, step }");
+      }
+      const p = this.predict(self, o.fields, o.step, o);
+      p._velocity = o.velocity;
+      return p;
+    }
     const id = typeof entity === "number" ? entity : entity?.id;
     if (id === undefined) throw new Error("predict needs an entity");
     const rules = fieldRules(fields);
@@ -1699,7 +1842,7 @@ export class Room {
     if (source instanceof WebAssembly.Instance) {
       instance = source;
     } else if (source instanceof WebAssembly.Module) {
-      instance = await WebAssembly.instantiate(source, {});
+      instance = await WebAssembly.instantiate(source, stubImports(source, { trap: opts.trapImports }));
     } else {
       let bytes = source;
       if (typeof source === "string" || source instanceof URL) {
@@ -1707,8 +1850,10 @@ export class Room {
         if (!resp.ok) throw new Error(`failed to fetch predict wasm (${resp.status})`);
         bytes = await resp.arrayBuffer();
       }
-      const res = await WebAssembly.instantiate(bytes, {});
-      instance = res.instance ?? res;
+      instance = await instantiateGameWasm(bytes, {
+        digest: opts.digest,
+        trap: opts.trapImports,
+      });
     }
     const exports = instance.exports;
     const memory = exports.memory;
@@ -2004,6 +2149,37 @@ export class Room {
       const msg = d ? d.decode(raw) : null;
       if (msg) cb(msg);
     });
+  }
+
+  /**
+   * Typed input sender: stamps a monotonic sequence, keeps unacked inputs and
+   * piggybacks the last `redundancy` ones with each send. `encode(value)` -> bytes.
+   */
+  inputSender(encode = (v) => encodePayload(v), { redundancy = 3 } = {}) {
+    const room = this;
+    return {
+      seq: 0,
+      pending: [],
+      send(value) {
+        const seq = ++this.seq;
+        this.pending.push({ seq, bytes: encode(value) });
+        this.ack(room.lastCommandAck?.number ?? 0);
+        const recent = this.pending.slice(-redundancy);
+        const parts = [];
+        for (const { seq: s, bytes } of recent) {
+          parts.push(new Uint8Array([s & 255, (s >>> 8) & 255, (s >>> 16) & 255, (s >>> 24) & 255, bytes.length]), bytes);
+        }
+        const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+        let o = 0;
+        for (const p of parts) { out.set(p, o); o += p.length; }
+        room.sendInput(out);
+        return seq;
+      },
+      /** Drop inputs the server acknowledged. */
+      ack(seq) {
+        this.pending = this.pending.filter((i) => i.seq > seq);
+      },
+    };
   }
 
   sendInput(bytes, reliable = false, tick = 0) {

@@ -308,3 +308,10 @@ export type MessageCodec = {
 };
 export function defineMessage(spec: MessageSpec): MessageCodec;
 export function defineInput(spec: MessageSpec): MessageCodec;
+
+export function stubImports(module: WebAssembly.Module, opts?: { trap?: boolean }): WebAssembly.Imports;
+export function instantiateGameWasm(
+  source: BufferSource | WebAssembly.Module,
+  opts?: { digest?: string; trap?: boolean },
+): Promise<WebAssembly.Instance>;
+export function clearWasmModuleCache(): void;

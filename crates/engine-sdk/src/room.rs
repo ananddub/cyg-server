@@ -83,6 +83,8 @@ pub trait GameRoom: Default + 'static {
     /// Catch-all for backend WebSocket events (unknown event or payload decode failure).
     fn on_backend_event(&mut self, _ctx: &RoomContext, _event: &str, _data: &[u8]) {}
     fn on_join(&mut self, _ctx: &RoomContext, _client: Client, _options: Self::Options) {}
+    /// Fixed-step simulation (also exported as `cyg_predict_step`); runs before `on_tick`.
+    fn on_step(&mut self, _ctx: &RoomContext, _tick: i32, _dt: f32) {}
     fn on_tick(&mut self, _ctx: &RoomContext, _tick: i32, _dt: f32) {}
     /// Called when a timer scheduled via [`ClockCtx::after`](crate::ClockCtx::after) or
     /// [`ClockCtx::every`](crate::ClockCtx::every) fires.

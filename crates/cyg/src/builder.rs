@@ -60,18 +60,58 @@ pub fn build_wasm(krate: &CrateInfo) -> Result<PathBuf> {
 }
 
 /// Build the room (and the predict wasm when configured). Returns `(room.wasm, predict.wasm)`.
+///
+/// Single-crate projects build one package: its wasm is verified (`cyg_predict_*` must not reach
+/// host imports) and, with `[client] slice = true`, the predict half is tree-shaken into
+/// `game.predict.wasm` next to it. The result is also installed at `wasm_module` so
+/// `cyg-server --config cyg.toml` finds it without `--wasm`.
 pub fn build_wasms(p: &Project) -> Result<(PathBuf, Option<PathBuf>)> {
     let room = build_wasm(&p.room)?;
-    let predict = p.predict.as_ref().map(build_wasm).transpose()?;
-    Ok((room, predict))
+    if !p.is_single() {
+        let predict = p.predict.as_ref().map(build_wasm).transpose()?;
+        return Ok((room, predict));
+    }
+    let bytes = std::fs::read(&room).with_context(|| format!("reading {}", room.display()))?;
+    let has_predict = crate::wasm::has_predict_exports(&bytes)?;
+    let dst = p.wasm_module_path();
+    let mut predict = None;
+    if has_predict {
+        crate::wasm::verify_predict_pure(&bytes)?;
+        if p.client_cfg.slice {
+            let sliced = crate::wasm::slice_predict(&bytes)?;
+            let out = room.with_file_name("game.predict.wasm");
+            std::fs::write(&out, &sliced)?;
+            eprintln!("cyg: sliced game.predict.wasm ({} -> {} bytes)", bytes.len(), sliced.len());
+            predict = Some(out);
+        } else {
+            predict = Some(dst.clone());
+        }
+    }
+    if let Some(dir) = dst.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::copy(&room, &dst).with_context(|| format!("installing {}", dst.display()))?;
+    Ok((dst, predict))
+}
+
+/// File name the browser fetches the prediction module under.
+pub fn predict_public_name(p: &Project) -> String {
+    match (&p.predict, p.is_single()) {
+        (Some(k), _) => k.wasm_file_name(),
+        (None, true) if p.client_cfg.slice => "game.predict.wasm".into(),
+        (None, _) => "game.wasm".into(),
+    }
 }
 
 /// Copy the predict wasm to `client/public/` (served as `/<name>.wasm`).
 pub fn publish_predict(p: &Project, predict_wasm: &Path) -> Result<Option<PathBuf>> {
-    let (Some(client), Some(krate)) = (&p.client, &p.predict) else { return Ok(None) };
+    let Some(client) = &p.client else { return Ok(None) };
+    if p.predict.is_none() && !p.is_single() {
+        return Ok(None);
+    }
     let public = client.join("public");
     std::fs::create_dir_all(&public)?;
-    let dst = public.join(krate.wasm_file_name());
+    let dst = public.join(predict_public_name(p));
     std::fs::copy(predict_wasm, &dst)
         .with_context(|| format!("copying predict wasm to {}", dst.display()))?;
     Ok(Some(dst))
@@ -113,18 +153,18 @@ pub fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Rewrite `cyg.toml` for the output folder: `wasm_module` points at the sibling `room.wasm`
+/// Rewrite `cyg.toml` for the output folder: `wasm_module` points at the sibling wasm
 /// and the `[cli]` table (a dev-time concern) is dropped.
 pub fn deploy_config(p: &Project) -> Result<String> {
     let mut cfg = p.config.clone();
     if let Some(t) = cfg.as_table_mut() {
         t.remove("cli");
-        t.insert("wasm_module".into(), toml::Value::String("room.wasm".into()));
+        t.insert("wasm_module".into(), toml::Value::String(format!("{}.wasm", p.wasm_stem())));
     }
     Ok(toml::to_string_pretty(&cfg)?)
 }
 
-/// `cyg build`: `<out>/{room.wasm, predict.wasm?, cyg.toml, client/}`.
+/// `cyg build`: `<out>/{room.wasm|game.wasm, predict.wasm|game.predict.wasm?, cyg.toml, client/}`.
 pub fn build_project(a: &BuildArgs) -> Result<PathBuf> {
     let p = Project::discover(&a.dir)?;
     let out = match &a.out {
@@ -143,9 +183,12 @@ pub fn build_project(a: &BuildArgs) -> Result<PathBuf> {
     };
 
     std::fs::create_dir_all(&out)?;
-    std::fs::copy(&room, out.join("room.wasm"))?;
-    if let Some(pw) = &predict {
-        std::fs::copy(pw, out.join("predict.wasm"))?;
+    let stem = p.wasm_stem();
+    std::fs::copy(&room, out.join(format!("{stem}.wasm")))?;
+    // a single wasm that is its own predict module is not shipped twice
+    if let Some(pw) = predict.as_ref().filter(|pw| **pw != room) {
+        let name = if p.is_single() { "game.predict.wasm" } else { "predict.wasm" };
+        std::fs::copy(pw, out.join(name))?;
     }
     std::fs::write(out.join("cyg.toml"), deploy_config(&p)?)?;
     if let Some(d) = dist {

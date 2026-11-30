@@ -46,3 +46,10 @@ pub fn derive_cyg_backend(input: TokenStream) -> TokenStream {
 pub fn game_room(attr: TokenStream, item: TokenStream) -> TokenStream {
     game_room::expand(attr.into(), item.into()).into()
 }
+
+/// Alias of [`game_room`]: `#[cyg::room]`-style unified `impl Room` with `#[on_create]`, `#[on_join]`,
+/// `#[on_leave]`, `#[on_step]`, `#[on_message]`, `#[on_tick]`, `#[on_auth]` hook attributes.
+#[proc_macro_attribute]
+pub fn room(attr: TokenStream, item: TokenStream) -> TokenStream {
+    game_room::expand(attr.into(), item.into()).into()
+}

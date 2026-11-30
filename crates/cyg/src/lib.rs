@@ -1,7 +1,7 @@
 //! `cyg`: scaffold (`new`), run (`dev`) and ship (`build`) a CYG game with zero config.
 //!
 //! A project is a directory holding a `cyg.toml` (the server config, plus an optional `[cli]`
-//! table) and, by convention, `room/` (the authoritative wasm room), `predict/` (the optional
+//! table) and, by convention, `room/` (the authoritative wasm room; or a single root crate producing `game.wasm`), `predict/` (the optional
 //! browser prediction wasm) and `client/` (an optional web client; `cyg dev` never runs it). Everything is discovered; nothing needs
 //! to be configured.
 
@@ -12,6 +12,7 @@ pub mod dev;
 pub mod dts;
 pub mod scaffold;
 pub mod server;
+pub mod wasm;
 pub mod watch;
 
 use std::ffi::OsString;

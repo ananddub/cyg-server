@@ -1,0 +1,13 @@
+error: duplicate #[on_create] hook
+  --> tests/ui/room_duplicate_hook.rs:11:8
+   |
+11 |     fn b(&mut self, _: &RoomContext) {}
+   |        ^
+
+warning: unused import: `RoomContext`
+ --> tests/ui/room_duplicate_hook.rs:1:18
+  |
+1 | use engine_sdk::{RoomContext, room};
+  |                  ^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default

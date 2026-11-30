@@ -80,6 +80,9 @@ engine-bus = { path = "crates/engine-bus" }
 engine-config = { path = "crates/engine-config" }
 engine-manager = { path = "crates/engine-manager" }
 
+[dev-dependencies]
+tempfile = "3"
+
 [profile.release]
 lto = "fat"
 codegen-units = 1

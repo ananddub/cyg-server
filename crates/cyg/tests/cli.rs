@@ -96,16 +96,17 @@ fn basic_scaffold_builds_wasm_types_and_client() {
     }
     // run from a nested directory: config discovery walks up
     let out = t.path().join("out");
-    ok(cyg().args(["build", "--dir"]).arg(p.join("room/src")).arg("--out").arg(&out).output().unwrap(), "cyg build");
+    ok(cyg().args(["build", "--dir"]).arg(p.join("src")).arg("--out").arg(&out).output().unwrap(), "cyg build");
 
-    assert_wasm(&out.join("room.wasm"));
-    assert!(!out.join("predict.wasm").exists(), "basic has no predict wasm");
+    assert_wasm(&out.join("game.wasm"));
+    assert_wasm(&p.join("game.wasm"));
+    assert!(!out.join("game.predict.wasm").exists(), "basic has no predict wasm");
     let cfg: toml::Value = toml::from_str(&std::fs::read_to_string(out.join("cyg.toml")).unwrap()).unwrap();
-    assert_eq!(cfg["wasm_module"].as_str(), Some("room.wasm"));
+    assert_eq!(cfg["wasm_module"].as_str(), Some("game.wasm"));
     assert!(cfg.get("cli").is_none(), "[cli] is dev-time only");
     if client {
         assert!(out.join("client/index.html").is_file());
-        let dts = std::fs::read_to_string(p.join("client/src/cyg.generated.d.ts")).unwrap();
+        let dts = std::fs::read_to_string(p.join("client/src/cyg.d.ts")).unwrap();
         assert!(dts.contains("export interface World { players: number; ticks: number; }"), "{dts}");
     }
 }
@@ -117,11 +118,20 @@ fn predict_scaffold_builds_both_wasms_and_publishes_predict_to_the_client() {
     let client = link_node_modules(&p);
     let out = t.path().join("dist-out");
     ok(cyg().args(["build", "--dir"]).arg(&p).arg("--out").arg(&out).output().unwrap(), "cyg build");
-    assert_wasm(&out.join("room.wasm"));
-    assert_wasm(&out.join("predict.wasm"));
-    assert_wasm(&p.join("client/public/duel_predict.wasm"));
+    assert_wasm(&out.join("game.wasm"));
+    let sliced = out.join("game.predict.wasm");
+    assert_wasm(&sliced);
+    assert!(
+        std::fs::metadata(&sliced).unwrap().len() < std::fs::metadata(out.join("game.wasm")).unwrap().len(),
+        "slice = true shrinks the browser module"
+    );
+    let m = walrus::Module::from_buffer(&std::fs::read(&sliced).unwrap()).unwrap();
+    assert_eq!(m.imports.iter().count(), 0, "sliced predict has no host imports");
+    assert!(m.exports.iter().any(|e| e.name.starts_with("cyg_predict_")));
+    assert!(!m.exports.iter().any(|e| e.name.starts_with("cyg_room_")));
     if client {
-        assert!(out.join("client/duel_predict.wasm").is_file(), "public/ files ship with the bundle");
+        assert!(p.join("client/public/game.predict.wasm").is_file());
+        assert!(out.join("client/game.predict.wasm").is_file(), "public/ files ship with the bundle");
     }
     // a second build is idempotent
     ok(cyg().args(["build", "--dir"]).arg(&p).arg("--out").arg(&out).output().unwrap(), "cyg build again");
@@ -204,7 +214,7 @@ fn dev_serves_server_and_reloads() {
     assert!(log_text().contains("http://localhost:13280"), "prints the server URL:\n{}", log_text());
     assert!(!log_text().to_lowercase().contains("npm"), "dev must not touch npm:\n{}", log_text());
 
-    let lib = p.join("room/src/lib.rs");
+    let lib = p.join("src/lib.rs");
     let src = std::fs::read_to_string(&lib).unwrap();
     std::fs::write(&lib, format!("{src}\n// edited\n")).unwrap();
     let end = Instant::now() + Duration::from_secs(120);

@@ -6,9 +6,11 @@ license.workspace = true
 description = "Authoritative game host, simulation loop, watchdog, and transport orchestration"
 
 [dependencies]
+cyg-wire = { path = "../cyg-wire" }
+parking_lot = "0.12"
 axum = "0.8"
 base64 = "0.22"
-bytes = "1.10"
+bytes.workspace = true
 engine-bus = { path = "../engine-bus" }
 engine-config = { path = "../engine-config" }
 engine-constants = { path = "../engine-constants" }
@@ -20,7 +22,7 @@ engine-voice = { path = "../engine-voice" }
 engine-wasm = { path = "../engine-wasm" }
 engine-webrtc-protocol = { path = "../engine-webrtc-protocol", features = ["secure"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-glam = "0.32"
+glam.workspace = true
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "webpki-roots"] }
@@ -29,14 +31,14 @@ oneshot = "0.1"
 quanta = "0.12"
 quinn-proto = "0.11"
 ring = "0.17"
-rustc-hash = "2"
+rustc-hash.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 scc = "3.8"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1"
+serde.workspace = true
+serde_json.workspace = true
 slotmap = "1"
-smallvec = "1"
-smol_str = "0.3"
+smallvec.workspace = true
+smol_str.workspace = true
 str0m = "0.24.1"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "sync", "macros", "signal"] }
@@ -50,10 +52,10 @@ webpki-roots = "1.0"
 tracy = ["dep:tracing-tracy"]
 
 [dev-dependencies]
-bolero = "0.13"
+bolero.workspace = true
 cyg-client = { path = "../cyg-client" }
 loom = "0.7"
-proptest = "1"
+proptest.workspace = true
 rcgen = "0.14"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 shuttle = "0.8"

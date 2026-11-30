@@ -1,3 +1,4 @@
+use crossbeam_utils::CachePadded;
 use smol_str::SmolStr;
 use std::sync::{
     Arc,
@@ -25,22 +26,15 @@ impl Bus {
             deltas: Channel::unbounded(),
             kicks: Channel::unbounded(),
             voice_cmds: Channel::new(VOICE_CMD_CAP),
-            reloads: Channel::new(RELOAD_CAP),
-            map_reloads: Channel::new(MAP_RELOAD_CAP),
-            settings: Channel::new(SETTINGS_CAP),
             events: RingChannel::new(EVENT_CAP),
-            matches: RingChannel::new(MATCH_CAP),
             snapshots: RingChannel::new(SNAPSHOT_CAP),
             fetches: Channel::new(FETCH_CAP),
-            ownership: RingChannel::new(OWNERSHIP_CAP),
-            seats: RingChannel::new(SEAT_CAP),
-            stats: RingChannel::new(STAT_CAP),
             webhooks: Channel::new(WEBHOOK_CAP),
             webhook_replies: Channel::new(WEBHOOK_CAP),
             backend_out: Channel::new(BACKEND_CAP),
             backend_in: Channel::new(BACKEND_CAP),
-            backend_link: AtomicU8::new(BackendLink::Down as u8),
-            backend_in_done: AtomicU64::new(0),
+            backend_link: CachePadded::new(AtomicU8::new(BackendLink::Down as u8)),
+            backend_in_done: CachePadded::new(AtomicU64::new(0)),
             draining: Default::default(),
         })
     }

@@ -6,19 +6,20 @@ license.workspace = true
 description = "Guest-side CYG game SDK for writing Core WASM rooms (Rust -> wasm32-unknown-unknown)"
 
 [dependencies]
-bytemuck = { version = "1", features = ["derive"] }
+cyg-wire = { path = "../cyg-wire" }
+bytemuck.workspace = true
 engine-constants = { path = "../engine-constants" }
 engine-sdk-macros = { path = "../engine-sdk-macros" }
 engine-webrtc-protocol = { path = "../engine-webrtc-protocol", default-features = false }
-glam = { version = "0.33", features = ["bytemuck", "serde"] }
-postcard = { version = "1", features = ["alloc"] }
-rustc-hash = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-smallvec = "1"
+glam = { workspace = true, features = ["bytemuck", "serde"] }
+postcard.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+smallvec.workspace = true
 
 [dev-dependencies]
-bolero = "0.13"
+bolero.workspace = true
 cyg-client = { path = "../cyg-client" }
-dhat = "0.3"
-proptest = "1"
+dhat.workspace = true
+proptest.workspace = true

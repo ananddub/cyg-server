@@ -123,7 +123,7 @@ impl UdpSecret {
             return None;
         }
         let client_random: [u8; RANDOM] = hello[2..2 + RANDOM].try_into().ok()?;
-        let length = usize::from(u16::from_le_bytes([hello[18], hello[19]]));
+        let length = usize::from(cyg_wire::Reader::new(&hello[18..20]).u16()?);
         if !(NONCE + KEY + TAG..=MAX_TICKET).contains(&length)
             || hello.len() != HELLO_HEADER + length + MAC
         {
@@ -190,7 +190,7 @@ impl ClientHandshake {
         let random: [u8; RANDOM] = random()?;
         let mut hello = vec![SECURE_HELLO, VERSION];
         hello.extend_from_slice(&random);
-        hello.extend_from_slice(&u16::try_from(credential.ticket.len()).ok()?.to_le_bytes());
+        bytes::BufMut::put_u16_le(&mut hello, u16::try_from(credential.ticket.len()).ok()?);
         hello.extend_from_slice(&credential.ticket);
         let tag = mac(&credential.key, HELLO_CONTEXT, &hello);
         hello.extend_from_slice(tag.as_ref());
@@ -304,7 +304,7 @@ impl SecureLink {
         self.sent = self.sent.checked_add(1)?;
         let mut packet = Vec::with_capacity(frame.len() + SECURE_OVERHEAD);
         packet.push(SECURE_DATA);
-        packet.extend_from_slice(&self.sent.to_le_bytes());
+        bytes::BufMut::put_u64_le(&mut packet, self.sent);
         let mut body = frame.to_vec();
         let header: [u8; DATA_HEADER] = packet[..].try_into().ok()?;
         self.sending
@@ -321,7 +321,7 @@ impl SecureLink {
         if header[0] != SECURE_DATA {
             return None;
         }
-        let counter = u64::from_le_bytes(header[1..].try_into().ok()?);
+        let counter = cyg_wire::Reader::new(&header[1..]).u64()?;
         if !self.arrived.is_new(counter) {
             return None;
         }

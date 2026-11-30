@@ -105,7 +105,7 @@ fn removing_a_private_node_is_announced_only_to_viewers() {
     let mut state = table();
     state.flush();
     let (_, audience) = state.remove(5);
-    assert_eq!(audience, Some(vec![ALICE]));
+    assert_eq!(audience.as_deref(), Some(&[ALICE][..]));
     let (_, audience) = state.remove(2);
     assert_eq!(audience, None);
 }
@@ -337,9 +337,9 @@ fn join_snapshots_and_removals_respect_interest() {
     assert!(has(&alice, 10));
     assert!(!has(&alice, 11));
     let (frame, audience) = state.remove(11);
-    assert_eq!(audience, Some(vec![]), "{frame:?} for nobody");
+    assert_eq!(audience.as_deref(), Some(&[][..]), "{frame:?} for nobody");
     let (_, audience) = state.remove(10);
-    assert_eq!(audience, Some(vec![ALICE]));
+    assert_eq!(audience.as_deref(), Some(&[ALICE][..]));
     // The player goes; nothing more is queued for them.
     state.forget_player(ALICE);
     assert!(state.flush().iter().all(|f| f.player != Some(ALICE)));

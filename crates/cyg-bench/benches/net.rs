@@ -103,7 +103,7 @@ fn bench_net(c: &mut Criterion) {
     // ─── Loopback UDP pair ────────────────────────────────────────────────────
     let mut a = MioUdpTransport::bind("127.0.0.1:0".parse().unwrap(), 1 << 20, 1 << 20, false)
         .unwrap();
-    let mut bsock =
+    let bsock =
         MioUdpTransport::bind("127.0.0.1:0".parse().unwrap(), 1 << 20, 1 << 20, false).unwrap();
     let b_addr = bsock.local_addr();
     g.bench_function("udp_bind_loopback", |b| {

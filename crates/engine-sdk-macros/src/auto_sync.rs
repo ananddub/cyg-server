@@ -2,7 +2,11 @@
 
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
-use venial::{Error, Fields, Item};
+use venial::{Attribute, Error, Fields, Item};
+
+fn has_attr(attrs: &[Attribute], name: &str) -> bool {
+    attrs.iter().any(|a| a.path.last().is_some_and(|p| p.to_string() == name))
+}
 
 pub fn expand(input: TokenStream) -> TokenStream {
     let item = match venial::parse_item(input) {
@@ -30,29 +34,21 @@ pub fn expand(input: TokenStream) -> TokenStream {
     let sync_fields: Vec<_> = named
         .fields
         .iter()
-        .filter(|(f, _)| {
-            f.attributes
-                .iter()
-                .any(|a| a.path.last().is_some_and(|p| p.to_string() == "sync"))
-        })
+        .filter(|(f, _)| has_attr(&f.attributes, "sync"))
         .map(|(f, _)| &f.name)
         .collect();
 
     let view_field = named
         .fields
         .iter()
-        .find(|(f, _)| {
-            f.attributes
-                .iter()
-                .any(|a| a.path.last().is_some_and(|p| p.to_string() == "view"))
-        })
+        .find(|(f, _)| has_attr(&f.attributes, "view"))
         .map(|(f, _)| &f.name);
 
     let (sync_all_body, snapshot_all_body) = if let Some(vf) = view_field {
         (
             quote! {
                 let net = ctx.net();
-                let view = &self.#vf;
+                let view = &mut self.#vf;
                 #(
                     engine_sdk::Syncable::flush_with_view(&mut self.#sync_fields, &net, view);
                 )*
@@ -92,7 +88,7 @@ pub fn expand(input: TokenStream) -> TokenStream {
             }
 
             #[inline]
-            pub fn sync_with_view(&mut self, ctx: &engine_sdk::RoomContext, view: &engine_sdk::StateView) {
+            pub fn sync_with_view(&mut self, ctx: &engine_sdk::RoomContext, view: &mut engine_sdk::StateView) {
                 let net = ctx.net();
                 #(
                     engine_sdk::Syncable::flush_with_view(&mut self.#sync_fields, &net, view);

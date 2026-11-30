@@ -13,14 +13,14 @@ engine-constants = { path = "../engine-constants" }
 getrandom = "0.3"
 hdrhistogram = "7"
 parking_lot = "0.12"
-rustc-hash = "2"
+rustc-hash.workspace = true
 scc = "3.8"
-smallvec = "1"
-smol_str = "0.3"
+smallvec.workspace = true
+smol_str.workspace = true
 thiserror = "2"
 tracing = "0.1"
 
 [dev-dependencies]
-bolero = "0.13"
+bolero.workspace = true
 loom = "0.7"
 shuttle = "0.8"

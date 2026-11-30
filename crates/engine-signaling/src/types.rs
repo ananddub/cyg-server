@@ -87,3 +87,15 @@ pub enum SignalMsg {
         message: String,
     },
 }
+
+impl SignalMsg {
+    /// `(from, to)` for peer-to-peer signals (offer, answer, ICE); `None` otherwise.
+    pub fn route(&self) -> Option<(&PeerId, &PeerId)> {
+        match self {
+            Self::Offer { from, to, .. }
+            | Self::Answer { from, to, .. }
+            | Self::Ice { from, to, .. } => Some((from, to)),
+            _ => None,
+        }
+    }
+}

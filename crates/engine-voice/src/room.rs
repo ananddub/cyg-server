@@ -6,6 +6,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::types::{RoutedVoicePacket, VoiceConfig, VoicePeerId, VoicePacket};
 
+#[inline]
+fn sane(v: f32, default: f32) -> f32 {
+    if v.is_finite() { v } else { default }
+}
+
 pub struct VoiceRoom {
     pub config: VoiceConfig,
     spatial: SpatialIndex3D,
@@ -39,12 +44,12 @@ impl VoiceRoom {
 
     pub fn join(&mut self, peer: impl Into<VoicePeerId>, pos: Vec3) {
         let peer = peer.into();
-        if let Some(&existing) = self.peer_to_id.get(&peer) {
-            
-            // Position is updated via update_position / SetPosition commands.
-            let _ = existing;
+        // Re-join keeps the existing position (use `update_position` to move).
+        if self.peer_to_id.contains_key(&peer) {
             return;
         }
+        // Untrusted coordinates: NaN/inf would poison the KD-tree.
+        let pos = if pos.is_finite() { pos } else { Vec3::ZERO };
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.peer_to_id.insert(peer.clone(), id);
@@ -60,12 +65,20 @@ impl VoiceRoom {
         self.id_to_peer.remove(&id);
         self.spatial.remove(id);
         self.muted_by.remove(peer);
+        for set in self.muted_by.values_mut() {
+            set.remove(peer);
+        }
+        self.muted_by.retain(|_, set| !set.is_empty());
         self.deafened.remove(peer);
         self.global_muted.remove(peer);
         true
     }
 
+    /// Returns `false` for unknown peers or non-finite positions (rejected).
     pub fn update_position(&mut self, peer: &str, pos: Vec3) -> bool {
+        if !pos.is_finite() {
+            return false;
+        }
         let Some(&id) = self.peer_to_id.get(peer) else {
             return false;
         };
@@ -77,6 +90,9 @@ impl VoiceRoom {
     pub fn set_global_mute(&mut self, peer: impl Into<VoicePeerId>, muted: bool) {
         let peer = peer.into();
         if muted {
+            if !self.peer_to_id.contains_key(&peer) {
+                return; // untrusted: don't grow state for non-members
+            }
             self.global_muted.insert(peer);
         } else {
             self.global_muted.remove(&peer);
@@ -86,6 +102,9 @@ impl VoiceRoom {
     pub fn set_deafened(&mut self, listener: impl Into<VoicePeerId>, deafened: bool) {
         let listener = listener.into();
         if deafened {
+            if !self.peer_to_id.contains_key(&listener) {
+                return;
+            }
             self.deafened.insert(listener);
         } else {
             self.deafened.remove(&listener);
@@ -101,17 +120,26 @@ impl VoiceRoom {
         let listener = listener.into();
         let speaker = speaker.into();
         if muted {
+            if !self.peer_to_id.contains_key(&listener) || !self.peer_to_id.contains_key(&speaker) {
+                return;
+            }
             self.muted_by.entry(listener).or_default().insert(speaker);
         } else if let Some(set) = self.muted_by.get_mut(&listener) {
             set.remove(&speaker);
+            if set.is_empty() {
+                self.muted_by.remove(&listener);
+            }
         }
     }
 
     #[inline]
     pub fn compute_gain(&self, dist_sq: f64) -> f32 {
-        let dist = (dist_sq as f32).sqrt();
-        let ref_d = self.config.ref_distance.max(0.1);
-        let max_d = self.config.max_distance.max(ref_d + 0.1);
+        if !dist_sq.is_finite() {
+            return 0.0;
+        }
+        let dist = dist_sq.max(0.0).sqrt() as f32;
+        let ref_d = sane(self.config.ref_distance, 5.0).max(0.1);
+        let max_d = sane(self.config.max_distance, 50.0).max(ref_d + 0.1);
         if dist <= ref_d {
             return 1.0;
         }
@@ -119,7 +147,7 @@ impl VoiceRoom {
             return 0.0;
         }
         let norm = 1.0 - (dist - ref_d) / (max_d - ref_d);
-        norm.powf(self.config.rolloff.max(0.1)).clamp(0.0, 1.0)
+        norm.powf(sane(self.config.rolloff, 1.0).max(0.1)).clamp(0.0, 1.0)
     }
 
     /// Route an incoming voice packet to all nearby unmuted listeners into a reusable buffer.
@@ -136,7 +164,7 @@ impl VoiceRoom {
         };
 
         self.spatial
-            .for_each_within(sender_pos, self.config.max_distance as f64, |target_id, dist_sq| {
+            .for_each_within(sender_pos, sane(self.config.max_distance, 50.0) as f64, |target_id, dist_sq| {
                 if target_id == sender_id {
                     return;
                 }

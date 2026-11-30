@@ -80,7 +80,58 @@ macro_rules! ffi_mut {
     };
 }
 
-pub(super) use {ffi_mut, ffi_ref};
+/// Typed getter body. `$found` is an `Option<&EntityValue>`; if it matches `$pat`, writes
+/// `$val` through `$out` (null-safe) and returns `1`, otherwise `0`.
+macro_rules! ffi_get {
+    ($found:expr, $out:expr, $pat:pat => $val:expr) => {
+        match $found {
+            Some($pat) => {
+                unsafe { super::set_out($out, $val) };
+                1
+            }
+            _ => 0,
+        }
+    };
+}
+
+/// "Write into the caller's buffer, return its length or `-length` if too small."
+/// With an `Option` (`ffi_out!(dst, cap, opt, none = value)`), `None` returns `value`.
+macro_rules! ffi_out {
+    ($dst:expr, $cap:expr, $bytes:expr) => {
+        unsafe { super::write_out($dst, $cap, $bytes) }
+    };
+    ($dst:expr, $cap:expr, $opt:expr, none = $none:expr) => {
+        match $opt {
+            Some(bytes) => unsafe { super::write_out($dst, $cap, bytes.as_ref()) },
+            None => $none,
+        }
+    };
+}
+
+/// Copy as many of `$ids` (`&[i32]`) as fit; with a null or empty buffer, only their number.
+macro_rules! ffi_ids {
+    ($out_ptr:expr, $out_cap:expr, $ids:expr) => {{
+        let ids: &[i32] = $ids;
+        if $out_ptr.is_null() || $out_cap <= 0 {
+            ids.len() as i32
+        } else {
+            let count = ids.len().min($out_cap as usize);
+            unsafe { std::ptr::copy_nonoverlapping(ids.as_ptr(), $out_ptr, count) };
+            count as i32
+        }
+    }};
+}
+
+/// Return `-$min` unless the caller's buffer is at least `$min` bytes.
+macro_rules! ffi_require_buf {
+    ($out_ptr:expr, $out_cap:expr, $min:expr) => {
+        if $out_ptr.is_null() || $out_cap < $min {
+            return -$min;
+        }
+    };
+}
+
+pub(super) use {ffi_get, ffi_ids, ffi_mut, ffi_out, ffi_ref, ffi_require_buf};
 
 unsafe fn read_slice<'a>(ptr: *const u8, len: i32) -> &'a [u8] {
     if ptr.is_null() || len <= 0 {

@@ -7,6 +7,9 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use web_sys::WebSocket;
 
+use cyg_client::{Collection, EntityValue};
+
+use crate::now_ms;
 use crate::room::RoomInner;
 
 pub(crate) struct WasmStep {
@@ -14,6 +17,16 @@ pub(crate) struct WasmStep {
     pub(crate) vals_buf: js_sys::Function,
     pub(crate) cmd_buf: js_sys::Function,
     pub(crate) step_fn: js_sys::Function,
+    /// A world-aware module: `cyg_world_buf` and `cyg_predict_step_world`.
+    pub(crate) world: Option<WorldStep>,
+}
+
+pub(crate) struct WorldStep {
+    pub(crate) buf: js_sys::Function,
+    pub(crate) step: js_sys::Function,
+    /// The parsed `cyg_world_schema`, or `undefined`.
+    pub(crate) schema: JsValue,
+    pub(crate) version: u32,
 }
 
 impl WasmStep {
@@ -27,11 +40,42 @@ impl WasmStep {
             js_sys::Reflect::get(&exports, &"cyg_cmd_buf".into())?.dyn_into()?;
         let step_fn: js_sys::Function =
             js_sys::Reflect::get(&exports, &"cyg_predict_step".into())?.dyn_into()?;
+        let func = |name: &str| {
+            js_sys::Reflect::get(&exports, &name.into())
+                .ok()
+                .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
+        };
+        let world = match (func("cyg_world_buf"), func("cyg_predict_step_world")) {
+            (Some(buf), Some(step)) => {
+                let schema = match (func("cyg_world_schema_ptr"), func("cyg_world_schema_len")) {
+                    (Some(ptr), Some(len)) => {
+                        let ptr = ptr.call0(&JsValue::NULL)?.as_f64().unwrap_or(0.0) as u32;
+                        let len = len.call0(&JsValue::NULL)?.as_f64().unwrap_or(0.0) as u32;
+                        let bytes = js_sys::Uint8Array::new_with_byte_offset_and_length(
+                            &memory.buffer(),
+                            ptr,
+                            len,
+                        )
+                        .to_vec();
+                        js_sys::JSON::parse(&String::from_utf8_lossy(&bytes))?
+                    }
+                    _ => JsValue::UNDEFINED,
+                };
+                let version = match func("cyg_world_schema_version") {
+                    // An `i32` result: reinterpret the bits rather than saturate.
+                    Some(f) => f.call0(&JsValue::NULL)?.as_f64().unwrap_or(0.0) as i64 as u32,
+                    None => 0,
+                };
+                Some(WorldStep { buf, step, schema, version })
+            }
+            _ => None,
+        };
         Ok(Self {
             memory,
             vals_buf,
             cmd_buf,
             step_fn,
+            world,
         })
     }
 
@@ -94,7 +138,9 @@ impl WasmStep {
         ))
     }
 
-    fn call(&self, vals: &mut [f32], cmd: &[u8], entity_id: i32) {
+    /// Run the step; `world` is the frozen snapshot of a world-aware module (without
+    /// one, such a module runs its 2-argument entry, which skips the step).
+    fn call(&self, vals: &mut [f32], cmd: &[u8], world: Option<&[u8]>, entity_id: i32) {
         let vlen = vals.len() as u32;
         let clen = cmd.len() as u32;
         let Ok(vp) = self.vals_buf.call1(&JsValue::NULL, &JsValue::from(vlen)) else {
@@ -110,22 +156,45 @@ impl WasmStep {
             return;
         };
 
+        let world = self.world.as_ref().zip(world);
+        let mut wlen = 0u32;
+        let mut wptr = 0u32;
+        if let Some((w, bytes)) = world {
+            wlen = bytes.len() as u32;
+            let Ok(wp) = w.buf.call1(&JsValue::NULL, &JsValue::from(wlen)) else {
+                return;
+            };
+            let Some(p) = wp.as_f64().map(|n| n as u32) else {
+                return;
+            };
+            wptr = p;
+        }
+
         let buf = self.memory.buffer();
         let vview = js_sys::Float32Array::new_with_byte_offset_and_length(&buf, vptr, vlen);
         vview.copy_from(vals);
         let cview = js_sys::Uint8Array::new_with_byte_offset_and_length(&buf, cptr, clen);
         cview.copy_from(cmd);
+        if let Some((_, bytes)) = world {
+            js_sys::Uint8Array::new_with_byte_offset_and_length(&buf, wptr, wlen).copy_from(bytes);
+        }
 
-        if self
-            .step_fn
-            .call3(
+        let ran = match world {
+            Some((w, _)) => w.step.call4(
+                &JsValue::NULL,
+                &JsValue::from(vlen),
+                &JsValue::from(clen),
+                &JsValue::from(wlen),
+                &JsValue::from(entity_id),
+            ),
+            None => self.step_fn.call3(
                 &JsValue::NULL,
                 &JsValue::from(vlen),
                 &JsValue::from(clen),
                 &JsValue::from(entity_id),
-            )
-            .is_err()
-        {
+            ),
+        };
+        if ran.is_err() {
             return;
         }
         let buf_after = self.memory.buffer();
@@ -156,6 +225,119 @@ pub struct Prediction {
     pub(crate) entity_id: i32,
     pub(crate) target: StepTarget,
     pub(crate) inner: Rc<RefCell<RoomInner>>,
+    /// `options.world`: called once per input for the snapshot it is predicted in.
+    pub(crate) world_fn: Option<js_sys::Function>,
+}
+
+/// A synced `MapSchema` / `ArraySchema` (the nested collections of an entity).
+#[wasm_bindgen]
+pub struct CollectionView {
+    pub(crate) id: i32,
+    pub(crate) inner: Rc<RefCell<RoomInner>>,
+}
+
+/// A field value as JS: numbers, strings, booleans, `[x, y]`/`[x, y, z]`, and a nested
+/// entity or collection as a view.
+fn to_js(inner: &Rc<RefCell<RoomInner>>, value: &EntityValue) -> JsValue {
+    match value {
+        EntityValue::I32(v) => JsValue::from(*v),
+        EntityValue::F32(v) => JsValue::from_f64(f64::from(*v)),
+        EntityValue::Bool(v) => JsValue::from_bool(*v),
+        EntityValue::Str(v) => JsValue::from_str(v),
+        EntityValue::I64(v) => JsValue::from_f64(*v as f64),
+        EntityValue::U64(v) => JsValue::from_f64(*v as f64),
+        EntityValue::F64(v) => JsValue::from_f64(*v),
+        EntityValue::Vec2(v) => v.iter().map(|n| JsValue::from_f64(f64::from(*n))).collect::<js_sys::Array>().into(),
+        EntityValue::Vec3(v) => v.iter().map(|n| JsValue::from_f64(f64::from(*n))).collect::<js_sys::Array>().into(),
+        EntityValue::Ref(id) => resolve_ref(inner, *id),
+    }
+}
+
+fn resolve_ref(inner: &Rc<RefCell<RoomInner>>, id: i32) -> JsValue {
+    let b = inner.borrow();
+    if b.core.collection(id).is_some() {
+        JsValue::from(CollectionView { id, inner: Rc::clone(inner) })
+    } else if b.core.entity_ids().contains(&id) {
+        JsValue::from(EntityView { id, inner: Rc::clone(inner) })
+    } else {
+        JsValue::NULL
+    }
+}
+
+#[wasm_bindgen]
+impl CollectionView {
+    #[wasm_bindgen(getter)]
+    pub fn id(&self) -> i32 {
+        self.id
+    }
+
+    /// `"map"` or `"array"`.
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        match self.inner.borrow().core.collection(self.id) {
+            Some(Collection::Array(_)) => "array",
+            _ => "map",
+        }
+        .to_owned()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn size(&self) -> u32 {
+        match self.inner.borrow().core.collection(self.id) {
+            Some(Collection::Map(m)) => m.len() as u32,
+            Some(Collection::Array(a)) => a.len() as u32,
+            None => 0,
+        }
+    }
+
+    /// Map keys (strings) or array indices (numbers).
+    pub fn keys(&self) -> js_sys::Array {
+        match self.inner.borrow().core.collection(self.id) {
+            Some(Collection::Map(m)) => m.keys().map(|k| JsValue::from_str(k)).collect(),
+            Some(Collection::Array(a)) => (0..a.len() as u32).map(JsValue::from).collect(),
+            None => js_sys::Array::new(),
+        }
+    }
+
+    pub fn has(&self, key: JsValue) -> bool {
+        match self.inner.borrow().core.collection(self.id) {
+            Some(Collection::Map(m)) => key.as_string().is_some_and(|k| m.contains_key(&k)),
+            Some(Collection::Array(a)) => key
+                .as_f64()
+                .is_some_and(|i| i >= 0.0 && a.get(i as usize).is_some_and(Option::is_some)),
+            None => false,
+        }
+    }
+
+    /// The value at a map key or array index; a nested entity or collection is a view.
+    pub fn get(&self, key: JsValue) -> JsValue {
+        let value = {
+            let b = self.inner.borrow();
+            match b.core.collection(self.id) {
+                Some(Collection::Map(m)) => key.as_string().and_then(|k| m.get(&k).cloned()),
+                Some(Collection::Array(a)) => key
+                    .as_f64()
+                    .filter(|i| *i >= 0.0)
+                    .and_then(|i| a.get(i as usize).cloned().flatten()),
+                None => None,
+            }
+        };
+        value.map_or(JsValue::UNDEFINED, |v| to_js(&self.inner, &v))
+    }
+
+    /// `[[key, value], ...]`.
+    pub fn entries(&self) -> js_sys::Array {
+        let out = js_sys::Array::new();
+        for key in self.keys().iter() {
+            let pair = js_sys::Array::of2(&key, &self.get(key.clone()));
+            out.push(&pair);
+        }
+        out
+    }
+
+    pub fn values(&self) -> js_sys::Array {
+        self.keys().iter().map(|k| self.get(k)).collect()
+    }
 }
 
 #[wasm_bindgen]
@@ -163,6 +345,32 @@ impl EntityView {
     #[wasm_bindgen(getter)]
     pub fn id(&self) -> i32 {
         self.id
+    }
+
+    /// Any field as JS (`undefined` if unset); a nested entity or collection is a view.
+    pub fn get(&self, field: &str) -> JsValue {
+        let value = self.inner.borrow().core.get_field(self.id, field).cloned();
+        value.map_or(JsValue::UNDEFINED, |v| to_js(&self.inner, &v))
+    }
+
+    /// The nested `MapSchema` / `ArraySchema` in `field`, if it is one.
+    pub fn collection(&self, field: &str) -> Option<CollectionView> {
+        match self.inner.borrow().core.get_field(self.id, field) {
+            Some(EntityValue::Ref(id)) if self.inner.borrow().core.collection(*id).is_some() => {
+                Some(CollectionView { id: *id, inner: Rc::clone(&self.inner) })
+            }
+            _ => None,
+        }
+    }
+
+    /// The nested entity in `field`, if it is one.
+    pub fn entity(&self, field: &str) -> Option<EntityView> {
+        match self.inner.borrow().core.get_field(self.id, field) {
+            Some(EntityValue::Ref(id)) if self.inner.borrow().core.entity_ids().contains(id) => {
+                Some(EntityView { id: *id, inner: Rc::clone(&self.inner) })
+            }
+            _ => None,
+        }
     }
 
     #[wasm_bindgen(js_name = getI32)]
@@ -216,6 +424,18 @@ impl RoomState {
         self.inner.borrow().core.entity_ids().to_vec()
     }
 
+    /// The synced collection `id` (a `MapSchema` / `ArraySchema`), if there is one.
+    pub fn collection(&self, id: i32) -> Option<CollectionView> {
+        self.inner.borrow().core.collection(id)?;
+        Some(CollectionView { id, inner: Rc::clone(&self.inner) })
+    }
+
+    /// The id of the room's root node, once the server set one.
+    #[wasm_bindgen(getter, js_name = rootId)]
+    pub fn root_id(&self) -> Option<i32> {
+        self.inner.borrow().core.root()
+    }
+
     pub fn entity(&self, id: i32) -> Option<EntityView> {
         let b = self.inner.borrow();
         if b.core.entity_ids().contains(&id) {
@@ -253,25 +473,92 @@ impl RoomState {
 
 #[wasm_bindgen]
 impl Prediction {
-    pub fn command(&self, data: &[u8]) -> Option<u32> {
+    /// Send this tick's command and apply it at once; its number, if sent. With a
+    /// world-aware module `world` (bytes or an object) overrides `options.world` for
+    /// this command; the snapshot is frozen with it and replayed unchanged.
+    pub fn command(&self, data: &[u8], world: JsValue) -> Result<Option<u32>, JsValue> {
+        // Onto the newest server values first, without the new command.
+        self.replay();
+        let wants_world = matches!(&self.target, StepTarget::Wasm(w) if w.world.is_some());
+        // Taken before anything is sent, so a bad world sends nothing.
+        let frozen = if wants_world {
+            let (expected, serv_time, tick) = {
+                let mut inner = self.inner.borrow_mut();
+                let tick = inner.core.state_time().map(|(t, _)| t);
+                (inner.core.last_command() + 1, inner.core.server_time(now_ms()), tick)
+            };
+            let snapshot = if world.is_undefined() || world.is_null() {
+                match &self.world_fn {
+                    Some(f) => {
+                        let ctx = js_sys::Object::new();
+                        let set = |k: &str, v: JsValue| {
+                            let _ = crate::js::set(&ctx, k, &v);
+                        };
+                        set("seq", expected.into());
+                        set("entity", self.entity_id.into());
+                        set("serverTime", serv_time.map_or(JsValue::UNDEFINED, JsValue::from_f64));
+                        set("tick", tick.map_or(JsValue::UNDEFINED, JsValue::from));
+                        f.call1(&JsValue::NULL, &ctx)?
+                    }
+                    None => JsValue::UNDEFINED,
+                }
+            } else {
+                world
+            };
+            if snapshot.is_undefined() {
+                None
+            } else if let StepTarget::Wasm(WasmStep { world: Some(w), .. }) = &self.target {
+                Some(crate::world::encode_world(&w.schema, &snapshot)?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let seq = {
             let mut inner = self.inner.borrow_mut();
             if inner.core.session.is_holding() {
-                return None;
+                return Ok(None);
             }
-            let frame = inner.core.command(data)?;
-            let ws = inner.ws.as_ref()?;
-            if ws.ready_state() != WebSocket::OPEN {
-                return None;
+            let open = inner
+                .ws
+                .as_ref()
+                .is_some_and(|ws| ws.ready_state() == WebSocket::OPEN);
+            if !open {
+                return Ok(None);
             }
-            let _ = ws.send_with_u8_array(&frame);
-            Some(inner.core.last_command())
+            let Some(frame) = inner.core.command_with_ctx(data, frozen.as_deref().unwrap_or(&[]))
+            else {
+                return Ok(None);
+            };
+            if let Some(ws) = inner.ws.as_ref() {
+                let _ = ws.send_with_u8_array(&frame);
+            }
+            inner.core.last_command()
         };
-        self.replay();
-        seq
+        // Apply the new command on the prediction at once.
+        let predicted = self.inner.borrow().core.predicted().map(<[f32]>::to_vec);
+        if let Some(mut values) = predicted {
+            self.step(&mut values, data, frozen.as_deref());
+            self.inner.borrow_mut().core.set_predicted(&values);
+        }
+        Ok(Some(seq))
+    }
+
+    /// Commands whose frozen world is still held (until the server answers them).
+    #[wasm_bindgen(getter, js_name = pendingWorlds)]
+    pub fn pending_worlds(&self) -> u32 {
+        self.inner
+            .borrow()
+            .core
+            .pending_commands_ctx()
+            .filter(|(_, _, ctx)| !ctx.is_empty())
+            .count() as u32
     }
 
     pub fn view(&self, dt_sec: Option<f32>, correction_rate: Option<f32>) -> js_sys::Float32Array {
+        // Rebuild from the server's newest answer first, as `cyg.js` does.
+        self.replay();
         let mut inner = self.inner.borrow_mut();
         let mut buf = std::mem::take(&mut inner.pred_scratch);
         buf.clear();
@@ -285,22 +572,22 @@ impl Prediction {
         arr
     }
 
-    fn replay(&self) {
+    fn step(&self, vals: &mut [f32], cmd: &[u8], ctx: Option<&[u8]>) {
         let eid = self.entity_id;
         match &self.target {
             StepTarget::Js(step_fn) => {
-                self.inner.borrow_mut().core.replay_prediction(|vals, cmd| {
-                    let arr = js_sys::Float32Array::from(&*vals);
-                    let cmd_u8 = js_sys::Uint8Array::from(cmd);
-                    let _ = step_fn.call3(&JsValue::NULL, &arr, &cmd_u8, &JsValue::from(eid));
-                    arr.copy_to(vals);
-                });
+                let arr = js_sys::Float32Array::from(&*vals);
+                let cmd_u8 = js_sys::Uint8Array::from(cmd);
+                let _ = step_fn.call3(&JsValue::NULL, &arr, &cmd_u8, &JsValue::from(eid));
+                arr.copy_to(vals);
             }
-            StepTarget::Wasm(wasm) => {
-                self.inner.borrow_mut().core.replay_prediction(|vals, cmd| {
-                    wasm.call(vals, cmd, eid);
-                });
-            }
+            StepTarget::Wasm(wasm) => wasm.call(vals, cmd, ctx.filter(|c| !c.is_empty()), eid),
         }
+    }
+
+    fn replay(&self) {
+        self.inner.borrow_mut().core.replay_prediction_ctx(|vals, cmd, ctx| {
+            self.step(vals, cmd, Some(ctx));
+        });
     }
 }

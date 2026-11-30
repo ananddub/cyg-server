@@ -34,11 +34,6 @@ impl Velocity {
     }
 }
 
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PlayerControlled {
-    pub client_id: u64,
-}
-
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct Health {
     pub current: f32,

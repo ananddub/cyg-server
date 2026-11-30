@@ -16,16 +16,12 @@ pub struct WatchdogConfig {
     /// Number of WASM/loop epoch deadlines per tick budget.
     #[default = 4]
     pub epoch_deadline_ticks: u64,
-    /// Maximum catch-up ticks executed in a single frame if the loop falls behind.
-    #[default = 3]
-    pub max_ticks_per_frame: u32,
 }
 
 impl WatchdogConfig {
     pub fn clamp(&mut self) {
         self.tick_budget_ms = self.tick_budget_ms.clamp(250, 60_000);
         self.epoch_deadline_ticks = self.epoch_deadline_ticks.clamp(1, 64);
-        self.max_ticks_per_frame = self.max_ticks_per_frame.clamp(1, 16);
     }
 
     pub fn epoch_period(&self) -> Duration {

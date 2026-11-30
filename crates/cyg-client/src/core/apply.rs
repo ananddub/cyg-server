@@ -14,14 +14,24 @@ const MAX_ARRAY_LEN: usize = 65_536;
 
 impl ClientState {
     pub(super) fn apply_state_delta(&mut self, buf: &[u8]) {
-        let mut reader = Reader(buf);
+        let mut reader = Reader::new(buf);
+        self.packet_stamp = None;
         // A truncated or unknown operation ends the packet.
-        while !reader.0.is_empty() {
+        while !reader.is_empty() {
             if self.apply_operation(&mut reader).is_none() {
                 break;
             }
         }
         self.commit_unstamped();
+        // A stamped frame is also a timed one: server time, last acked input.
+        if let Some(server_ms) = self.packet_stamp.take() {
+            let input_seq = self.command_ack().map_or(0, |(seq, _)| seq);
+            self.push_event(ClientEvent::Timed {
+                server_ms,
+                input_seq,
+                payload: buf.to_vec(),
+            });
+        }
         // With nothing pending, any state is current.
         if self.pending_commands().len() == 0 {
             self.capture_server_values();
@@ -132,6 +142,10 @@ impl ClientState {
             }
             OP_REMOVE => {
                 self.smooth.remove_entity(id);
+                self.interp.remove(id);
+                if self.predictor.as_ref().is_some_and(|p| p.entity == id) {
+                    self.predictor = None;
+                }
                 if let Some(local_id) = self.spawns.on_server_removed(id) {
                     self.push_event(ClientEvent::SpawnRemoved {
                         local_id,
@@ -224,6 +238,7 @@ impl ClientState {
             // The node id carries the server tick.
             OP_TIME => {
                 let server_ms = reader.u32()?;
+                self.packet_stamp = Some(server_ms);
                 let time = self.stamp_state(id as u32, server_ms);
                 self.smooth.commit(time);
             }

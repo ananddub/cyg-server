@@ -20,3 +20,6 @@ pub use world3d::{BodySnapshot3D, PhysicsWorld3D};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tests_edge;

@@ -1,0 +1,5 @@
+error: PredictInput does not support field type `Vec<u8>`
+ --> tests/ui/input_vec_field.rs:3:39
+  |
+3 | #[derive(PredictInput)] struct I { v: Vec<u8> }
+  |                                       ^^^^^^^

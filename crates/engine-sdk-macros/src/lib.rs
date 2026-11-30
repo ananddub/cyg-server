@@ -4,6 +4,7 @@ mod auto_sync;
 mod cyg_backend;
 mod cyg_input;
 mod cyg_message;
+mod enum_codec;
 mod game_room;
 mod state_sync;
 

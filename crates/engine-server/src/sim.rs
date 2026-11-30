@@ -2,9 +2,10 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 
-use bytes::Bytes;
+use bytes::{BufMut, Bytes};
 use engine_bus::clock::mono_ns;
 use engine_bus::{
     AuthRejection, BackendIn, BackendLink, BackendOut, BindResult, Bus, FrameKind, InputMsg,
@@ -186,7 +187,7 @@ impl SimState {
                     room_type: kind,
                     room_instance: self.next_instance,
                     event: "room.created".into(),
-                    data: b"{}".to_vec(),
+                    data: crate::EMPTY_JSON.to_vec(),
                 });
                 true
             }
@@ -447,7 +448,7 @@ impl SimState {
                 room_type: kind,
                 room_instance: instance,
                 event: "room.disposed".into(),
-                data: b"{}".to_vec(),
+                data: crate::EMPTY_JSON.to_vec(),
             });
         }
     }
@@ -572,7 +573,7 @@ impl SimState {
                 room_type: kind,
                 room_instance: instance,
                 event: "room.disposed".into(),
-                data: b"{}".to_vec(),
+                data: crate::EMPTY_JSON.to_vec(),
             });
         }
         self.builtin_rooms.remove(room);
@@ -596,8 +597,8 @@ impl SimState {
             return;
         };
         let mut frame = Vec::with_capacity(1 + desc.len());
-        frame.push(tag::SCHEMA);
-        frame.extend_from_slice(desc);
+        frame.put_u8(tag::SCHEMA);
+        frame.put_slice(desc);
         ctx.bus.send_delta(OutFrame {
             peer_id: peer_id.clone(),
             kind: FrameKind::Reliable,
@@ -833,8 +834,8 @@ impl SimState {
                 && let Some(peers) = self.room_peers.get(room_id)
             {
                 let mut frame = Vec::with_capacity(1 + desc.len());
-                frame.push(tag::SCHEMA);
-                frame.extend_from_slice(&desc);
+                frame.put_u8(tag::SCHEMA);
+                frame.put_slice(&desc);
                 let bytes = Bytes::from(frame);
                 for peer_id in peers {
                     ctx.bus.send_delta(OutFrame {
@@ -999,9 +1000,10 @@ fn run_commands(
 
 fn send_command_acks(bus: &Bus, acks: SmallVec<[(PeerId, u32); 8]>, tick: u64) {
     for (peer_id, number) in acks {
-        let mut frame = vec![tag::COMMAND_ACK];
-        frame.extend_from_slice(&number.to_le_bytes());
-        frame.extend_from_slice(&(tick as u32).to_le_bytes());
+        let mut frame = Vec::with_capacity(9);
+        frame.put_u8(tag::COMMAND_ACK);
+        frame.put_u32_le(number);
+        frame.put_u32_le(tick as u32);
         bus.send_delta(OutFrame {
             peer_id,
             kind: FrameKind::Reliable,

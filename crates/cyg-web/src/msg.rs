@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use cyg_wire::{Reader, Scalar, WriteExt as _};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
@@ -34,147 +35,112 @@ pub(crate) fn parse_schema(json: &str) -> Option<Vec<EnumVariant>> {
     Some(variants)
 }
 
+fn num_of(v: &JsValue, key: &str) -> f32 {
+    crate::js::get(v, key).as_f64()
+        .unwrap_or(0.0) as f32
+}
+
+/// One field as `#[derive(CygMessage)]` writes it: scalars little-endian, `string` as
+/// a `u8` length and bytes, `vec:T` as a `u16` count (capped at 65535) then each `T`.
+pub(crate) fn encode_field(ty: &str, v: &JsValue, out: &mut Vec<u8>) {
+    if let Some(inner) = ty.strip_prefix("vec:") {
+        let list = if v.is_object() {
+            js_sys::Array::from(v)
+        } else {
+            js_sys::Array::new()
+        };
+        let count = out.put_count_u16(list.length() as usize);
+        for item in list.iter().take(count) {
+            encode_field(inner, &item, out);
+        }
+        return;
+    }
+    match ty {
+        "bool" => out.put_bool(v.as_bool().unwrap_or(false)),
+        "vec2" => out.put_vec2(num_of(v, "x"), num_of(v, "y")),
+        "vec3" => out.put_vec3(num_of(v, "x"), num_of(v, "y"), num_of(v, "z")),
+        "string" => out.put_str_u8(&v.as_string().unwrap_or_default()),
+        _ => {
+            if let Some(scalar) = Scalar::from_name(ty) {
+                out.put_scalar(scalar, v.as_f64().unwrap_or(0.0));
+            }
+        }
+    }
+}
+
 pub(crate) fn encode_variant(tag: u8, fields: &[(String, String)], args: &JsValue) -> Vec<u8> {
     let mut out = Vec::with_capacity(16);
     out.push(tag);
     for (name, ty) in fields {
         let v = if args.is_object() {
-            js_sys::Reflect::get(args, &name.into()).unwrap_or(JsValue::UNDEFINED)
+            crate::js::get(args, name)
         } else {
             JsValue::UNDEFINED
         };
-        let num = v.as_f64().unwrap_or(0.0);
-        match ty.as_str() {
-            "i8" => out.push((num as i8) as u8),
-            "u8" => out.push(num as u8),
-            "bool" => out.push(u8::from(v.as_bool().unwrap_or(false))),
-            "i16" => out.extend_from_slice(&(num as i16).to_le_bytes()),
-            "u16" => out.extend_from_slice(&(num as u16).to_le_bytes()),
-            "i32" => out.extend_from_slice(&(num as i32).to_le_bytes()),
-            "u32" => out.extend_from_slice(&(num as u32).to_le_bytes()),
-            "i64" => out.extend_from_slice(&(num as i64).to_le_bytes()),
-            "u64" => out.extend_from_slice(&(num as u64).to_le_bytes()),
-            "f32" => out.extend_from_slice(&(num as f32).to_le_bytes()),
-            "f64" => out.extend_from_slice(&num.to_le_bytes()),
-            "vec2" => {
-                let x = js_sys::Reflect::get(&v, &"x".into()).ok().and_then(|x| x.as_f64()).unwrap_or(0.0) as f32;
-                let y = js_sys::Reflect::get(&v, &"y".into()).ok().and_then(|y| y.as_f64()).unwrap_or(0.0) as f32;
-                out.extend_from_slice(&x.to_le_bytes());
-                out.extend_from_slice(&y.to_le_bytes());
-            }
-            "vec3" => {
-                let x = js_sys::Reflect::get(&v, &"x".into()).ok().and_then(|x| x.as_f64()).unwrap_or(0.0) as f32;
-                let y = js_sys::Reflect::get(&v, &"y".into()).ok().and_then(|y| y.as_f64()).unwrap_or(0.0) as f32;
-                let z = js_sys::Reflect::get(&v, &"z".into()).ok().and_then(|z| z.as_f64()).unwrap_or(0.0) as f32;
-                out.extend_from_slice(&x.to_le_bytes());
-                out.extend_from_slice(&y.to_le_bytes());
-                out.extend_from_slice(&z.to_le_bytes());
-            }
-            "string" => {
-                let s = v.as_string().unwrap_or_default();
-                let b = s.as_bytes();
-                let len = b.len().min(u8::MAX as usize);
-                out.push(len as u8);
-                out.extend_from_slice(&b[..len]);
-            }
-            _ => {}
-        }
+        encode_field(ty, &v, &mut out);
     }
     out
 }
 
+fn vec_obj(parts: &[(&str, f32)]) -> JsValue {
+    let vec = js_sys::Object::new();
+    for (k, x) in parts {
+        let _ = crate::js::set(&vec, *k, &JsValue::from_f64(f64::from(*x)));
+    }
+    vec.into()
+}
+
+fn finite(v: f64) -> f64 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
+/// Bytes one element of type `ty` takes at least (for count sanity checks).
+fn min_size(ty: &str) -> usize {
+    match ty {
+        "vec2" => 8,
+        "vec3" => 12,
+        _ => Scalar::from_name(ty).map_or(1, Scalar::size),
+    }
+}
+
+/// One field of type `ty` from `r`; `None` if truncated or malformed.
+pub(crate) fn decode_field(ty: &str, r: &mut Reader<'_>) -> Option<JsValue> {
+    if let Some(inner) = ty.strip_prefix("vec:") {
+        let count = r.u16()? as usize;
+        // A count the remaining bytes cannot hold is malformed (and allocates nothing).
+        if count.checked_mul(min_size(inner))? > r.remaining() {
+            return None;
+        }
+        let list = js_sys::Array::new();
+        for _ in 0..count {
+            list.push(&decode_field(inner, r)?);
+        }
+        return Some(list.into());
+    }
+    let f = |n: f32| finite(f64::from(n)) as f32;
+    Some(match ty {
+        "bool" => JsValue::from_bool(r.bool()?),
+        "vec2" => vec_obj(&[("x", f(r.f32()?)), ("y", f(r.f32()?))]),
+        "vec3" => vec_obj(&[("x", f(r.f32()?)), ("y", f(r.f32()?)), ("z", f(r.f32()?))]),
+        "string" => JsValue::from_str(r.str_u8()?),
+        _ => {
+            let scalar = Scalar::from_name(ty)?;
+            let n = scalar.read_f64(r)?;
+            // Floats are sanitised; integers (64-bit ones as JS numbers) pass through.
+            JsValue::from_f64(if scalar.is_float() { finite(n) } else { n })
+        }
+    })
+}
+
 pub(crate) fn decode_variant(variants: &[EnumVariant], raw: &[u8]) -> Option<JsValue> {
-    let (&tag, mut cur) = raw.split_first()?;
+    let (&tag, body) = raw.split_first()?;
+    let mut cur = Reader::new(body);
     let v = variants.get(tag as usize)?;
     let obj = js_sys::Object::new();
-    let _ = js_sys::Reflect::set(&obj, &"type".into(), &JsValue::from_str(&v.name));
+    let _ = crate::js::set(&obj, "type", &JsValue::from_str(&v.name));
     for (name, ty) in &v.fields {
-        let js_val = match ty.as_str() {
-            "i8" => {
-                let val = *cur.first()? as i8;
-                cur = &cur[1..];
-                JsValue::from(val)
-            }
-            "u8" => {
-                let val = *cur.first()?;
-                cur = &cur[1..];
-                JsValue::from(val)
-            }
-            "bool" => {
-                let val = *cur.first()? != 0;
-                cur = &cur[1..];
-                JsValue::from_bool(val)
-            }
-            "i16" => {
-                let val = i16::from_le_bytes(cur.get(..2)?.try_into().ok()?);
-                cur = &cur[2..];
-                JsValue::from(val)
-            }
-            "u16" => {
-                let val = u16::from_le_bytes(cur.get(..2)?.try_into().ok()?);
-                cur = &cur[2..];
-                JsValue::from(val)
-            }
-            "i32" => {
-                let val = i32::from_le_bytes(cur.get(..4)?.try_into().ok()?);
-                cur = &cur[4..];
-                JsValue::from(val)
-            }
-            "u32" => {
-                let val = u32::from_le_bytes(cur.get(..4)?.try_into().ok()?);
-                cur = &cur[4..];
-                JsValue::from(val)
-            }
-            "i64" => {
-                let val = i64::from_le_bytes(cur.get(..8)?.try_into().ok()?);
-                cur = &cur[8..];
-                JsValue::from_f64(val as f64)
-            }
-            "u64" => {
-                let val = u64::from_le_bytes(cur.get(..8)?.try_into().ok()?);
-                cur = &cur[8..];
-                JsValue::from_f64(val as f64)
-            }
-            "f32" => {
-                let val = f32::from_le_bytes(cur.get(..4)?.try_into().ok()?);
-                cur = &cur[4..];
-                JsValue::from_f64(if val.is_finite() { f64::from(val) } else { 0.0 })
-            }
-            "f64" => {
-                let val = f64::from_le_bytes(cur.get(..8)?.try_into().ok()?);
-                cur = &cur[8..];
-                JsValue::from_f64(if val.is_finite() { val } else { 0.0 })
-            }
-            "vec2" => {
-                let x = f32::from_le_bytes(cur.get(..4)?.try_into().ok()?);
-                let y = f32::from_le_bytes(cur.get(4..8)?.try_into().ok()?);
-                cur = &cur[8..];
-                let vec = js_sys::Object::new();
-                let _ = js_sys::Reflect::set(&vec, &"x".into(), &JsValue::from_f64(f64::from(x)));
-                let _ = js_sys::Reflect::set(&vec, &"y".into(), &JsValue::from_f64(f64::from(y)));
-                vec.into()
-            }
-            "vec3" => {
-                let x = f32::from_le_bytes(cur.get(..4)?.try_into().ok()?);
-                let y = f32::from_le_bytes(cur.get(4..8)?.try_into().ok()?);
-                let z = f32::from_le_bytes(cur.get(8..12)?.try_into().ok()?);
-                cur = &cur[12..];
-                let vec = js_sys::Object::new();
-                let _ = js_sys::Reflect::set(&vec, &"x".into(), &JsValue::from_f64(f64::from(x)));
-                let _ = js_sys::Reflect::set(&vec, &"y".into(), &JsValue::from_f64(f64::from(y)));
-                let _ = js_sys::Reflect::set(&vec, &"z".into(), &JsValue::from_f64(f64::from(z)));
-                vec.into()
-            }
-            "string" => {
-                let len = *cur.first()? as usize;
-                cur = &cur[1..];
-                let s = std::str::from_utf8(cur.get(..len)?).ok()?;
-                cur = &cur[len..];
-                JsValue::from_str(s)
-            }
-            _ => return None,
-        };
-        let _ = js_sys::Reflect::set(&obj, &name.into(), &js_val);
+        let js_val = decode_field(ty, &mut cur)?;
+        let _ = crate::js::set(&obj, name, &js_val);
     }
     Some(obj.into())
 }
@@ -199,7 +165,7 @@ pub(crate) fn build_msg_object(inner: &Rc<RefCell<RoomInner>>) -> JsValue {
                 let _ = ws.send_with_u8_array(&frame);
             }
         });
-        let _ = js_sys::Reflect::set(&obj, &v.name.clone().into(), cb.as_ref());
+        let _ = crate::js::set(&obj, &v.name, cb.as_ref());
         inner.borrow_mut()._closures.push(cb.into_js_value());
     }
     obj.into()
@@ -217,14 +183,14 @@ pub(crate) fn encode_variant_args(
         let first = &raw_args[0];
         if fields.len() == 1 {
             let (fname, ftype) = &fields[0];
-            let has_fname = js_sys::Reflect::has(first, &fname.into()).unwrap_or(false);
+            let has_fname = crate::js::has(first, fname);
             if !has_fname
                 && (ftype == "vec2" || ftype == "vec3")
-                && (js_sys::Reflect::has(first, &"x".into()).unwrap_or(false)
-                    || js_sys::Reflect::has(first, &"y".into()).unwrap_or(false))
+                && (crate::js::has(first, "x")
+                    || crate::js::has(first, "y"))
             {
                 let obj = js_sys::Object::new();
-                let _ = js_sys::Reflect::set(&obj, &fname.into(), first);
+                let _ = crate::js::set(&obj, fname, first);
                 return encode_variant(tag, fields, &obj);
             }
         }
@@ -233,7 +199,7 @@ pub(crate) fn encode_variant_args(
     let obj = js_sys::Object::new();
     for (i, (fname, _)) in fields.iter().enumerate() {
         if let Some(val) = raw_args.get(i) {
-            let _ = js_sys::Reflect::set(&obj, &fname.into(), val);
+            let _ = crate::js::set(&obj, fname, val);
         }
     }
     encode_variant(tag, fields, &obj)
@@ -256,9 +222,9 @@ pub(crate) fn build_input_object(inner: &Rc<RefCell<RoomInner>>) -> JsValue {
             },
         );
         let handler = js_sys::Object::new();
-        let _ = js_sys::Reflect::set(&handler, &"apply".into(), apply_cb.as_ref());
+        let _ = crate::js::set(&handler, "apply", apply_cb.as_ref());
         let fn_proxy = js_sys::Proxy::new(&object_ctor, &handler);
-        let _ = js_sys::Reflect::set(&obj, &v.name.clone().into(), &fn_proxy);
+        let _ = crate::js::set(&obj, &v.name, &fn_proxy);
         inner.borrow_mut()._closures.push(apply_cb.into_js_value());
     }
 
@@ -271,7 +237,7 @@ pub(crate) fn build_input_object(inner: &Rc<RefCell<RoomInner>>) -> JsValue {
         let variants = &cell.borrow().input_schema;
         decode_variant(variants, &bytes).unwrap_or(JsValue::NULL)
     });
-    let _ = js_sys::Reflect::set(&obj, &"decode".into(), decode_cb.as_ref());
+    let _ = crate::js::set(&obj, "decode", decode_cb.as_ref());
     inner.borrow_mut()._closures.push(decode_cb.into_js_value());
 
     obj.into()

@@ -8,11 +8,11 @@ description = "Generic 2D/3D KD-Tree spatial index and hysteresis AOI filtering"
 [dependencies]
 engine-config = { path = "../engine-config" }
 kiddo = "6.3.0"
-rustc-hash = "2"
-serde = { version = "1.0", features = ["derive"] }
-smallvec = "1"
+rustc-hash.workspace = true
+serde.workspace = true
+smallvec.workspace = true
 
 [dev-dependencies]
-bolero = "0.13"
-dhat = "0.3"
-proptest = "1"
+bolero.workspace = true
+dhat.workspace = true
+proptest.workspace = true

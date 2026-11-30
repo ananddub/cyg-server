@@ -2,6 +2,7 @@ mod bot;
 mod cli;
 mod report;
 mod udp;
+mod util;
 mod ws;
 
 use anyhow::Result;

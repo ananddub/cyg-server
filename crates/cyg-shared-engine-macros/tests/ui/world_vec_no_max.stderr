@@ -1,0 +1,5 @@
+error: a `Vec<T>` world field needs `#[predict_world(max = N)]`
+ --> tests/ui/world_vec_no_max.rs:3:39
+  |
+3 | #[derive(PredictWorld)] struct W { v: Vec<u8> }
+  |                                       ^^^^^^^

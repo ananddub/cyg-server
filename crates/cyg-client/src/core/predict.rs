@@ -86,6 +86,12 @@ impl ClientState {
 
     /// Rebuild the prediction if newer server values have arrived.
     pub fn replay_prediction(&mut self, mut step: impl FnMut(&mut [f32], &[u8])) {
+        self.replay_prediction_ctx(|values, command, _| step(values, command));
+    }
+
+    /// [`Self::replay_prediction`], also handing `step` the `ctx` each command was
+    /// issued with (see [`Self::command_with_ctx`]).
+    pub fn replay_prediction_ctx(&mut self, mut step: impl FnMut(&mut [f32], &[u8], &[u8])) {
         let Some((server, revision)) = self.prediction_server() else {
             return;
         };
@@ -93,8 +99,8 @@ impl ClientState {
             return;
         }
         let mut values = Values::from_slice(server);
-        for (_, command) in self.pending_commands() {
-            step(&mut values, command);
+        for (_, command, ctx) in self.pending_commands_ctx() {
+            step(&mut values, command, ctx);
         }
         self.replayed = revision;
         self.correct_prediction(&values);
@@ -112,6 +118,23 @@ impl ClientState {
         if let Some(predicted) = self.predicted() {
             let mut values = Values::from_slice(predicted);
             step(&mut values, data);
+            self.set_predicted(&values);
+        }
+        Some(frame)
+    }
+
+    /// [`Self::predicted_command`] with a `ctx` sidecar for the command.
+    pub fn predicted_command_ctx(
+        &mut self,
+        data: &[u8],
+        ctx: &[u8],
+        mut step: impl FnMut(&mut [f32], &[u8], &[u8]),
+    ) -> Option<SmallVec<[u8; 256]>> {
+        self.replay_prediction_ctx(&mut step);
+        let frame = self.command_with_ctx(data, ctx)?;
+        if let Some(predicted) = self.predicted() {
+            let mut values = Values::from_slice(predicted);
+            step(&mut values, data, ctx);
             self.set_predicted(&values);
         }
         Some(frame)

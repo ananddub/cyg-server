@@ -1,12 +1,28 @@
 //! Outgoing frames.
 
-use bytemuck::bytes_of;
-use bytes::BufMut;
+use cyg_wire::WriteExt;
 use engine_webrtc_protocol::FrameFlags;
 use smallvec::SmallVec;
 
 use super::ClientState;
 use super::protocol::*;
+
+/// The 8-byte frame header: `[opcode][flags][seq u16][tick u32]`, little-endian.
+pub(crate) fn header_bytes(opcode: u8, flags: u8, seq: u16, tick: u32) -> [u8; 8] {
+    let mut h = [0u8; 8];
+    let mut w = &mut h[..];
+    w.put_num(opcode);
+    w.put_num(flags);
+    w.put_num(seq);
+    w.put_num(tick);
+    h
+}
+
+fn nonce_bytes(nonce: u32) -> [u8; 4] {
+    let mut b = [0u8; 4];
+    (&mut b[..]).put_num(nonce);
+    b
+}
 
 impl ClientState {
     pub(crate) fn next_seq(&mut self) -> u16 {
@@ -22,14 +38,8 @@ impl ClientState {
         tick: u32,
         payload: &[u8],
     ) -> SmallVec<[u8; 256]> {
-        let hdr = FrameHeader {
-            opcode,
-            flags,
-            seq: seq.to_le(),
-            tick: tick.to_le(),
-        };
         let mut out = SmallVec::with_capacity(8 + payload.len());
-        out.extend_from_slice(bytes_of(&hdr));
+        out.extend_from_slice(&header_bytes(opcode, flags, seq, tick));
         out.extend_from_slice(payload);
         out
     }
@@ -64,15 +74,15 @@ impl ClientState {
     /// Latency probe answered with [`ClientEvent::Pong`].
     pub fn encode_ping(&mut self, nonce: u32) -> SmallVec<[u8; 256]> {
         let seq = self.next_seq();
-        Self::encode_frame(OPCODE_PING, 0, seq, 0, &nonce.to_le_bytes())
+        Self::encode_frame(OPCODE_PING, 0, seq, 0, &nonce_bytes(nonce))
     }
 
     /// A clock ping that also reports how far behind this client draws.
     pub(super) fn encode_view_ping(&mut self, nonce: u32, delay_ms: u16) -> SmallVec<[u8; 256]> {
         let mut body = [0u8; 6];
         let mut w = &mut body[..];
-        w.put_u32_le(nonce);
-        w.put_u16_le(delay_ms);
+        w.put_num(nonce);
+        w.put_num(delay_ms);
         let seq = self.next_seq();
         Self::encode_frame(OPCODE_PING, 0, seq, 0, &body)
     }
@@ -92,16 +102,14 @@ impl ClientState {
         let k = kind.as_bytes();
         let k_len = k.len().min(u16::MAX as usize) as u16;
         let seq = self.link.next_tx_seq();
-        let hdr = FrameHeader {
-            opcode: OPCODE_INPUT,
-            flags: 1,
-            seq: seq.to_le(),
-            tick: 0,
-        };
         let mut out = SmallVec::with_capacity(11 + k_len as usize + payload.len());
-        out.extend_from_slice(bytes_of(&hdr));
+        out.extend_from_slice(&header_bytes(OPCODE_INPUT, 1, seq, 0));
         out.push(TAG_MESSAGE);
-        out.extend_from_slice(&k_len.to_le_bytes());
+        out.extend_from_slice(&{
+            let mut len = [0u8; 2];
+            (&mut len[..]).put_num(k_len);
+            len
+        });
         out.extend_from_slice(&k[..k_len as usize]);
         out.extend_from_slice(payload);
         out

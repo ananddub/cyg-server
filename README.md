@@ -555,7 +555,7 @@ room.leave();
 
 The client core reports only what changed (`cyg_client_track_changes`, `cyg_client_take_changes`; format in [changes.rs](crates/cyg-client/src/changes.rs)), so applying an update costs as much as the update, not the whole state.
 
-**Server time.** Every synced state payload ends with the server tick and clock it is from, and the core estimates the server clock from pings that the server answers with its time ([clock.rs](crates/cyg-client/src/clock.rs)). In the web SDK read `room.serverTime`, `room.clockRoundTrip` and `room.stateTime` (`{ tick, serverTime }`), all in milliseconds; `room.serverTime - room.stateTime.serverTime` is the age of the newest state. The native transports do the same inside `poll_net` (`server_time_now`, C: `cyg_client_server_time_now`, `cyg_client_state_time`); an SDK with its own transport calls `cyg_client_set_time` before feeding packets and sends the frames of `cyg_client_clock_ping`. The clock counts from server start, is sampled in a short burst after joining and then every 2 s, never runs backwards for small corrections, and is off by half of any difference between the two directions of the link. A quiet room sends no state, so `stateTime` stands still; state sent by a Rust guest's own `define_state!` is not stamped. Ping nonces `0xC1000000`-`0xC1FFFFFF` are reserved for the clock.
+**Server time.** Every synced state payload ends with the server tick and clock it is from, and the core estimates the server clock from pings that the server answers with its time ([clock.rs](crates/cyg-client/src/clock.rs)). In the web SDK read `room.serverTime`, `room.clockRoundTrip` and `room.stateTime` (`{ tick, serverTime }`), all in milliseconds; `room.serverTime - room.stateTime.serverTime` is the age of the newest state. The native transports do the same inside `poll_net` (`server_time_now`, C: `cyg_client_server_time_now`, `cyg_client_state_time`); an SDK with its own transport calls `cyg_client_set_time` before feeding packets and sends the frames of `cyg_client_clock_ping`. The clock counts from server start, is sampled in a short burst after joining and then every 2 s, never runs backwards for small corrections, and is off by half of any difference between the two directions of the link. A quiet room sends no state, so `stateTime` stands still. The host closes every `TAG_STATE` frame a Rust guest sends (`sync*`, `sync_to`, `AutoSync`, per-client views) with the tick and time, so `onTimedState((serverMs, inputSeq, payload) => ...)` fires for each stamped frame (`inputSeq` = last acknowledged command, `0` if none) and interpolation uses the server's own timestamps. A room whose `sync*` bytes are not an op-stream (opaque `sync_typed` payloads) calls `ctx.net().set_state_stamp(false)` to send them untouched. Ping nonces `0xC1000000`-`0xC1FFFFFF` are reserved for the clock.
 
 **Interpolation.** Ask for the numbers to smooth once, then sample them every frame:
 
@@ -747,6 +747,30 @@ Also: `create`, `join`, `joinById`, `getAvailableRooms`, `consumeSeatReservation
   export_predict_step!(Hero, Input, step);  // undecodable commands are skipped
   ```
   The raw form `export_predict_step!(step)` with `fn step(&mut [f32], &[u8], i32)` still works.
+- **World-aware prediction.** A step may take a third parameter, a read-only `&World` the client freezes with each input (server time, a start gate, cars, pickups). It is never sent; every rollback replays the command with the same bytes:
+
+  ```rust
+  #[derive(Default, PredictWorld)]
+  struct World { server_time: f64, go_at: f64, #[predict_world(max = 16)] cars: Vec<Car> } // Vec<T>: u16 count + elements
+  #[derive(Default, PredictWorld)]
+  struct Car { id: u32, x: f32, vx: f32 }
+
+  #[predict_step]
+  fn step(hero: &mut Hero, input: &Input, world: &World) { /* two-argument steps are unchanged */ }
+  ```
+
+  ```js
+  const pred = await room.predictWasm(id, "/hero_step.wasm", {
+    world: (ctx) => ({ server_time: room.serverTime, go_at, cars }), // ctx = { seq, entity, serverTime, tick }
+  });
+  pred.command(bytes);                          // snapshot taken now, frozen with this command
+  pred.command(bytes, { world: snapshot });     // per-call override (an object, or raw bytes)
+  pred.pendingWorlds;                           // frozen snapshots still held (until the server answers)
+  ```
+
+  The module exports `cyg_world_buf`, `cyg_world_schema_*` and `cyg_predict_step_world` next to the usual exports; a bad object (missing field, list over `max`, > 4 KiB) throws before anything is sent, and `worldVersion` catches a stale `.wasm`.
+- **Lists in messages.** `#[derive(CygMessage)]` and `#[derive(CygInput)]` fields may be `Vec<T>` (scalar, `Vec2`/`Vec3`, `String`): a `u16` count then the elements (`defineMessage` type `"vec:u32"`, TypeScript `number[]`).
+- **cyg-web parity.** The wasm-bindgen `Room` has the `cyg.js` netcode surface: `interpolate({ yaw: { angle: "radians", snap } }, { delay, extrapolate, curved })`, `reckon`, `spawnPredict`/`confirmSpawn`/`spawnPos`/`spawnServerId`/`spawnCount`, `predictEvent`/`confirmEvent`/`rejectEvent`/`hasPredictedEvent`, and nested `MapSchema`/`ArraySchema` access through `entity.collection(field)` / `entity.get(field)` / `state.collection(id)` (`CollectionView`: `kind`, `size`, `keys()`, `get()`, `has()`, `entries()`, `values()`).
 - **Web / Browser (Legacy):** [sdk/client/web/cyg.js](sdk/client/web/cyg.js) + `cyg_client.wasm` (TypeScript types in [cyg.d.ts](sdk/client/web/cyg.d.ts)).
 - **C# (Unity / Godot):** Use [sdk/client/csharp/NativeMethods.g.cs](sdk/client/csharp/NativeMethods.g.cs) paired with the compiled `cyg-client` native shared library (`.so` / `.dll`).
 

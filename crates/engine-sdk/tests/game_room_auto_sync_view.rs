@@ -53,7 +53,7 @@ fn game_room_auto_sync_preserves_state_view() {
     __cyg_with_room(|r| {
         let net = RoomContext.net();
         assert!(
-            !r.entities.flush_with_view(&net, &r.view),
+            !r.entities.flush_with_view(&net, &mut r.view),
             "on_tick should have auto-synced view-filtered state"
         );
         assert!(r.view.has(Client::new(1), 1));
@@ -68,4 +68,59 @@ fn game_room_auto_sync_preserves_state_view() {
         assert!(r.view.has(Client::new(1), 1));
         assert!(!r.view.has(Client::new(2), 1));
     });
+}
+
+#[derive(Debug, Clone, PartialEq, Default, StateSync)]
+#[sync(view_entity)]
+pub struct SecretProbeEntity {
+    pub hp: i32,
+    #[sync(view)]
+    pub hand: i32,
+}
+
+#[derive(Default, AutoSync)]
+struct SecretViewAutoRoom {
+    #[sync]
+    entities: MapTracker<SecretProbeEntity>,
+    #[view]
+    view: StateView,
+}
+
+#[test]
+fn auto_sync_with_view_entity_gates_join_tick_and_reconnect() {
+    let ctx = RoomContext;
+    let net = ctx.net();
+    let mut room = SecretViewAutoRoom::default();
+    let c1 = Client::new(1);
+    let c2 = Client::new(2);
+
+    room.entities.insert(
+        42,
+        SecretProbeEntity {
+            hp: 100,
+            hand: 7,
+        },
+    );
+    room.view.show(c1, 42);
+    room.view.allow(c1, 42);
+
+    assert!(!room.entities.snapshot_for_client(&room.view, 1).is_empty());
+    assert!(room.entities.snapshot_for_client(&room.view, 2).is_empty());
+
+    room.snapshot_all(&ctx, c1);
+    room.snapshot_all(&ctx, c2);
+
+    room.entities.get_mut(42).unwrap().hp = 88;
+    room.sync_all(&ctx);
+    assert!(!room.entities.flush_with_view(&net, &mut room.view));
+    assert!(room.view.is_visible(c1, 42));
+    assert!(!room.view.is_visible(c2, 42));
+
+    room.view.hide(c1, 42);
+    assert!(!room.view.is_visible(c1, 42));
+    assert!(!room.view.has(c1, 42));
+    assert!(room.entities.snapshot_for_client(&room.view, 1).is_empty());
+
+    room.view.remove_client(c1);
+    room.view.remove_client(c2);
 }

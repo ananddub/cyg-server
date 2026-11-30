@@ -13,9 +13,11 @@ pub mod timestep;
 pub mod wasm_step;
 
 pub use bytemuck;
-pub use cyg_shared_engine_macros::{PredictInput, PredictState, predict_step};
+pub use cyg_shared_engine_macros::{PredictInput, PredictState, PredictWorld, predict_step};
 pub use glam;
 pub use postcard;
+/// The shared wire codec (`Reader`, `WriteExt`, `Scalar`), also used by generated code.
+pub use cyg_wire as wire;
 pub use serde;
 pub use serde_json;
 
@@ -28,7 +30,7 @@ pub use prediction::{
     DEFAULT_MAX_PENDING_INPUTS, InputBuffer, PendingInput, ReconcileOutcome, SimStep, reconcile,
 };
 pub use timestep::FixedTimestep;
-pub use wasm_step::{PredictInput, PredictState};
+pub use wasm_step::{PredictInput, PredictState, PredictWorld, WorldValue};
 
 #[cfg(test)]
 mod tests {

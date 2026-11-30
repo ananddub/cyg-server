@@ -1,6 +1,6 @@
 # `engine-config`
 
-Layered game server and runtime configuration using `figment` + `serde`, supporting TOML files, environment variable overrides, hot-reloading (`arc-swap`), key rotation, and startup secret auditing.
+Layered game server and runtime configuration using `figment` + `serde`, supporting TOML files, environment variable overrides, hot-reloading (`arc-swap`), and startup secret auditing.
 
 ---
 
@@ -20,11 +20,10 @@ Layered game server and runtime configuration using `figment` + `serde`, support
 | [`src/netcode.rs`](src/netcode.rs) | `NetcodeConfig`, `AoiConfig` (cell size, view radius), `RollbackConfig` (history ticks, interp ms, max rewind). |
 | [`src/transports.rs`](src/transports.rs) | `TransportsConfig` and `Lane` settings (UDP, WebSocket, WebRTC, QUIC). |
 | [`src/auth.rs`](src/auth.rs) | `AuthConfig` for HS256 JWT verification. |
-| [`src/security.rs`](src/security.rs) | Key `Rotation`, `CURRENT_KEY_ID`, `PREVIOUS_KEY_ID`, `audit_secrets`, `constant_time_eq`. |
+| [`src/security.rs`](src/security.rs) | `audit_secrets`, `constant_time_eq`. |
 | [`src/lifecycle.rs`](src/lifecycle.rs) | `LifecycleConfig` (idle room reaping, peer idle timeout, seat hold secs, persistent rooms). |
 | [`src/limits.rs`](src/limits.rs) | `LimitsConfig` (max rooms, max players, rate/size limits). |
 | [`src/control.rs`](src/control.rs) | `ControlConfig`, `AgonesConfig`, `QuotaConfig`, `QuotaScope`, `SessionConfig`. |
-| [`src/maps.rs`](src/maps.rs) | `BootMaps`, `MapAsset`, `MapFormat` for preloaded collision/nav maps. |
 | [`src/tls.rs`](src/tls.rs) | `TlsConfig` (cert/key paths). |
 | [`src/watchdog.rs`](src/watchdog.rs) | `WatchdogConfig` (WASM epoch interruption enablement, period, and deadline ticks). |
 | [`src/webhook.rs`](src/webhook.rs) | `WebhookConfig` (DB hook URLs, HMAC signing secret, timeout). |

@@ -161,6 +161,100 @@ export class Client {
 }
 if (Symbol.dispose) Client.prototype[Symbol.dispose] = Client.prototype.free;
 
+/**
+ * A synced `MapSchema` / `ArraySchema` (the nested collections of an entity).
+ */
+export class CollectionView {
+    static __wrap(ptr) {
+        const obj = Object.create(CollectionView.prototype);
+        obj.__wbg_ptr = ptr;
+        CollectionViewFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        CollectionViewFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_collectionview_free(ptr, 0);
+    }
+    /**
+     * `[[key, value], ...]`.
+     * @returns {Array<any>}
+     */
+    entries() {
+        const ret = wasm.collectionview_entries(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * The value at a map key or array index; a nested entity or collection is a view.
+     * @param {any} key
+     * @returns {any}
+     */
+    get(key) {
+        const ret = wasm.collectionview_get(this.__wbg_ptr, key);
+        return ret;
+    }
+    /**
+     * @param {any} key
+     * @returns {boolean}
+     */
+    has(key) {
+        const ret = wasm.collectionview_has(this.__wbg_ptr, key);
+        return ret !== 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get id() {
+        const ret = wasm.collectionview_id(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Map keys (strings) or array indices (numbers).
+     * @returns {Array<any>}
+     */
+    keys() {
+        const ret = wasm.collectionview_keys(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * `"map"` or `"array"`.
+     * @returns {string}
+     */
+    get kind() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            wasm.collectionview_kind(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getCachedStringFromWasm0(r0, r1);
+            if (r0 !== 0) { wasm.__wbindgen_export3(r0, r1, 1); }
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {number}
+     */
+    get size() {
+        const ret = wasm.collectionview_size(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {Array<any>}
+     */
+    values() {
+        const ret = wasm.collectionview_values(this.__wbg_ptr);
+        return ret;
+    }
+}
+if (Symbol.dispose) CollectionView.prototype[Symbol.dispose] = CollectionView.prototype.free;
+
 export class EntityView {
     static __wrap(ptr) {
         const obj = Object.create(EntityView.prototype);
@@ -177,6 +271,17 @@ export class EntityView {
     free() {
         const ptr = this.__destroy_into_raw();
         wasm.__wbg_entityview_free(ptr, 0);
+    }
+    /**
+     * The nested `MapSchema` / `ArraySchema` in `field`, if it is one.
+     * @param {string} field
+     * @returns {CollectionView | undefined}
+     */
+    collection(field) {
+        const ptr0 = passStringToWasm0(field, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.entityview_collection(this.__wbg_ptr, ptr0, len0);
+        return ret === 0 ? undefined : CollectionView.__wrap(ret);
     }
     /**
      * Binary snapshot of this entity for zero-marshaling hot-path reads.
@@ -197,6 +302,17 @@ export class EntityView {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
+    }
+    /**
+     * The nested entity in `field`, if it is one.
+     * @param {string} field
+     * @returns {EntityView | undefined}
+     */
+    entity(field) {
+        const ptr0 = passStringToWasm0(field, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.entityview_entity(this.__wbg_ptr, ptr0, len0);
+        return ret === 0 ? undefined : EntityView.__wrap(ret);
     }
     /**
      * @param {string} field
@@ -230,7 +346,7 @@ export class EntityView {
     }
     /**
      * @param {string} field
-     * @returns {string | undefined}
+     * @returns {string}
      */
     getStr(field) {
         try {
@@ -240,15 +356,23 @@ export class EntityView {
             wasm.entityview_getStr(retptr, this.__wbg_ptr, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            let v2;
-            if (r0 !== 0) {
-                v2 = getStringFromWasm0(r0, r1);
-                wasm.__wbindgen_export3(r0, r1 * 1, 1);
-            }
+            var v2 = getCachedStringFromWasm0(r0, r1);
+            if (r0 !== 0) { wasm.__wbindgen_export3(r0, r1, 1); }
             return v2;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
+    }
+    /**
+     * Any field as JS (`undefined` if unset); a nested entity or collection is a view.
+     * @param {string} field
+     * @returns {any}
+     */
+    get(field) {
+        const ptr0 = passStringToWasm0(field, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.entityview_get(this.__wbg_ptr, ptr0, len0);
+        return ret;
     }
     /**
      * @returns {number}
@@ -344,19 +468,16 @@ export class Lobby {
      * @returns {string}
      */
     get roomId() {
-        let deferred1_0;
-        let deferred1_1;
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             wasm.lobby_roomId(retptr, this.__wbg_ptr);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
+            var v1 = getCachedStringFromWasm0(r0, r1);
+            if (r0 !== 0) { wasm.__wbindgen_export3(r0, r1, 1); }
+            return v1;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export3(deferred1_0, deferred1_1, 1);
         }
     }
     /**
@@ -387,14 +508,37 @@ export class Prediction {
         wasm.__wbg_prediction_free(ptr, 0);
     }
     /**
+     * Send this tick's command and apply it at once; its number, if sent. With a
+     * world-aware module `world` (bytes or an object) overrides `options.world` for
+     * this command; the snapshot is frozen with it and replayed unchanged.
      * @param {Uint8Array | number[]} data
+     * @param {any} world
      * @returns {number | undefined}
      */
-    command(data) {
-        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_export);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.prediction_command(this.__wbg_ptr, ptr0, len0);
-        return ret === Number.MAX_SAFE_INTEGER ? undefined : ret;
+    command(data, world) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_export);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.prediction_command(retptr, this.__wbg_ptr, ptr0, len0, world);
+            var r0 = getDataViewMemory0().getFloat64(retptr + 8 * 0, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            if (r3) {
+                throw takeFromExternrefTable0(r2);
+            }
+            return r0 === Number.MAX_SAFE_INTEGER ? undefined : r0;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Commands whose frozen world is still held (until the server answers them).
+     * @returns {number}
+     */
+    get pendingWorlds() {
+        const ret = wasm.prediction_pendingWorlds(this.__wbg_ptr);
+        return ret >>> 0;
     }
     /**
      * @param {number | null} [dt_sec]
@@ -440,24 +584,59 @@ export class Room {
         }
     }
     /**
+     * Confirm `(channel, key)`, or the oldest of the channel when `key` is omitted.
+     * @param {number} channel_id
+     * @param {any} key
+     * @returns {boolean}
+     */
+    confirmEvent(channel_id, key) {
+        const ret = wasm.room_confirmEvent(this.__wbg_ptr, channel_id, key);
+        return ret !== 0;
+    }
+    /**
+     * Link a predicted spawn to the server's entity: by `token` when given, else
+     * the oldest of `kind`. Returns the local id, or `undefined` if none matched.
+     * @param {number} server_entity_id
+     * @param {any} options
+     * @returns {number | undefined}
+     */
+    confirmSpawn(server_entity_id, options) {
+        const ret = wasm.room_confirmSpawn(this.__wbg_ptr, server_entity_id, options);
+        return ret === Number.MAX_SAFE_INTEGER ? undefined : ret;
+    }
+    /**
+     * Rolling prediction drift `{ ema, peak }`.
+     * @returns {any}
+     */
+    driftMetrics() {
+        const ret = wasm.room_driftMetrics(this.__wbg_ptr);
+        return ret;
+    }
+    /**
      * @param {number | null} [tolerance]
      * @returns {string}
      */
     driftStatus(tolerance) {
-        let deferred1_0;
-        let deferred1_1;
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             wasm.room_driftStatus(retptr, this.__wbg_ptr, isLikeNone(tolerance) ? Number.MAX_SAFE_INTEGER : Math.fround(tolerance));
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
+            var v1 = getCachedStringFromWasm0(r0, r1);
+            if (r0 !== 0) { wasm.__wbindgen_export3(r0, r1, 1); }
+            return v1;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export3(deferred1_0, deferred1_1, 1);
         }
+    }
+    /**
+     * @param {number} channel_id
+     * @param {any} key
+     * @returns {boolean}
+     */
+    hasPredictedEvent(channel_id, key) {
+        const ret = wasm.room_hasPredictedEvent(this.__wbg_ptr, channel_id, key);
+        return ret !== 0;
     }
     /**
      * @returns {any}
@@ -467,15 +646,33 @@ export class Room {
         return ret;
     }
     /**
-     * @param {string} field
-     * @param {number | null} [delay_ms]
+     * `fields`: a name, a list, or `{ name: true | { angle: "degrees" | "radians" | turn, snap } }`.
+     * `options`: `{ delay = 100, extrapolate = 100, curved = false }`, or (legacy)
+     * a delay in milliseconds with `curved` as the third argument.
+     * @param {any} fields
+     * @param {any} options
      * @param {boolean | null} [curved]
      */
-    interpolate(field, delay_ms, curved) {
-        const val2 = +(isLikeNone(delay_ms) ? 0 : delay_ms);
-        const ptr0 = passStringToWasm0(field, wasm.__wbindgen_export, wasm.__wbindgen_export2);
-        const len0 = WASM_VECTOR_LEN;
-        wasm.room_interpolate(this.__wbg_ptr, ptr0, len0, !isLikeNone(delay_ms), val2, isLikeNone(curved) ? 0xFFFFFF : curved ? 1 : 0);
+    interpolate(fields, options, curved) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            wasm.room_interpolate(retptr, this.__wbg_ptr, fields, options, isLikeNone(curved) ? 0xFFFFFF : curved ? 1 : 0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeFromExternrefTable0(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * `{ number, tick }` of the latest acknowledged command, or `undefined`.
+     * @returns {any}
+     */
+    get lastCommandAck() {
+        const ret = wasm.room_lastCommandAck(this.__wbg_ptr);
+        return ret;
     }
     /**
      * @param {boolean | null} [consented]
@@ -566,10 +763,28 @@ export class Room {
         wasm.room_onTimedState(this.__wbg_ptr, cb);
     }
     /**
+     * Commands the server has not acknowledged, oldest first: `[{ number, data }]`.
+     * @returns {Array<any>}
+     */
+    get pendingCommands() {
+        const ret = wasm.room_pendingCommands(this.__wbg_ptr);
+        return ret;
+    }
+    /**
      * @param {Function} cb
      */
     ping(cb) {
         wasm.room_ping(this.__wbg_ptr, cb);
+    }
+    /**
+     * `{ key = 0, simBorn = true, graceTicks = 0 }`; `false` if already pending.
+     * @param {number} channel_id
+     * @param {any} options
+     * @returns {boolean}
+     */
+    predictEvent(channel_id, options) {
+        const ret = wasm.room_predictEvent(this.__wbg_ptr, channel_id, options);
+        return ret !== 0;
     }
     /**
      * @param {number} entity_id
@@ -584,16 +799,41 @@ export class Room {
     }
     /**
      * @param {number} entity_id
-     * @param {string[]} fields
+     * @param {any} fields
      * @param {Function} step_fn
      * @returns {Prediction}
      */
     predict(entity_id, fields, step_fn) {
-        const val2 = +entity_id;
-        const ptr0 = passArrayJsValueToWasm0(fields, wasm.__wbindgen_export);
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            wasm.room_predict(retptr, this.__wbg_ptr, entity_id, fields, step_fn);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeFromExternrefTable0(r1);
+            }
+            return Prediction.__wrap(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Dead-reckon `field` of `entity` (id or view) to `time` (default `renderTime`),
+     * extrapolating at most `maxExtrapMs` (100) past the newest sample.
+     * @param {any} entity
+     * @param {string} field
+     * @param {number | null} [time]
+     * @param {number | null} [max_extrap_ms]
+     * @returns {number | undefined}
+     */
+    reckon(entity, field, time, max_extrap_ms) {
+        const val2 = +(isLikeNone(time) ? 0 : time);
+        const val3 = +(isLikeNone(max_extrap_ms) ? 0 : max_extrap_ms);
+        const ptr0 = passStringToWasm0(field, wasm.__wbindgen_export, wasm.__wbindgen_export2);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.room_predict(this.__wbg_ptr, val2, ptr0, len0, step_fn);
-        return Prediction.__wrap(ret);
+        const ret = wasm.room_reckon(this.__wbg_ptr, entity, ptr0, len0, !isLikeNone(time), val2, !isLikeNone(max_extrap_ms), val3);
+        return ret === Number.MAX_SAFE_INTEGER ? undefined : ret;
     }
     /**
      * @returns {Promise<void>}
@@ -606,20 +846,26 @@ export class Room {
      * @returns {string}
      */
     get reconnectionToken() {
-        let deferred1_0;
-        let deferred1_1;
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             wasm.room_reconnectionToken(retptr, this.__wbg_ptr);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
+            var v1 = getCachedStringFromWasm0(r0, r1);
+            if (r0 !== 0) { wasm.__wbindgen_export3(r0, r1, 1); }
+            return v1;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export3(deferred1_0, deferred1_1, 1);
         }
+    }
+    /**
+     * @param {number} channel_id
+     * @param {any} key
+     * @returns {boolean}
+     */
+    rejectEvent(channel_id, key) {
+        const ret = wasm.room_rejectEvent(this.__wbg_ptr, channel_id, key);
+        return ret !== 0;
     }
     /**
      * @returns {number | undefined}
@@ -639,19 +885,16 @@ export class Room {
      * @returns {string}
      */
     get roomId() {
-        let deferred1_0;
-        let deferred1_1;
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             wasm.room_roomId(retptr, this.__wbg_ptr);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
+            var v1 = getCachedStringFromWasm0(r0, r1);
+            if (r0 !== 0) { wasm.__wbindgen_export3(r0, r1, 1); }
+            return v1;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export3(deferred1_0, deferred1_1, 1);
         }
     }
     /**
@@ -687,6 +930,18 @@ export class Room {
         wasm.room_sendEnum(this.__wbg_ptr, ptr0, len0);
     }
     /**
+     * Send raw input bytes (`reliable` defaults to false, `tick` to 0).
+     * @param {Uint8Array | number[]} bytes
+     * @param {boolean | null} [reliable]
+     * @param {number | null} [tick]
+     */
+    sendInput(bytes, reliable, tick) {
+        const val2 = +(isLikeNone(tick) ? Number.MAX_SAFE_INTEGER : (tick) >>> 0);
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_export);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.room_sendInput(this.__wbg_ptr, ptr0, len0, isLikeNone(reliable) ? 0xFFFFFF : reliable ? 1 : 0, val2);
+    }
+    /**
      * @param {string} kind
      * @param {any} data
      */
@@ -713,20 +968,103 @@ export class Room {
      * @returns {string}
      */
     get sessionId() {
-        let deferred1_0;
-        let deferred1_1;
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             wasm.room_sessionId(retptr, this.__wbg_ptr);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
+            var v1 = getCachedStringFromWasm0(r0, r1);
+            if (r0 !== 0) { wasm.__wbindgen_export3(r0, r1, 1); }
+            return v1;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export3(deferred1_0, deferred1_1, 1);
         }
+    }
+    /**
+     * @param {Float32Array | number[]} values
+     */
+    simAdvance(values) {
+        const ptr0 = passArrayF32ToWasm0(values, wasm.__wbindgen_export);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.room_simAdvance(this.__wbg_ptr, ptr0, len0);
+    }
+    /**
+     * Bind `(entity, field)` to the composite sim reconciler. `options`: `{ angle, snap }`
+     * (`angle`: `"degrees" | "radians" | <full turn>`).
+     * @param {any} entity
+     * @param {string} field
+     * @param {any} options
+     * @returns {boolean}
+     */
+    simBind(entity, field, options) {
+        const ptr0 = passStringToWasm0(field, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.room_simBind(this.__wbg_ptr, entity, ptr0, len0, options);
+        return ret !== 0;
+    }
+    simClear() {
+        wasm.room_simClear(this.__wbg_ptr);
+    }
+    /**
+     * @param {Float32Array | number[]} values
+     */
+    simCorrect(values) {
+        const ptr0 = passArrayF32ToWasm0(values, wasm.__wbindgen_export);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.room_simCorrect(this.__wbg_ptr, ptr0, len0);
+    }
+    /**
+     * Authoritative composite pose `{ values, revision }`, or `null` until known.
+     * @returns {any}
+     */
+    simServer() {
+        const ret = wasm.room_simServer(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Render pose of the composite reconciler after `dt` seconds (default 0.016),
+     * decaying offsets at `rate` per second (default 12); `null` if nothing is bound.
+     * @param {number | null} [dt]
+     * @param {number | null} [rate]
+     * @returns {any}
+     */
+    simView(dt, rate) {
+        const ret = wasm.room_simView(this.__wbg_ptr, isLikeNone(dt) ? Number.MAX_SAFE_INTEGER : Math.fround(dt), isLikeNone(rate) ? Number.MAX_SAFE_INTEGER : Math.fround(rate));
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    spawnCount() {
+        const ret = wasm.room_spawnCount(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * `[x, y, z]` of a predicted spawn, or `null`.
+     * @param {number} local_id
+     * @returns {any}
+     */
+    spawnPos(local_id) {
+        const ret = wasm.room_spawnPos(this.__wbg_ptr, local_id);
+        return ret;
+    }
+    /**
+     * `{ kind = 0, token = 0, pos = [0,0,0], vel = [0,0,0] }` -> local id.
+     * @param {any} options
+     * @returns {number}
+     */
+    spawnPredict(options) {
+        const ret = wasm.room_spawnPredict(this.__wbg_ptr, options);
+        return ret >>> 0;
+    }
+    /**
+     * The server entity a predicted spawn was confirmed as, or `null`.
+     * @param {number} local_id
+     * @returns {number | undefined}
+     */
+    spawnServerId(local_id) {
+        const ret = wasm.room_spawnServerId(this.__wbg_ptr, local_id);
+        return ret === Number.MAX_SAFE_INTEGER ? undefined : ret;
     }
     /**
      * @returns {any}
@@ -744,6 +1082,14 @@ export class Room {
     }
     tickPredictedEvents() {
         wasm.room_tickPredictedEvents(this.__wbg_ptr);
+    }
+    /**
+     * The server's ticks a second, once seated.
+     * @returns {number | undefined}
+     */
+    get tickRate() {
+        const ret = wasm.room_tickRate(this.__wbg_ptr);
+        return ret === 0xFFFFFF ? undefined : ret;
     }
     /**
      * @param {number} dt_sec
@@ -770,6 +1116,15 @@ export class RoomState {
     free() {
         const ptr = this.__destroy_into_raw();
         wasm.__wbg_roomstate_free(ptr, 0);
+    }
+    /**
+     * The synced collection `id` (a `MapSchema` / `ArraySchema`), if there is one.
+     * @param {number} id
+     * @returns {CollectionView | undefined}
+     */
+    collection(id) {
+        const ret = wasm.roomstate_collection(this.__wbg_ptr, id);
+        return ret === 0 ? undefined : CollectionView.__wrap(ret);
     }
     /**
      * @returns {number}
@@ -815,13 +1170,49 @@ export class RoomState {
     onRemove(cb) {
         wasm.roomstate_onRemove(this.__wbg_ptr, cb);
     }
+    /**
+     * The id of the room's root node, once the server set one.
+     * @returns {number | undefined}
+     */
+    get rootId() {
+        const ret = wasm.roomstate_rootId(this.__wbg_ptr);
+        return ret === Number.MAX_SAFE_INTEGER ? undefined : ret;
+    }
 }
 if (Symbol.dispose) RoomState.prototype[Symbol.dispose] = RoomState.prototype.free;
+
+/**
+ * WebSocket URL for a seat reservation `{ wsPort, wsPath, seatToken }`, as `cyg.js`'s `seatWsUrl`.
+ * @param {string} base_ws_url
+ * @param {any} seat
+ * @returns {string}
+ */
+export function seatWsUrl(base_ws_url, seat) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+        const ptr0 = passStringToWasm0(base_ws_url, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.seatWsUrl(retptr, ptr0, len0, seat);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+        if (r3) {
+            throw takeFromExternrefTable0(r2);
+        }
+        var v2 = getCachedStringFromWasm0(r0, r1);
+        if (r0 !== 0) { wasm.__wbindgen_export3(r0, r1, 1); }
+        return v2;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
         __wbg_Error_208446807d0d1e30: function(arg0, arg1) {
-            const ret = Error(getStringFromWasm0(arg0, arg1));
+            var v0 = getCachedStringFromWasm0(arg0, arg1);
+            const ret = Error(v0);
             return ret;
         },
         __wbg___wbindgen_bigint_get_as_i64_11da4b52cd0aedef: function(arg0, arg1) {
@@ -844,6 +1235,10 @@ function __wbg_get_imports() {
         },
         __wbg___wbindgen_is_bigint_5fa10641e039d3ef: function(arg0) {
             const ret = typeof(arg0) === 'bigint';
+            return ret;
+        },
+        __wbg___wbindgen_is_falsy_d864b623500ae65d: function(arg0) {
+            const ret = !arg0;
             return ret;
         },
         __wbg___wbindgen_is_function_741ff2bb612836f5: function(arg0) {
@@ -882,7 +1277,8 @@ function __wbg_get_imports() {
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
         },
         __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
-            throw new Error(getStringFromWasm0(arg0, arg1));
+            var v0 = getCachedStringFromWasm0(arg0, arg1);
+            throw new Error(v0);
         },
         __wbg__wbg_cb_unref_09736879a3f67559: function(arg0) {
             arg0._wbg_cb_unref();
@@ -899,6 +1295,10 @@ function __wbg_get_imports() {
             const ret = arg0.buffer;
             return ret;
         },
+        __wbg_call_23089ef18de8d8c3: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4, arg5) {
+            const ret = arg0.call(arg1, arg2, arg3, arg4, arg5);
+            return ret;
+        }, arguments); },
         __wbg_call_275b78b3b6520b92: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4) {
             const ret = arg0.call(arg1, arg2, arg3, arg4);
             return ret;
@@ -925,16 +1325,29 @@ function __wbg_get_imports() {
             const ret = arg0.code;
             return ret;
         },
+        __wbg_collectionview_new: function(arg0) {
+            const ret = CollectionView.__wrap(arg0);
+            return ret;
+        },
         __wbg_data_c7e5e8500f1bca2f: function(arg0) {
             const ret = arg0.data;
             return ret;
         },
         __wbg_encodeURIComponent_e0d7769acee2dcb5: function(arg0, arg1) {
-            const ret = encodeURIComponent(getStringFromWasm0(arg0, arg1));
+            var v0 = getCachedStringFromWasm0(arg0, arg1);
+            const ret = encodeURIComponent(v0);
             return ret;
         },
         __wbg_entityview_new: function(arg0) {
             const ret = EntityView.__wrap(arg0);
+            return ret;
+        },
+        __wbg_entries_7bb1459bd9b5c2b9: function(arg0) {
+            const ret = Object.entries(arg0);
+            return ret;
+        },
+        __wbg_from_eac91875c8a5ffa4: function(arg0) {
+            const ret = Array.from(arg0);
             return ret;
         },
         __wbg_get_2080c49015e35254: function() { return handleError(function (arg0, arg1) {
@@ -1088,7 +1501,8 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbg_new_787b9fb330d55d78: function(arg0, arg1) {
-            const ret = new Error(getStringFromWasm0(arg0, arg1));
+            var v0 = getCachedStringFromWasm0(arg0, arg1);
+            const ret = new Error(v0);
             return ret;
         },
         __wbg_new_851f287e78cd660a: function(arg0, arg1) {
@@ -1102,7 +1516,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_1450(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_1573(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -1118,7 +1532,8 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbg_new_d72daa1c90ded389: function() { return handleError(function (arg0, arg1) {
-            const ret = new WebSocket(getStringFromWasm0(arg0, arg1));
+            var v0 = getCachedStringFromWasm0(arg0, arg1);
+            const ret = new WebSocket(v0);
             return ret;
         }, arguments); },
         __wbg_new_from_slice_355c10c5d8f2addb: function(arg0, arg1) {
@@ -1136,7 +1551,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_1450(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_1573(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -1156,11 +1571,16 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbg_new_with_str_and_init_d9f6b5611184e16b: function() { return handleError(function (arg0, arg1, arg2) {
-            const ret = new Request(getStringFromWasm0(arg0, arg1), arg2);
+            var v0 = getCachedStringFromWasm0(arg0, arg1);
+            const ret = new Request(v0, arg2);
             return ret;
         }, arguments); },
         __wbg_now_463ac581d2fc7ea3: function() {
             const ret = Date.now();
+            return ret;
+        },
+        __wbg_of_e7ea0fcd535c1444: function(arg0, arg1) {
+            const ret = Array.of(arg0, arg1);
             return ret;
         },
         __wbg_ok_670a05555db5f713: function(arg0) {
@@ -1168,7 +1588,8 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbg_parse_c3f72b5a24f83c01: function() { return handleError(function (arg0, arg1) {
-            const ret = JSON.parse(getStringFromWasm0(arg0, arg1));
+            var v0 = getCachedStringFromWasm0(arg0, arg1);
+            const ret = JSON.parse(v0);
             return ret;
         }, arguments); },
         __wbg_prediction_new: function(arg0) {
@@ -1216,7 +1637,9 @@ function __wbg_get_imports() {
             return ret;
         }, arguments); },
         __wbg_set_bcb0ec2400cfa22e: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4) {
-            arg0.set(getStringFromWasm0(arg1, arg2), getStringFromWasm0(arg3, arg4));
+            var v0 = getCachedStringFromWasm0(arg1, arg2);
+            var v1 = getCachedStringFromWasm0(arg3, arg4);
+            arg0.set(v0, v1);
         }, arguments); },
         __wbg_set_binaryType_d5b4dafd0f127fb2: function(arg0, arg1) {
             arg0.binaryType = __wbindgen_enum_BinaryType[arg1];
@@ -1234,7 +1657,8 @@ function __wbg_get_imports() {
             arg0.headers = arg1;
         },
         __wbg_set_method_639e69af35614d36: function(arg0, arg1, arg2) {
-            arg0.method = getStringFromWasm0(arg1, arg2);
+            var v0 = getCachedStringFromWasm0(arg1, arg2);
+            arg0.method = v0;
         },
         __wbg_set_onclose_078935cf8d0fb024: function(arg0, arg1) {
             arg0.onclose = arg1;
@@ -1281,39 +1705,42 @@ function __wbg_get_imports() {
             const ret = arg0.then(arg1);
             return ret;
         },
+        __wbg_warn_228ff2257384d295: function(arg0) {
+            console.warn(arg0);
+        },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref, Externref, NamedExternref("Array<any>")], shim_idx: 32, ret: Externref, inner_ret: Some(Externref) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_529);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref, Externref, NamedExternref("Array<any>")], shim_idx: 12, ret: Externref, inner_ret: Some(Externref) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_473);
             return ret;
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 149, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_1448);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 14, ret: Externref, inner_ret: Some(Externref) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_471);
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 34, ret: Externref, inner_ret: Some(Externref) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_527);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 151, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_1571);
             return ret;
         },
         __wbindgen_generic_0000000000000004: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 36, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_528);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 16, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_472);
             return ret;
         },
         __wbindgen_generic_0000000000000005: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("CloseEvent")], shim_idx: 36, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_528_72);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("CloseEvent")], shim_idx: 16, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_472_108);
             return ret;
         },
         __wbindgen_generic_0000000000000006: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 36, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_528_73);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 16, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_472_109);
             return ret;
         },
         __wbindgen_generic_0000000000000007: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 40, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_526);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 20, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_470);
             return ret;
         },
         __wbindgen_generic_0000000000000008: function(arg0) {
@@ -1321,12 +1748,18 @@ function __wbg_get_imports() {
             const ret = arg0;
             return ret;
         },
-        __wbindgen_generic_0000000000000009: function(arg0, arg1) {
-            // Cast intrinsic for `Ref(String) -> Externref`.
-            const ret = getStringFromWasm0(arg0, arg1);
+        __wbindgen_generic_0000000000000009: function(arg0) {
+            // Cast intrinsic for `I64 -> Externref`.
+            const ret = arg0;
             return ret;
         },
-        __wbindgen_generic_000000000000000a: function(arg0) {
+        __wbindgen_generic_000000000000000a: function(arg0, arg1) {
+            var v0 = getCachedStringFromWasm0(arg0, arg1);
+            // Cast intrinsic for `Ref(CachedString) -> Externref`.
+            const ret = v0;
+            return ret;
+        },
+        __wbindgen_generic_000000000000000b: function(arg0) {
             // Cast intrinsic for `U64 -> Externref`.
             const ret = BigInt.asUintN(64, arg0);
             return ret;
@@ -1346,40 +1779,40 @@ function __wbg_get_imports() {
     };
 }
 
-function __wasm_bindgen_func_elem_526(arg0, arg1) {
-    wasm.__wasm_bindgen_func_elem_526(arg0, arg1);
+function __wasm_bindgen_func_elem_470(arg0, arg1) {
+    wasm.__wasm_bindgen_func_elem_470(arg0, arg1);
 }
 
-function __wasm_bindgen_func_elem_528(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_528(arg0, arg1, arg2);
+function __wasm_bindgen_func_elem_472(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_472(arg0, arg1, arg2);
 }
 
-function __wasm_bindgen_func_elem_528_72(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_528_72(arg0, arg1, arg2);
+function __wasm_bindgen_func_elem_472_108(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_472_108(arg0, arg1, arg2);
 }
 
-function __wasm_bindgen_func_elem_528_73(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_528_73(arg0, arg1, arg2);
+function __wasm_bindgen_func_elem_472_109(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_472_109(arg0, arg1, arg2);
 }
 
-function __wasm_bindgen_func_elem_527(arg0, arg1, arg2) {
-    const ret = wasm.__wasm_bindgen_func_elem_527(arg0, arg1, arg2);
+function __wasm_bindgen_func_elem_471(arg0, arg1, arg2) {
+    const ret = wasm.__wasm_bindgen_func_elem_471(arg0, arg1, arg2);
     return ret;
 }
 
-function __wasm_bindgen_func_elem_1450(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_1450(arg0, arg1, arg2, arg3);
+function __wasm_bindgen_func_elem_1573(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_1573(arg0, arg1, arg2, arg3);
 }
 
-function __wasm_bindgen_func_elem_529(arg0, arg1, arg2, arg3, arg4) {
-    const ret = wasm.__wasm_bindgen_func_elem_529(arg0, arg1, arg2, arg3, arg4);
+function __wasm_bindgen_func_elem_473(arg0, arg1, arg2, arg3, arg4) {
+    const ret = wasm.__wasm_bindgen_func_elem_473(arg0, arg1, arg2, arg3, arg4);
     return ret;
 }
 
-function __wasm_bindgen_func_elem_1448(arg0, arg1, arg2) {
+function __wasm_bindgen_func_elem_1571(arg0, arg1, arg2) {
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-        wasm.__wasm_bindgen_func_elem_1448(retptr, arg0, arg1, arg2);
+        wasm.__wasm_bindgen_func_elem_1571(retptr, arg0, arg1, arg2);
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         if (r1) {
@@ -1395,6 +1828,9 @@ const __wbindgen_enum_BinaryType = ["blob", "arraybuffer"];
 const ClientFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_client_free(ptr, 1));
+const CollectionViewFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_collectionview_free(ptr, 1));
 const EntityViewFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_entityview_free(ptr, 1));
@@ -1494,6 +1930,14 @@ function getArrayU8FromWasm0(ptr, len) {
     return getUint8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
 }
 
+function getCachedStringFromWasm0(ptr, len) {
+    if (ptr === 0) {
+        return getFromExternrefTable0(len);
+    } else {
+        return getStringFromWasm0(ptr, len);
+    }
+}
+
 let cachedDataViewMemory0 = null;
 function getDataViewMemory0() {
     if (cachedDataViewMemory0 === null || cachedDataViewMemory0.buffer.detached === true || (cachedDataViewMemory0.buffer.detached === undefined && cachedDataViewMemory0.buffer !== wasm.memory.buffer)) {
@@ -1509,6 +1953,8 @@ function getFloat32ArrayMemory0() {
     }
     return cachedFloat32ArrayMemory0;
 }
+
+function getFromExternrefTable0(idx) { return wasm.__wbindgen_externrefs.get(idx); }
 
 let cachedInt32ArrayMemory0 = null;
 function getInt32ArrayMemory0() {
@@ -1579,13 +2025,10 @@ function passArray8ToWasm0(arg, malloc) {
     return ptr;
 }
 
-function passArrayJsValueToWasm0(array, malloc) {
-    const ptr = malloc(array.length * 4, 4) >>> 0;
-    for (let i = 0; i < array.length; i++) {
-        const add = addToExternrefTable0(array[i]);
-        getDataViewMemory0().setUint32(ptr + 4 * i, add, true);
-    }
-    WASM_VECTOR_LEN = array.length;
+function passArrayF32ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 4, 4) >>> 0;
+    getFloat32ArrayMemory0().set(arg, ptr / 4);
+    WASM_VECTOR_LEN = arg.length;
     return ptr;
 }
 
@@ -1628,7 +2071,7 @@ function passStringToWasm0(arg, malloc, realloc) {
 
 function takeFromExternrefTable0(idx) {
     const value = wasm.__wbindgen_externrefs.get(idx);
-    wasm.__wbindgen_export8(idx);
+    wasm.__wbindgen_export7(idx);
     return value;
 }
 

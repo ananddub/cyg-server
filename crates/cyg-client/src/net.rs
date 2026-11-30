@@ -3,6 +3,7 @@
 //! Reliability, acknowledgements and fragmentation use the same
 //! `engine-webrtc-protocol` code as the server.
 
+use std::borrow::Cow;
 use std::io::ErrorKind;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::Instant;
@@ -37,7 +38,7 @@ pub struct UdpTransport {
     start: Instant,
     msg_id: u16,
     scratch: BytesMut,
-    recv_buf: [u8; 2048],
+    recv_buf: Vec<u8>,
     /// State operations must apply in the order they were sent.
     reorder: ReorderBuffer,
     /// Something arrived since [`Self::take_received`].
@@ -68,7 +69,7 @@ impl UdpTransport {
             start: Instant::now(),
             msg_id: 0,
             scratch: BytesMut::with_capacity(MAX_FRAME),
-            recv_buf: [0u8; 2048],
+            recv_buf: vec![0u8; 2048],
             reorder: ReorderBuffer::default(),
             received: false,
             close_notice: None,
@@ -122,10 +123,10 @@ impl UdpTransport {
 
     /// The frame inside a received datagram; `None` if there is none for the
     /// caller. An encrypted connection believes only what it can authenticate.
-    fn unwrap(&mut self, packet: &[u8]) -> Option<Vec<u8>> {
+    fn unwrap<'a>(&mut self, packet: &'a [u8]) -> Option<Cow<'a, [u8]>> {
         match &mut self.encryption {
-            None => Some(packet.to_vec()),
-            Some(Encryption::Established(link)) => link.open(packet),
+            None => Some(Cow::Borrowed(packet)),
+            Some(Encryption::Established(link)) => link.open(packet).map(Cow::Owned),
             Some(Encryption::Greeting {
                 handshake, queued, ..
             }) => {
@@ -212,51 +213,58 @@ impl UdpTransport {
         Ok(())
     }
 
+    /// Handle one authenticated frame; how many payloads reached `state`.
+    fn on_frame(&mut self, state: &mut ClientState, pkt: &[u8], now: u64) -> usize {
+        self.received = true;
+        if let Some(code) = decode_close(pkt) {
+            self.close_notice = Some(code);
+            return 0;
+        }
+        if let Some(ack) = decode_ack(pkt) {
+            state.link.on_ack_at(ack.ack_seq, ack.ack_bitfield, now);
+            return 0;
+        }
+        let Ok((hdr, _)) = decode_frame(pkt) else {
+            return 0;
+        };
+        if hdr.frame_flags().contains(FrameFlags::RELIABLE) {
+            let (is_new, ack) = state.link.on_receive(hdr.seq);
+            let ack_pkt = encode_ack(&ack, &mut self.scratch);
+            let _ = self.transmit(&ack_pkt);
+            if !is_new {
+                return 0;
+            }
+            let mut count = 0;
+            for next in self.reorder.push(hdr.seq, Bytes::copy_from_slice(pkt), now) {
+                state.feed_datagram(&next, now);
+                count += 1;
+            }
+            return count;
+        }
+        state.feed_datagram(pkt, now);
+        1
+    }
+
     pub fn poll(&mut self, state: &mut ClientState) -> usize {
         let mut count = 0usize;
         let now = self.now_ms();
 
+        // Taken out so a received frame can be borrowed in place while `self` is used.
+        let mut buf = std::mem::take(&mut self.recv_buf);
         loop {
-            match self.socket.recv(&mut self.recv_buf) {
+            match self.socket.recv(&mut buf) {
                 Ok(n) if n > 0 => {
-                    let packet = self.recv_buf;
-                    let Some(frame) = self.unwrap(&packet[..n]) else {
+                    let Some(frame) = self.unwrap(&buf[..n]) else {
                         continue;
                     };
-                    let pkt = &frame[..];
-                    self.received = true;
-                    if let Some(code) = decode_close(pkt) {
-                        self.close_notice = Some(code);
-                        continue;
-                    }
-                    if let Some(ack) = decode_ack(pkt) {
-                        state.link.on_ack_at(ack.ack_seq, ack.ack_bitfield, now);
-                        continue;
-                    }
-                    let Ok((hdr, _)) = decode_frame(pkt) else {
-                        continue;
-                    };
-                    if hdr.frame_flags().contains(FrameFlags::RELIABLE) {
-                        let (is_new, ack) = state.link.on_receive(hdr.seq);
-                        let ack_pkt = encode_ack(&ack, &mut self.scratch);
-                        let _ = self.transmit(&ack_pkt);
-                        if !is_new {
-                            continue;
-                        }
-                        for next in self.reorder.push(hdr.seq, Bytes::copy_from_slice(pkt), now) {
-                            state.feed_datagram(&next, now);
-                            count += 1;
-                        }
-                        continue;
-                    }
-                    state.feed_datagram(pkt, now);
-                    count += 1;
+                    count += self.on_frame(state, &frame, now);
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(_) => break,
                 Ok(_) => break,
             }
         }
+        self.recv_buf = buf;
 
         self.greet(now);
         // Nothing has been sent while greeting, so nothing is overdue.

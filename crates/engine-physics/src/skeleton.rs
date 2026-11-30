@@ -20,6 +20,7 @@
 //!    Limbs) with specialized damage multipliers (e.g. 2.5x headshot, 1.0x chest, 0.75x limbs).
 //! 5. Zero heap allocations are required during ray tracing queries.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use glam::{Quat, Vec3};
@@ -310,44 +311,37 @@ impl BoneHistoryBuffer {
 
     /// Sample the interpolated skeletal pose at exact `target_time_secs`.
     pub fn sample_rewound(&self, target_time_secs: f64) -> Option<SkeletonPose> {
-        if self.count == 0 {
-            return None;
-        }
-        if self.count == 1 {
-            return self.buffer.get(self.head).cloned();
-        }
+        self.sample_rewound_cow(target_time_secs).map(Cow::into_owned)
+    }
 
-        let oldest = self.oldest()?;
+    /// Like [`Self::sample_rewound`] but borrows when the target clamps to a stored sample
+    /// (no allocation); only sub-tick interpolation produces an owned pose.
+    pub fn sample_rewound_cow(&self, target_time_secs: f64) -> Option<Cow<'_, SkeletonPose>> {
         let latest = self.latest()?;
-
-        // Target is before oldest sample -> clamp to oldest
+        if self.count == 1 {
+            return Some(Cow::Borrowed(latest));
+        }
+        let oldest = self.oldest()?;
         if target_time_secs <= oldest.time_secs {
-            return Some(oldest.clone());
+            return Some(Cow::Borrowed(oldest));
         }
-        // Target is at or after newest sample -> clamp to newest
         if target_time_secs >= latest.time_secs {
-            return Some(latest.clone());
+            return Some(Cow::Borrowed(latest));
         }
 
-        // Binary search to find bounding samples [sample[i], sample[i+1]]
-        let mut low = 0;
-        let mut high = self.count - 1;
-
+        // Binary search for the first sample with time > target; bounds are [i-1, i].
+        let (mut low, mut high) = (0usize, self.count - 1);
         while low < high {
             let mid = (low + high) / 2;
-            let sample = self.get_sample(mid)?;
-            if sample.time_secs <= target_time_secs {
-                let next_sample = self.get_sample(mid + 1)?;
-                if next_sample.time_secs >= target_time_secs {
-                    return Some(sample.interpolate(next_sample, target_time_secs));
-                }
+            if self.get_sample(mid)?.time_secs <= target_time_secs {
                 low = mid + 1;
             } else {
                 high = mid;
             }
         }
-
-        self.latest().cloned()
+        let next = self.get_sample(low)?;
+        let prev = self.get_sample(low.checked_sub(1)?)?;
+        Some(Cow::Owned(prev.interpolate(next, target_time_secs)))
     }
 
     #[inline]
@@ -541,7 +535,7 @@ impl SkeletalLagCompensator {
             return None;
         }
 
-        let mut closest_hit: Option<BoneRayHit> = None;
+        let mut closest: Option<(u32, &BoneHitbox, f32, Vec3)> = None;
         let mut min_toi = max_dist;
 
         for (&entity_id, history) in &self.histories {
@@ -549,7 +543,7 @@ impl SkeletalLagCompensator {
                 continue;
             }
 
-            let Some(rewound_pose) = history.sample_rewound(rewind_time_secs) else {
+            let Some(rewound_pose) = history.sample_rewound_cow(rewind_time_secs) else {
                 continue;
             };
 
@@ -570,23 +564,26 @@ impl SkeletalLagCompensator {
                     && toi < min_toi
                 {
                     min_toi = toi;
-                    let hit_pt = origin + d * toi;
-                    let world_normal = (bone_transform.rot * local_normal).normalize_or_zero();
-
-                    closest_hit = Some(BoneRayHit {
+                    closest = Some((
                         entity_id,
-                        bone_id: hitbox.bone_id,
-                        bone_name: hitbox.name.clone(),
+                        hitbox,
                         toi,
-                        point: hit_pt,
-                        normal: world_normal,
-                        damage_multiplier: hitbox.damage_multiplier,
-                    });
+                        (bone_transform.rot * local_normal).normalize_or_zero(),
+                    ));
                 }
             }
         }
 
-        closest_hit
+        // Allocate the hit's name only once, for the winning hitbox.
+        closest.map(|(entity_id, hitbox, toi, normal)| BoneRayHit {
+            entity_id,
+            bone_id: hitbox.bone_id,
+            bone_name: hitbox.name.clone(),
+            toi,
+            point: origin + d * toi,
+            normal,
+            damage_multiplier: hitbox.damage_multiplier,
+        })
     }
 
     /// Perform a piercing lag-compensated raycast, collecting all bone hits sorted by distance.
@@ -617,7 +614,7 @@ impl SkeletalLagCompensator {
                 continue;
             }
 
-            let Some(rewound_pose) = history.sample_rewound(rewind_time_secs) else {
+            let Some(rewound_pose) = history.sample_rewound_cow(rewind_time_secs) else {
                 continue;
             };
 
@@ -666,14 +663,17 @@ impl SkeletalLagCompensator {
         self.hitbox_defs.remove(&entity_id);
     }
 
-    /// Prune history entries older than `min_time_secs`.
+    /// Drop tracked entities whose newest recorded pose is older than `min_time_secs`
+    /// (stale/disconnected entities). Entities with fresh samples keep their full ring.
     pub fn prune_older_than(&mut self, min_time_secs: f64) {
-        for history in self.histories.values_mut() {
-            if let Some(oldest) = history.oldest() {
-                if oldest.time_secs < min_time_secs && history.len() > 1 {
-                    // Retention handled inherently by the ring buffer head pointer
-                }
-            }
+        let stale: Vec<u32> = self
+            .histories
+            .iter()
+            .filter(|(_, h)| h.latest().is_none_or(|p| p.time_secs < min_time_secs))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in stale {
+            self.remove_entity(id);
         }
     }
 

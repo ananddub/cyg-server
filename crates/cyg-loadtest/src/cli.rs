@@ -72,3 +72,41 @@ pub struct Args {
     #[arg(short = 'j', long)]
     pub json: Option<PathBuf>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults() {
+        let a = Args::parse_from(["cyg-loadtest"]);
+        assert_eq!(a.mode, Mode::Udp);
+        assert_eq!(a.transport, Transport::Udp);
+        assert_eq!(a.clients, 100);
+        assert_eq!(a.pps, 20);
+        assert_eq!(a.duration, 10);
+        assert!(!a.self_hosted && !a.reliable && !a.voice);
+        assert!(a.json.is_none());
+    }
+
+    #[test]
+    fn parses_flags() {
+        let a = Args::parse_from([
+            "cyg-loadtest", "-m", "bot", "-t", "ws", "-a", "10.0.0.1:9", "-c", "5", "-p", "0",
+            "-s", "--reliable", "--voice", "-j", "r.json",
+        ]);
+        assert_eq!(a.mode, Mode::Bot);
+        assert_eq!(a.transport, Transport::Ws);
+        assert_eq!(a.addr.port(), 9);
+        assert_eq!((a.clients, a.pps), (5, 0));
+        assert!(a.self_hosted && a.reliable && a.voice);
+        assert_eq!(a.json.unwrap().to_str(), Some("r.json"));
+    }
+
+    #[test]
+    fn rejects_bad_input() {
+        assert!(Args::try_parse_from(["cyg-loadtest", "-t", "nope"]).is_err());
+        assert!(Args::try_parse_from(["cyg-loadtest", "-a", "notanaddr"]).is_err());
+        assert!(Args::try_parse_from(["cyg-loadtest", "-c", "-1"]).is_err());
+    }
+}

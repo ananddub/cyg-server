@@ -1,5 +1,6 @@
 //! Deterministic field-ID registry, batch registration, and target-optimal `SdkOnce`.
 
+use cyg_wire::bytes::BufMut as _;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use rustc_hash::FxHashMap;
@@ -151,7 +152,7 @@ fn describe(fields: &[Option<(&'static str, u8)>; 256], count: usize) -> String 
 #[inline]
 pub fn push_field_id<V: SyncField>(buf: &mut Vec<u8>, entity_id: i32, id: u8, val: &V) {
     buf.push(OP_UPSERT);
-    buf.extend_from_slice(&entity_id.to_le_bytes());
+    buf.put_i32_le(entity_id);
     buf.push(id);
     buf.push(V::KIND);
     val.encode_value(buf);

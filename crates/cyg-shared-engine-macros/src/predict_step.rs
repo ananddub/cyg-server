@@ -1,31 +1,24 @@
 //! Codegen for `#[predict_step]` on `fn step(state: &mut State, input: &Input)`.
 
-use proc_macro2::TokenStream;
+use proc_macro2::{TokenStream, TokenTree};
 use quote::quote;
 use venial::{Error, FnParam, Item};
 
-fn strip_ref_type(tokens: &[proc_macro2::TokenTree], expect_mut: bool) -> Option<TokenStream> {
-    let first = tokens.first()?;
-    if !matches!(first, proc_macro2::TokenTree::Punct(p) if p.as_char() == '&') {
+/// `&T` -> `T`, or `&mut T` -> `T` when `expect_mut`; `None` for any other shape
+/// (including `&mut T` where `&T` is required).
+fn strip_ref_type(tokens: &[TokenTree], expect_mut: bool) -> Option<TokenStream> {
+    let [TokenTree::Punct(amp), rest @ ..] = tokens else {
+        return None;
+    };
+    if amp.as_char() != '&' {
         return None;
     }
-    let rest = &tokens[1..];
-    if expect_mut {
-        let mut_kw = rest.first()?;
-        if !matches!(mut_kw, proc_macro2::TokenTree::Ident(id) if id.to_string() == "mut") {
-            return None;
-        }
-        let inner = &rest[1..];
-        if inner.is_empty() {
-            return None;
-        }
-        Some(quote! { #(#inner)* })
-    } else {
-        if rest.is_empty() {
-            return None;
-        }
-        Some(quote! { #(#rest)* })
+    let is_mut = matches!(rest.first(), Some(TokenTree::Ident(id)) if id == "mut");
+    if is_mut != expect_mut {
+        return None;
     }
+    let inner = if is_mut { &rest[1..] } else { rest };
+    (!inner.is_empty()).then(|| quote! { #(#inner)* })
 }
 
 pub fn expand(item_tokens: TokenStream) -> TokenStream {
@@ -44,10 +37,10 @@ pub fn expand(item_tokens: TokenStream) -> TokenStream {
         }
     };
 
-    if func.params.len() != 2 {
+    if !matches!(func.params.len(), 2 | 3) {
         return Error::new_at_tokens(
             &func.name,
-            "#[predict_step] function must take `(state: &mut State, input: &Input)`",
+            "#[predict_step] function must take `(state: &mut State, input: &Input)` or `(state: &mut State, input: &Input, world: &World)`",
         )
         .to_compile_error();
     }
@@ -72,6 +65,22 @@ pub fn expand(item_tokens: TokenStream) -> TokenStream {
     };
 
     let fn_name = &func.name;
+
+    if params.len() == 3 {
+        let FnParam::Typed(p2) = params[2] else {
+            return Error::new_at_tokens(&func.name, "expected `world: &World` parameter")
+                .to_compile_error();
+        };
+        let Some(world_ty) = strip_ref_type(&p2.ty.tokens, false) else {
+            return Error::new_at_tokens(&p2.ty, "third parameter must be `&World`")
+                .to_compile_error();
+        };
+        return quote! {
+            #item_tokens
+
+            ::cyg_shared_engine::export_predict_step!(#state_ty, #input_ty, #world_ty, #fn_name);
+        };
+    }
 
     quote! {
         #item_tokens

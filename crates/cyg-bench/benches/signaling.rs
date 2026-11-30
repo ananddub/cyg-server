@@ -72,7 +72,6 @@ fn bench_signaling(c: &mut Criterion) {
         }
     });
     g.bench_function("register_16th_peer", |b| {
-        let hub = hub.clone();
         b.iter_batched(
             || SignalHub::new(),
             |hub| {
@@ -111,7 +110,7 @@ fn bench_signaling(c: &mut Criterion) {
         });
     });
     g.bench_function("send_to_one_peer", |b| {
-        let mut receivers = &mut receivers;
+        let receivers = &mut receivers;
         b.iter(|| {
             rt.block_on(async {
                 let msg = SignalMsg::Join {

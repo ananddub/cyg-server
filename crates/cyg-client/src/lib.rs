@@ -18,7 +18,7 @@ pub mod spawns;
 #[cfg(all(not(target_arch = "wasm32"), feature = "ws"))]
 pub mod websocket;
 
-pub use core::{ClientEvent, ClientState, Collection, EntityValue, FieldMeta};
+pub use core::{ClientEvent, ClientState, Collection, EntityValue, FieldMeta, MAX_WORLD_BYTES};
 pub use drift::{Drift, DriftStatus};
 pub use predicted_events::{DEFAULT_GRACE_TICKS, PredictedEventEntry, PredictedEventStore};
 pub use prediction::{EntitySnapshot, InterpBuffer, PredictedInput, PredictionState};
@@ -34,6 +34,8 @@ mod clock_tests;
 mod command_tests;
 #[cfg(test)]
 mod drift_tests;
+#[cfg(test)]
+mod encode_tests;
 #[cfg(test)]
 mod interpolation_tests;
 #[cfg(test)]
@@ -52,3 +54,7 @@ mod sim_reconciler_tests;
 mod spawns_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod timed_tests;
+#[cfg(test)]
+mod world_tests;

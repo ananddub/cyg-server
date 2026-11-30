@@ -1,0 +1,5 @@
+error: second parameter must be `&Input`
+ --> tests/ui/step_input_by_value.rs:3:40
+  |
+3 | #[predict_step] fn step(s: &mut u8, i: u8) {}
+  |                                        ^^

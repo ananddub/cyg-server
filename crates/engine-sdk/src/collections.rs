@@ -1,6 +1,7 @@
 //! Colyseus-style nested `Schema` (`Nested<T>`), `ArraySchema<T>`, and `MapSchema<V>`
 //! compatible with `cyg-client`'s `kind::REF` / `op::ARRAY_*` / `op::MAP_*` decoder.
 
+use cyg_wire::WriteExt as _;
 use std::borrow::{Borrow, Cow};
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
@@ -20,12 +21,7 @@ pub fn next_node_id() -> i32 {
 
 #[inline]
 fn push_str_bytes(out: &mut Vec<u8>, s: &str) {
-    let mut len = s.len().min(u16::MAX as usize);
-    while !s.is_char_boundary(len) {
-        len -= 1;
-    }
-    out.extend_from_slice(&(len as u16).to_le_bytes());
-    out.extend_from_slice(&s.as_bytes()[..len]);
+    out.put_str_u16(s);
 }
 
 /// Nested `#[derive(StateSync)]` struct embedded inside another `#[derive(StateSync)]` struct (`kind::REF`).
@@ -82,7 +78,7 @@ impl<T: StateSync> SyncField for Nested<T> {
 
     #[inline]
     fn encode_value(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.node_id.to_le_bytes());
+        out.put_num(self.node_id);
     }
 
     #[inline]
@@ -189,8 +185,8 @@ impl<T: SyncField + Clone + Default + PartialEq + 'static> DerefMut for ArraySch
 
 fn push_array_set<T: SyncField>(out: &mut Vec<u8>, arr_id: i32, index: usize, val: &T) {
     out.push(op::ARRAY_SET);
-    out.extend_from_slice(&arr_id.to_le_bytes());
-    out.extend_from_slice(&(index as u32).to_le_bytes());
+    out.put_num(arr_id);
+    out.put_num(index as u32);
     out.push(T::KIND);
     val.encode_value(out);
 }
@@ -204,8 +200,8 @@ fn ref_id_bytes<T: SyncField>(item: &T) -> [u8; 4] {
 
 fn push_array_len(out: &mut Vec<u8>, arr_id: i32, len: usize) {
     out.push(op::ARRAY_LEN);
-    out.extend_from_slice(&arr_id.to_le_bytes());
-    out.extend_from_slice(&(len as u32).to_le_bytes());
+    out.put_num(arr_id);
+    out.put_num(len as u32);
 }
 
 impl<T: SyncField + Clone + Default + PartialEq + 'static> SyncField for ArraySchema<T> {
@@ -213,7 +209,7 @@ impl<T: SyncField + Clone + Default + PartialEq + 'static> SyncField for ArraySc
 
     #[inline]
     fn encode_value(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.node_id.to_le_bytes());
+        out.put_num(self.node_id);
     }
 
     #[inline]
@@ -546,12 +542,12 @@ impl<V: MapValue, K: MapKey> MapSchema<V, K> {
 
 fn push_map_new(out: &mut Vec<u8>, map_id: i32) {
     out.push(op::MAP_NEW);
-    out.extend_from_slice(&map_id.to_le_bytes());
+    out.put_num(map_id);
 }
 
 fn push_map_set<V: MapValue>(out: &mut Vec<u8>, map_id: i32, key: &str, entry: &MapEntry<V>) {
     out.push(op::MAP_SET);
-    out.extend_from_slice(&map_id.to_le_bytes());
+    out.put_num(map_id);
     push_str_bytes(out, key);
     out.push(V::KIND);
     entry.value.encode_map_value(entry.node_id, out);
@@ -559,7 +555,7 @@ fn push_map_set<V: MapValue>(out: &mut Vec<u8>, map_id: i32, key: &str, entry: &
 
 fn push_map_delete(out: &mut Vec<u8>, map_id: i32, key: &str) {
     out.push(op::MAP_DELETE);
-    out.extend_from_slice(&map_id.to_le_bytes());
+    out.put_num(map_id);
     push_str_bytes(out, key);
 }
 
@@ -568,7 +564,7 @@ impl<V: MapValue, K: MapKey> SyncField for MapSchema<V, K> {
 
     #[inline]
     fn encode_value(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.node_id.to_le_bytes());
+        out.put_num(self.node_id);
     }
 
     #[inline]

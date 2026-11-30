@@ -4,8 +4,6 @@ use proc_macro2::{Span, TokenStream, TokenTree};
 use quote::quote;
 use venial::{Attribute, Error, Fields, Item};
 
-use crate::cyg_message::rust_ty_to_ts;
-
 fn strip_generic_wrapper<'a>(s: &'a str, wrapper: &str) -> Option<&'a str> {
     let inner_start = s.find('<')?;
     if !s.ends_with('>') {
@@ -70,21 +68,46 @@ fn rust_state_ty_to_ts_str(compact: &str) -> String {
 }
 
 fn rust_state_ty_to_ts(ty_tokens: &TokenStream) -> String {
-    let basic = rust_ty_to_ts(ty_tokens);
-    if basic != "unknown" {
-        return basic.to_string();
+    // A `Vec<T>` state field is an `ArrayView`, not the message wire's `T[]`.
+    let basic = cyg_macro_support::ts_type(ty_tokens);
+    if basic != "unknown" && cyg_macro_support::vec_element(ty_tokens).is_none() {
+        return basic;
     }
-    let compact: String = ty_tokens
-        .to_string()
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    rust_state_ty_to_ts_str(&compact)
+    rust_state_ty_to_ts_str(&cyg_macro_support::type_key(ty_tokens))
 }
 
 struct FieldSyncOpts {
     reliable: bool,
     view_tag: Option<u8>,
+}
+
+fn parse_struct_entity_secret(attrs: &[Attribute]) -> Result<bool, Error> {
+    let mut entity_secret = false;
+    for attr in attrs {
+        if !attr.path.last().is_some_and(|p| p.to_string() == "sync") {
+            continue;
+        }
+        let tokens = attr.value.get_value_tokens();
+        let mut i = 0;
+        while i < tokens.len() {
+            match &tokens[i] {
+                TokenTree::Punct(p) if p.as_char() == ',' => {
+                    i += 1;
+                }
+                TokenTree::Ident(ident) if ident.to_string() == "view_entity" => {
+                    entity_secret = true;
+                    i += 1;
+                }
+                other => {
+                    return Err(Error::new_at_tokens(
+                        other,
+                        "unknown struct-level `#[sync(...)]` option; expected `view_entity`",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(entity_secret)
 }
 
 fn parse_field_opts(attrs: &[Attribute]) -> Result<FieldSyncOpts, Error> {
@@ -169,6 +192,11 @@ pub fn expand(input: TokenStream) -> TokenStream {
         }
     };
 
+    let entity_secret = match parse_struct_entity_secret(&s.attributes) {
+        Ok(v) => v,
+        Err(e) => return e.to_compile_error(),
+    };
+
     let name = &s.name;
     let field_count = named.fields.len();
 
@@ -185,11 +213,7 @@ pub fn expand(input: TokenStream) -> TokenStream {
     let mut view_getters = Vec::with_capacity(field_count);
 
     let view_getter_for = |field_name: &str, ty_tokens: &TokenStream| -> Option<String> {
-        let compact: String = ty_tokens
-            .to_string()
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
+        let compact = cyg_macro_support::type_key(ty_tokens);
         let inner = compact
             .strip_prefix("Private<")
             .and_then(|s| s.strip_suffix('>'))
@@ -351,6 +375,8 @@ pub fn expand(input: TokenStream) -> TokenStream {
         }
 
         impl engine_sdk::StateSync for #name {
+            const ENTITY_SECRET: bool = #entity_secret;
+
             fn descriptor() -> &'static [(&'static str, bool)] {
                 &[ #(#desc_entries),* ]
             }
@@ -446,5 +472,28 @@ pub fn expand(input: TokenStream) -> TokenStream {
                 <Self as engine_sdk::StateSync>::diff_and_sync(self, node_id, prev, rel, unrel);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ts_mapping() {
+        assert_eq!(rust_state_ty_to_ts_str("u32"), "number");
+        assert_eq!(rust_state_ty_to_ts_str("Option<String>"), "string | undefined");
+        assert_eq!(rust_state_ty_to_ts_str("Private<f32>"), "number");
+        assert_eq!(rust_state_ty_to_ts_str("Vec<bool>"), "ArrayView<boolean>");
+        assert_eq!(rust_state_ty_to_ts_str("MapSchema<Vec2,u32>"), "MapView<{ x: number; y: number }>");
+        assert_eq!(rust_state_ty_to_ts_str("a::Player"), "Player");
+        assert_eq!(rust_state_ty_to_ts_str("&[u8]"), "unknown");
+    }
+
+    #[test]
+    fn strip_wrapper() {
+        assert_eq!(strip_generic_wrapper("std::vec::Vec<u8>", "Vec"), Some("u8"));
+        assert_eq!(strip_generic_wrapper("Vec<u8", "Vec"), None);
+        assert_eq!(strip_generic_wrapper("Option<u8>", "Vec"), None);
     }
 }

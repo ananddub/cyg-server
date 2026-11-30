@@ -1,0 +1,12 @@
+[package]
+name = "cyg-macro-support"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Build-time helpers shared by the CYG proc-macros: wire type classification and schema/TypeScript/JSON emission"
+
+[dependencies]
+cyg-wire = { path = "../cyg-wire" }
+proc-macro2.workspace = true
+quote.workspace = true
+serde_json.workspace = true

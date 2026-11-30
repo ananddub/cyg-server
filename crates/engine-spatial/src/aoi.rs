@@ -62,6 +62,10 @@ impl<const K: usize> AoiTracker<K> {
         out: &mut AoiDiff,
     ) {
         out.clear();
+        if !observer_pos.iter().all(|v| v.is_finite()) {
+            // Unknown position: keep previous visibility untouched.
+            return;
+        }
         self.scratch_exit.clear();
 
         let prev = self.visible.entry(observer_id).or_default();

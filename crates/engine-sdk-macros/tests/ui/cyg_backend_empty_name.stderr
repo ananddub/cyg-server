@@ -1,0 +1,6 @@
+error: invalid backend event name `` (must match ^[A-Za-z0-9._:-]{1,128}$ and not start with `room.` or `backend.`)
+ --> tests/ui/cyg_backend_empty_name.rs:5:5
+  |
+5 | /     #[event("")]
+6 | |     Empty,
+  | |_________^

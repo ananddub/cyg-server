@@ -1,7 +1,7 @@
 //! The server's clock and when the state is from (see the `clock` module). Local
 //! times are milliseconds from any monotonic clock.
 
-use super::write_out;
+use super::{ffi_out, ffi_require_buf};
 use crate::core::ClientState;
 
 /// Bytes of a clock ping frame.
@@ -24,16 +24,11 @@ pub unsafe extern "C" fn cyg_client_clock_ping(
     out_ptr: *mut u8,
     out_cap: i32,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < CLOCK_PING_BYTES {
-        return -CLOCK_PING_BYTES;
-    }
+    ffi_require_buf!(out_ptr, out_cap, CLOCK_PING_BYTES);
     let Some(st) = (unsafe { ptr.as_mut() }) else {
         return 0;
     };
-    match st.clock_ping(now_ms) {
-        Some(frame) => unsafe { write_out(out_ptr, out_cap, &frame) },
-        None => 0,
-    }
+    ffi_out!(out_ptr, out_cap, st.clock_ping(now_ms), none = 0)
 }
 
 /// The server's clock at local time `now_ms`, or `-1` if not yet known.

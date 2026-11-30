@@ -9,18 +9,18 @@ description = "Core game loop, timing, sessions, rate-limiting, rewind, and ECS 
 bevy_ecs = { version = "0.15", default-features = false }
 derive_more.workspace = true
 engine-constants = { path = "../engine-constants" }
-glam = "0.32"
+glam.workspace = true
 governor = "0.8"
 quanta = "0.12"
 rand = { version = "0.8", default-features = false }
 rand_chacha = "0.3"
 rand_seeder = "0.3"
 ringbuffer = "0.15"
-rustc-hash = "2"
-smallvec = "1"
-smol_str = "0.3"
+rustc-hash.workspace = true
+smallvec.workspace = true
+smol_str.workspace = true
 spin_sleep = "1"
 
 [dev-dependencies]
-bolero = "0.13"
-dhat = "0.3"
+bolero.workspace = true
+dhat.workspace = true

@@ -6,15 +6,16 @@ license.workspace = true
 description = "2D/3D navigation mesh and zero-alloc A* tile-grid pathfinding"
 
 [dependencies]
+# polyanya 0.16 requires glam 0.30 types; keep in sync with it, not the workspace version.
 glam = "0.30.8"
 pathfinding = "4"
 polyanya = "0.16"
 rerecast = "0.4.0"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-smallvec = "1"
+serde.workspace = true
+serde_json.workspace = true
+smallvec.workspace = true
 thiserror = "2"
 
 [dev-dependencies]
-bolero = "0.13"
-proptest = "1"
+bolero.workspace = true
+proptest.workspace = true

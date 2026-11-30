@@ -1,5 +1,6 @@
 //! Type-driven single-owner private state: `Private<T>` field wrapper and `PrivateMap<T>`.
 
+use cyg_wire::bytes::BufMut as _;
 use super::tracker::EntityMapCore;
 use super::{OP_REMOVE, OP_UPSERT, StateSync, SyncField, Syncable};
 use crate::ctx::NetCtx;
@@ -98,7 +99,7 @@ impl<T: SyncField + Clone> SyncField for Private<T> {
         if self.owner_id != 0 {
             scratch.clear();
             scratch.push(OP_UPSERT);
-            scratch.extend_from_slice(&entity_id.to_le_bytes());
+            scratch.put_i32_le(entity_id);
             scratch.push(field_id);
             scratch.push(T::KIND);
             self.value.encode_value(scratch);
@@ -113,7 +114,7 @@ impl<T: SyncField + Clone> SyncField for Private<T> {
     fn snapshot_private(&self, entity_id: i32, field_id: u8, pid: i32, buf: &mut Vec<u8>) {
         if self.owner_id == pid && pid != 0 {
             buf.push(OP_UPSERT);
-            buf.extend_from_slice(&entity_id.to_le_bytes());
+            buf.put_i32_le(entity_id);
             buf.push(field_id);
             buf.push(T::KIND);
             self.value.encode_value(buf);
@@ -174,8 +175,9 @@ impl<T: StateSync> PrivateMap<T> {
         let mut priv_buf = std::mem::take(&mut self.core.priv_scratch);
 
         for id in self.core.pending_removes.drain() {
-            let b = id.to_le_bytes();
-            let rm = [OP_REMOVE, b[0], b[1], b[2], b[3]];
+            let mut rm = [0u8; 5];
+            rm[0] = OP_REMOVE;
+            rm[1..].copy_from_slice(&id.to_le_bytes());
             net.sync_to(id, true, &rm);
             changed = true;
         }

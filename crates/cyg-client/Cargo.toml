@@ -17,18 +17,19 @@ tls = ["ws", "dep:rustls", "dep:webpki-roots"]
 
 [dependencies]
 bitflags = "2"
-bytemuck = { version = "1", features = ["derive"] }
-bytes = "1.10"
+bytemuck.workspace = true
+bytes.workspace = true
+cyg-wire = { path = "../cyg-wire" }
 engine-webrtc-protocol = { path = "../engine-webrtc-protocol", default-features = false }
-glam = "0.32"
+glam.workspace = true
 percent-encoding = "2"
 ringbuffer = "0.15"
-rustc-hash = "2"
+rustc-hash.workspace = true
 slotmap = "1"
-smallvec = "1"
-smol_str = "0.3"
+smallvec.workspace = true
+smol_str.workspace = true
 url = "2"
-zerocopy = { version = "0.8", features = ["derive"] }
+zerocopy.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Encrypted UDP.
@@ -41,7 +42,7 @@ webpki-roots = { version = "1", optional = true }
 csbindgen = "1"
 
 [dev-dependencies]
-bolero = "0.13"
-proptest = "1"
+bolero.workspace = true
+proptest.workspace = true
 tokio = { version = "1", features = ["rt", "macros", "time"] }
 turmoil = "0.6"

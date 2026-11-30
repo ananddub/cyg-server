@@ -376,6 +376,10 @@ fn mock_host_exercises_all_abi_and_ctx_wrappers() {
     ctx.net().sync_reliable(b"f");
     ctx.net().sync_to(7, true, b"g");
     ctx.net().sync_timed(7, 100, 5, true, b"h");
+    ctx.net().set_state_stamp(false);
+    assert!(!with_mock_host(|h| h.state_stamp));
+    ctx.net().set_state_stamp(true);
+    assert!(with_mock_host(|h| h.state_stamp));
 
     use crate::{Quat, Vec2, Vec3};
 

@@ -10,7 +10,7 @@
 //! SKIPPED (with reason):
 //! - `load_config` / `reload_shared`: read the filesystem and mutate `CYG_*` environment
 //!   variables (process-global state — unsafe to touch from parallel criterion benches).
-//! - Data-only structs (AuthConfig/AgonesConfig/SessionConfig/MapAsset/RoomVariantDef/
+//! - Data-only structs (AuthConfig/AgonesConfig/SessionConfig/RoomVariantDef/
 //!   FeaturesConfig fields): no methods to bench.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};

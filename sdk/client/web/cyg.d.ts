@@ -104,9 +104,27 @@ export interface InterpolationRule {
   snap?: number;
 }
 
-export interface Prediction<S = Record<string, number>> {
-  /** Send this tick's command and apply it at once; its number, if sent. */
-  command(data?: string | Uint8Array | Record<string, any>): number | undefined;
+/** What `options.world` of `predictWasm` is called with, once per input. */
+export interface PredictWorldContext {
+  /** The number the command will receive. */
+  seq: number;
+  entity: number;
+  serverTime: number | undefined;
+  tick: number | undefined;
+}
+
+/** A frozen world: raw bytes (a hand-written `PredictWorld`) or an object encoded by the module's schema. */
+export type WorldSnapshot = Uint8Array | Record<string, unknown>;
+
+export interface Prediction<S = Record<string, number>, W = WorldSnapshot> {
+  /**
+   * Send this tick's command and apply it at once; its number, if sent. With a
+   * world-aware module, `options.world` overrides the getter for this command. The
+   * snapshot is frozen with the command and replayed unchanged on every rollback.
+   */
+  command(data?: string | Uint8Array | Record<string, any>, options?: { world?: W }): number | undefined;
+  /** Commands whose frozen world is still held (until the server answers them). */
+  readonly pendingWorlds: number;
   /** The exact prediction. */
   readonly state: S | undefined;
   /** What to draw: the prediction with corrections eased in. */
@@ -146,6 +164,13 @@ export class Room<S = any> {
       fields?: string | string[] | Record<string, InterpolationRule | true>;
       smoothing?: number;
       betweenTicks?: boolean;
+      /**
+       * Required by a 3-argument `#[predict_step]` (one taking `&World`): called once
+       * per input, before it is applied, for the snapshot it is predicted in.
+       */
+      world?: (ctx: PredictWorldContext) => WorldSnapshot;
+      /** Throws if the module's `cyg_world_schema_version()` differs (a stale `.wasm`). */
+      worldVersion?: number;
     },
   ): Promise<Prediction>;
   /** Optimistically spawn a local entity and return its stable `localId`. */
@@ -191,6 +216,12 @@ export class Room<S = any> {
   simClear(): void;
   /** Render pose array for the composite `SimReconciler`. */
   simView(dt?: number, rate?: number): number[] | null;
+  /** Authoritative composite pose and its revision, or `null` until known. */
+  simServer(): { values: number[]; revision: number } | null;
+  /** Fold a new authoritative pose into the composite reconciler. */
+  simCorrect(values: ArrayLike<number>): void;
+  /** Advance the composite reconciler's predicted pose. */
+  simAdvance(values: ArrayLike<number>): void;
   /** Smooth synced numbers; the view delay is reported to the server. */
   interpolate(
     fields: string | string[] | Record<string, InterpolationRule | true>,
@@ -203,7 +234,16 @@ export class Room<S = any> {
   sample(entity: EntityView | number, field: string, time?: number): number | undefined;
   static create<S = any>(name: string, ws: WebSocket | null, wasmUrlOrBytes?: string | URL | Uint8Array | ArrayBuffer): Promise<Room<S>>;
   onMessage(type: string, cb: (data: any, raw: Uint8Array) => void): Unsubscribe;
+  /** Subscribe to a `#[derive(CygMessage)]` event variant by name. */
+  onEvent<T = any>(name: string, cb: (value: T) => void): Unsubscribe;
+  /** Subscribe to all `#[derive(CygMessage)]` events as `{ type, ...fields }`. */
+  onAnyEvent(cb: (event: { type: string; [field: string]: any }) => void): Unsubscribe;
   onStateChange(cb: (state: RoomState<S>) => void): Unsubscribe;
+  /**
+   * Fires for every stamped state packet (the host stamps all Rust `sync*` frames) and
+   * every `sync_timed` frame: `inputSeq` is the last command the server acknowledged
+   * (0 if none), `payload` the state bytes.
+   */
   onTimedState(cb: (serverMs: number, inputSeq: number, payload: Uint8Array) => void): Unsubscribe;
   onLeave(cb: (code: number) => void): Unsubscribe;
   onDrop(cb: (code: number) => void): Unsubscribe;
@@ -237,6 +277,11 @@ export function seatWsUrl(baseWsUrl: string, seat?: SeatReservation | null): str
 
 export interface AuthError extends Error {
   readonly code: number;
+}
+
+/** Raised by matchmaking HTTP failures: `matchmake failed (status): body`. */
+export interface MatchmakeError extends Error {
+  readonly status: number;
 }
 
 export class Client {

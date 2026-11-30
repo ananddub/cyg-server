@@ -24,3 +24,5 @@ mod review_tests;
 mod sync_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wire_tests;

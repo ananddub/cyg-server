@@ -16,10 +16,12 @@ mod views;
 use std::collections::BTreeMap;
 
 use engine_webrtc_protocol::state::{op, tag};
+use cyg_wire::bytes::BufMut;
+use smallvec::SmallVec;
 use smol_str::SmolStr;
 
 pub use value::EntityVal;
-pub(crate) use value::stamp_state;
+pub(crate) use value::{STAMP_LEN, stamp_state};
 
 use flush::Journal;
 use interest::{Interest, Seen};
@@ -308,9 +310,9 @@ impl SyncState {
 
     /// Forget an entity or collection. Returns the removal frame to send now and
     /// the players that may see it (`None` for everyone).
-    pub(crate) fn remove(&mut self, id: i32) -> (Vec<u8>, Option<Vec<i32>>) {
+    pub(crate) fn remove(&mut self, id: i32) -> (Vec<u8>, Option<SmallVec<[i32; 4]>>) {
         let audience = self.views.guard_of(id).map(|owner| {
-            let mut players = self.views.viewers(owner).to_vec();
+            let mut players = SmallVec::from_slice(self.views.viewers(owner));
             players.sort_unstable();
             players
         });
@@ -331,7 +333,8 @@ impl SyncState {
             self.views.forget_node(interest_key(id));
             self.interest.forget_entity(id);
         }
-        let mut frame = vec![tag::STATE];
+        let mut frame = Vec::with_capacity(1 + 5 + STAMP_LEN);
+        frame.put_u8(tag::STATE);
         write_op(&mut frame, op::REMOVE, id);
         (frame, audience)
     }

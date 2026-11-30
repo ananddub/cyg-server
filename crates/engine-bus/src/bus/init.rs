@@ -5,8 +5,7 @@ use crate::bus::channel::{Channel, RingChannel};
 use crate::init::{
     frames::{InputMsg, OutFrame, PeerId, SimEvent},
     msg::{
-        BackendIn, BackendOut, MapReload, MatchFinished, RoomOwnership, RoomSnapshot, SeatUpdate,
-        SettingsReload, SimCommand, SnapshotFetch, StatWrite, VoiceCommand, WasmReload,
+        BackendIn, BackendOut, RoomSnapshot, SimCommand, SnapshotFetch, VoiceCommand,
         WebhookReply, WebhookRequest,
     },
 };
@@ -18,21 +17,14 @@ pub struct Bus {
     /// Peers the simulation removed; the network thread must disconnect them.
     pub kicks: Channel<PeerId>,
     pub voice_cmds: Channel<VoiceCommand>,
-    pub reloads: Channel<WasmReload>,
-    pub map_reloads: Channel<MapReload>,
-    pub settings: Channel<SettingsReload>,
     pub events: RingChannel<SimEvent>,
-    pub matches: RingChannel<MatchFinished>,
     pub snapshots: RingChannel<RoomSnapshot>,
     pub fetches: Channel<SnapshotFetch>,
-    pub ownership: RingChannel<RoomOwnership>,
-    pub seats: RingChannel<SeatUpdate>,
-    pub stats: RingChannel<StatWrite>,
     pub webhooks: Channel<WebhookRequest>,
     pub webhook_replies: Channel<WebhookReply>,
     pub backend_out: Channel<BackendOut>,
     pub backend_in: Channel<BackendIn>,
-    pub backend_link: AtomicU8,
-    pub backend_in_done: AtomicU64,
+    pub backend_link: CachePadded<AtomicU8>,
+    pub backend_in_done: CachePadded<AtomicU64>,
     pub draining: CachePadded<AtomicBool>,
 }

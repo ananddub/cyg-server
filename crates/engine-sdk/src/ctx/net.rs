@@ -3,7 +3,7 @@ use serde::de::DeserializeOwned;
 
 use crate::abi::{
     broadcast, emit_msg, emit_msg_except, send_msg as host_send_msg, send_to,
-    sync_state as host_sync_state, sync_timed as host_sync_timed,
+    set_state_stamp as host_set_state_stamp, sync_state as host_sync_state, sync_timed as host_sync_timed,
 };
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -119,6 +119,15 @@ impl NetCtx {
     #[inline]
     pub fn sync_reliable(&self, state: &[u8]) {
         host_sync_state(true, state);
+    }
+
+    /// The host closes every state frame with the server tick and time
+    /// (`OP_TIME`) so clients get `stateTime`/`onTimedState` and stamped
+    /// interpolation. Pass `false` for rooms whose `sync*` bytes are not an
+    /// op-stream (opaque payloads); default is on.
+    #[inline]
+    pub fn set_state_stamp(&self, on: bool) {
+        host_set_state_stamp(on);
     }
 
     #[inline]

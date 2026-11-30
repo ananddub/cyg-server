@@ -32,6 +32,7 @@ mod time;
 mod transport;
 mod value;
 
+pub use command::MAX_WORLD_BYTES;
 pub use event::{ClientEvent, MAX_EVENTS};
 pub use protocol::*;
 pub(crate) use value::write_str;
@@ -76,6 +77,8 @@ pub struct ClientState {
     local_ms: f64,
     /// Server tick and time of the newest state received.
     state_time: Option<(u32, f64)>,
+    /// Wire `server_ms` of the `OP_TIME` stamp in the packet being applied.
+    packet_stamp: Option<u32>,
     /// Past values of the fields the application wants smoothed.
     smooth: Interpolator,
     commands: command::Commands,
@@ -144,6 +147,7 @@ impl ClientState {
             clock: ServerClock::default(),
             local_ms: 0.0,
             state_time: None,
+            packet_stamp: None,
             smooth: Interpolator::default(),
             commands: command::Commands::default(),
             tick_rate: None,

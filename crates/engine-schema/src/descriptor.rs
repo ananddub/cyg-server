@@ -2,7 +2,6 @@
 
 use bitcode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
-use smol_str::SmolStr;
 
 use crate::error::SchemaError;
 use crate::flags::FieldFlags;
@@ -154,11 +153,4 @@ pub fn wire_hash(name: &str, fields: &[SchemaField]) -> u64 {
         hasher.update(&[f.kind as u8, f.flags]);
     }
     hasher.digest()
-}
-
-/// Optional typed join-options key-value wrapper.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct JoinOptionsMeta {
-    pub room_variant: SmolStr,
-    pub json: serde_json::Value,
 }

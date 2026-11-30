@@ -13,8 +13,9 @@ pub use registry::{
     SdkOnce, field_id, push_field, push_field_id, register_fields, schema_descriptor,
 };
 pub use tracker::{MapTracker, StateTracker};
-pub use view::StateView;
+pub use view::{IntoEntityId, StateView};
 
+use cyg_wire::WriteExt as _;
 use engine_webrtc_protocol::state::{kind, op};
 
 use crate::ctx::NetCtx;
@@ -75,7 +76,7 @@ macro_rules! int_sync_field {
         impl SyncField for $ty {
             const KIND: u8 = KIND_I32;
             fn encode_value(&self, out: &mut Vec<u8>) {
-                out.extend_from_slice(&i32::from(*self).to_le_bytes());
+                out.put_num(i32::from(*self));
             }
             fn field_eq(&self, other: &Self) -> bool {
                 self == other
@@ -89,7 +90,7 @@ impl SyncField for u32 {
     const KIND: u8 = KIND_I32;
     /// Sent as the same 32 bits; read it back with `as u32`.
     fn encode_value(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.to_le_bytes());
+        out.put_num(*self);
     }
     fn field_eq(&self, other: &Self) -> bool {
         self == other
@@ -99,7 +100,7 @@ impl SyncField for u32 {
 impl SyncField for f32 {
     const KIND: u8 = KIND_F32;
     fn encode_value(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.to_le_bytes());
+        out.put_num(*self);
     }
     fn field_eq(&self, other: &Self) -> bool {
         self.to_bits() == other.to_bits()
@@ -129,7 +130,7 @@ impl SyncField for String {
         while !self.is_char_boundary(len) {
             len -= 1;
         }
-        out.extend_from_slice(&(len as u16).to_le_bytes());
+        out.put_num(len as u16);
         out.extend_from_slice(&self.as_bytes()[..len]);
     }
     fn field_eq(&self, other: &Self) -> bool {
@@ -140,7 +141,7 @@ impl SyncField for String {
 impl SyncField for i64 {
     const KIND: u8 = KIND_I64;
     fn encode_value(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.to_le_bytes());
+        out.put_num(*self);
     }
     fn field_eq(&self, other: &Self) -> bool {
         self == other
@@ -150,7 +151,7 @@ impl SyncField for i64 {
 impl SyncField for u64 {
     const KIND: u8 = KIND_U64;
     fn encode_value(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.to_le_bytes());
+        out.put_num(*self);
     }
     fn field_eq(&self, other: &Self) -> bool {
         self == other
@@ -160,7 +161,7 @@ impl SyncField for u64 {
 impl SyncField for f64 {
     const KIND: u8 = KIND_F64;
     fn encode_value(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.to_le_bytes());
+        out.put_num(*self);
     }
     fn field_eq(&self, other: &Self) -> bool {
         self.to_bits() == other.to_bits()
@@ -170,8 +171,8 @@ impl SyncField for f64 {
 impl SyncField for glam::Vec2 {
     const KIND: u8 = KIND_VEC2;
     fn encode_value(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.x.to_le_bytes());
-        out.extend_from_slice(&self.y.to_le_bytes());
+        out.put_num(self.x);
+        out.put_num(self.y);
     }
     fn field_eq(&self, other: &Self) -> bool {
         self.x.to_bits() == other.x.to_bits() && self.y.to_bits() == other.y.to_bits()
@@ -181,9 +182,9 @@ impl SyncField for glam::Vec2 {
 impl SyncField for glam::Vec3 {
     const KIND: u8 = KIND_VEC3;
     fn encode_value(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.x.to_le_bytes());
-        out.extend_from_slice(&self.y.to_le_bytes());
-        out.extend_from_slice(&self.z.to_le_bytes());
+        out.put_num(self.x);
+        out.put_num(self.y);
+        out.put_num(self.z);
     }
     fn field_eq(&self, other: &Self) -> bool {
         self.x.to_bits() == other.x.to_bits()
@@ -214,13 +215,17 @@ pub trait Syncable {
         self.send_snapshot_to(net, pid);
     }
     #[inline]
-    fn flush_with_view(&mut self, net: &NetCtx, _view: &StateView) -> bool {
+    fn flush_with_view(&mut self, net: &NetCtx, _view: &mut StateView) -> bool {
         self.flush_to(net)
     }
 }
 
 /// Trait implemented automatically by `#[derive(StateSync)]` for dirty-field auto-diff and snapshots.
 pub trait StateSync: Clone + Default + PartialEq + 'static {
+    /// When `true` (via `#[sync(view_entity)]`), entities of this type are default-deny secret
+    /// and are only replicated to clients explicitly granted visibility via [`StateView::show`].
+    const ENTITY_SECRET: bool = false;
+
     fn descriptor() -> &'static [(&'static str, bool)];
     /// Auto-generated TypeScript interface definition for this state struct.
     fn ts_definition() -> &'static str {

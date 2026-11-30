@@ -1,242 +1,130 @@
 //! Codegen for `#[derive(PredictInput)]` (enums with unit/struct/tuple variants, and structs).
 
-use proc_macro2::{Span, TokenStream};
+use cyg_macro_support::{Paths, WireTy, type_key};
+use proc_macro2::{Ident, Span, TokenStream};
 use quote::{format_ident, quote};
 use venial::{Error, Fields, Item};
 
-fn decode_field(ident: &proc_macro2::Ident, ty_tokens: &TokenStream) -> Result<TokenStream, String> {
-    let s: String = ty_tokens
-        .to_string()
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    Ok(match s.as_str() {
-        "i8" => quote! {
-            let #ident = *cur.first()? as i8;
-            cur = &cur[1..];
-        },
-        "u8" => quote! {
-            let #ident = *cur.first()?;
-            cur = &cur[1..];
-        },
-        "bool" => quote! {
-            let #ident = *cur.first()? != 0;
-            cur = &cur[1..];
-        },
-        "i16" => quote! {
-            let #ident = i16::from_le_bytes(cur.get(..2)?.try_into().ok()?);
-            cur = &cur[2..];
-        },
-        "u16" => quote! {
-            let #ident = u16::from_le_bytes(cur.get(..2)?.try_into().ok()?);
-            cur = &cur[2..];
-        },
-        "i32" => quote! {
-            let #ident = i32::from_le_bytes(cur.get(..4)?.try_into().ok()?);
-            cur = &cur[4..];
-        },
-        "u32" => quote! {
-            let #ident = u32::from_le_bytes(cur.get(..4)?.try_into().ok()?);
-            cur = &cur[4..];
-        },
-        "i64" => quote! {
-            let #ident = i64::from_le_bytes(cur.get(..8)?.try_into().ok()?);
-            cur = &cur[8..];
-        },
-        "u64" => quote! {
-            let #ident = u64::from_le_bytes(cur.get(..8)?.try_into().ok()?);
-            cur = &cur[8..];
-        },
-        "f32" => quote! {
-            let #ident = f32::from_le_bytes(cur.get(..4)?.try_into().ok()?);
-            let #ident = if #ident.is_finite() { #ident } else { 0.0 };
-            cur = &cur[4..];
-        },
-        "f64" => quote! {
-            let #ident = f64::from_le_bytes(cur.get(..8)?.try_into().ok()?);
-            let #ident = if #ident.is_finite() { #ident } else { 0.0 };
-            cur = &cur[8..];
-        },
-        "Vec2" | "glam::Vec2" => quote! {
-            let __x = f32::from_le_bytes(cur.get(..4)?.try_into().ok()?);
-            let __y = f32::from_le_bytes(cur.get(4..8)?.try_into().ok()?);
-            let #ident = ::cyg_shared_engine::glam::Vec2::new(
-                if __x.is_finite() { __x } else { 0.0 },
-                if __y.is_finite() { __y } else { 0.0 },
-            );
-            cur = &cur[8..];
-        },
-        "Vec3" | "glam::Vec3" => quote! {
-            let __x = f32::from_le_bytes(cur.get(..4)?.try_into().ok()?);
-            let __y = f32::from_le_bytes(cur.get(4..8)?.try_into().ok()?);
-            let __z = f32::from_le_bytes(cur.get(8..12)?.try_into().ok()?);
-            let #ident = ::cyg_shared_engine::glam::Vec3::new(
-                if __x.is_finite() { __x } else { 0.0 },
-                if __y.is_finite() { __y } else { 0.0 },
-                if __z.is_finite() { __z } else { 0.0 },
-            );
-            cur = &cur[12..];
-        },
-        "String" => quote! {
-            let __len = *cur.first()? as usize;
-            cur = &cur[1..];
-            let #ident = ::core::str::from_utf8(cur.get(..__len)?).ok()?.to_owned();
-            cur = &cur[__len..];
-        },
-        other => return Err(format!("PredictInput does not support field type `{other}`")),
+fn paths() -> Paths {
+    Paths {
+        wire: quote! { ::cyg_shared_engine::wire },
+        vec2: quote! { ::cyg_shared_engine::glam::Vec2 },
+        vec3: quote! { ::cyg_shared_engine::glam::Vec3 },
+    }
+}
+
+/// Statements binding `ident` from the reader `__r`. (No `Vec<T>` fields: a command is a flat record.)
+fn decode_field(ident: &Ident, ty_tokens: &TokenStream) -> Result<TokenStream, String> {
+    let ty = WireTy::classify(ty_tokens, "PredictInput")?;
+    if ty.is_vec() {
+        return Err(format!(
+            "PredictInput does not support field type `{}`",
+            type_key(ty_tokens)
+        ));
+    }
+    let r = Ident::new("__r", Span::call_site());
+    Ok(ty.decode(ident, &r, &paths()))
+}
+
+/// Decode statements and the constructor-argument tokens for `fields`
+/// (`{ a, b }`, `(__f0, __f1)` or nothing for a unit shape).
+fn decode_fields(fields: &Fields) -> Result<(Vec<TokenStream>, TokenStream), Error> {
+    match fields {
+        Fields::Unit => Ok((Vec::new(), TokenStream::new())),
+        Fields::Named(named) => {
+            let mut decodes = Vec::with_capacity(named.fields.len());
+            let mut names = Vec::with_capacity(named.fields.len());
+            for (f, _) in named.fields.iter() {
+                let ty = &f.ty;
+                decodes.push(
+                    decode_field(&f.name, &quote! { #ty })
+                        .map_err(|msg| Error::new_at_tokens(&f.ty, msg))?,
+                );
+                names.push(&f.name);
+            }
+            Ok((decodes, quote! { { #(#names),* } }))
+        }
+        Fields::Tuple(tuple) => {
+            let mut decodes = Vec::with_capacity(tuple.fields.len());
+            let mut bindings = Vec::with_capacity(tuple.fields.len());
+            for (i, (f, _)) in tuple.fields.iter().enumerate() {
+                let ident = format_ident!("__f{i}");
+                let ty = &f.ty;
+                decodes.push(
+                    decode_field(&ident, &quote! { #ty })
+                        .map_err(|msg| Error::new_at_tokens(&f.ty, msg))?,
+                );
+                bindings.push(ident);
+            }
+            Ok((decodes, quote! { ( #(#bindings),* ) }))
+        }
+    }
+}
+
+/// Reader setup + field decoding over `bytes`; empty for unit shapes.
+fn decode_block(decodes: &[TokenStream], bytes: TokenStream) -> TokenStream {
+    if decodes.is_empty() {
+        return TokenStream::new();
+    }
+    quote! {
+        let mut __r = ::cyg_shared_engine::wire::Reader::new(#bytes);
+        #(#decodes)*
+    }
+}
+
+fn expand_enum(e: &venial::Enum) -> Result<TokenStream, Error> {
+    if e.variants.len() > 256 {
+        return Err(Error::new_at_tokens(&e.name, "PredictInput supports at most 256 variants"));
+    }
+    let name = &e.name;
+    let mut arms = Vec::with_capacity(e.variants.len());
+    for (idx, (v, _)) in e.variants.iter().enumerate() {
+        let tag = idx as u8;
+        let vname = &v.name;
+        let (decodes, ctor) = decode_fields(&v.fields)?;
+        let block = decode_block(&decodes, quote! { rest });
+        arms.push(quote! { #tag => { #block Some(Self::#vname #ctor) } });
+    }
+    Ok(quote! {
+        impl ::cyg_shared_engine::PredictInput for #name {
+            fn decode(cmd: &[u8]) -> Option<Self> {
+                let (&tag, rest) = cmd.split_first()?;
+                let _ = rest;
+                match tag {
+                    #(#arms)*
+                    _ => None,
+                }
+            }
+        }
+    })
+}
+
+fn expand_struct(s: &venial::Struct) -> Result<TokenStream, Error> {
+    let name = &s.name;
+    let (decodes, ctor) = decode_fields(&s.fields)?;
+    let block = decode_block(&decodes, quote! { cmd });
+    Ok(quote! {
+        impl ::cyg_shared_engine::PredictInput for #name {
+            fn decode(cmd: &[u8]) -> Option<Self> {
+                if cmd.is_empty() {
+                    return None;
+                }
+                #block
+                Some(Self #ctor)
+            }
+        }
     })
 }
 
 pub fn expand(input: TokenStream) -> TokenStream {
-    let item = match venial::parse_item(input) {
-        Ok(item) => item,
-        Err(e) => return e.to_compile_error(),
-    };
-
-    match item {
-        Item::Enum(e) => {
-            if e.variants.len() > 256 {
-                return Error::new_at_tokens(&e.name, "PredictInput supports at most 256 variants")
-                    .to_compile_error();
-            }
-            let name = &e.name;
-            let mut arms = Vec::with_capacity(e.variants.len());
-
-            for (idx, (v, _)) in e.variants.iter().enumerate() {
-                let tag = idx as u8;
-                let vname = &v.name;
-                match &v.fields {
-                    Fields::Unit => {
-                        arms.push(quote! {
-                            #tag => Some(Self::#vname),
-                        });
-                    }
-                    Fields::Named(named) => {
-                        let mut decodes = Vec::with_capacity(named.fields.len());
-                        let mut fnames = Vec::with_capacity(named.fields.len());
-                        for (f, _) in named.fields.iter() {
-                            let ty = &f.ty;
-                            match decode_field(&f.name, &quote! { #ty }) {
-                                Ok(d) => decodes.push(d),
-                                Err(msg) => return Error::new_at_tokens(&f.ty, msg).to_compile_error(),
-                            }
-                            fnames.push(&f.name);
-                        }
-                        arms.push(quote! {
-                            #tag => {
-                                let mut cur = rest;
-                                #(#decodes)*
-                                let _ = cur;
-                                Some(Self::#vname { #(#fnames),* })
-                            }
-                        });
-                    }
-                    Fields::Tuple(tuple) => {
-                        let mut decodes = Vec::with_capacity(tuple.fields.len());
-                        let mut bindings = Vec::with_capacity(tuple.fields.len());
-                        for (fidx, (f, _)) in tuple.fields.iter().enumerate() {
-                            let ident = format_ident!("__f{fidx}");
-                            let ty = &f.ty;
-                            match decode_field(&ident, &quote! { #ty }) {
-                                Ok(d) => decodes.push(d),
-                                Err(msg) => return Error::new_at_tokens(&f.ty, msg).to_compile_error(),
-                            }
-                            bindings.push(ident);
-                        }
-                        arms.push(quote! {
-                            #tag => {
-                                let mut cur = rest;
-                                #(#decodes)*
-                                let _ = cur;
-                                Some(Self::#vname( #(#bindings),* ))
-                            }
-                        });
-                    }
-                }
-            }
-
-            quote! {
-                impl ::cyg_shared_engine::PredictInput for #name {
-                    fn decode(cmd: &[u8]) -> Option<Self> {
-                        let (&tag, rest) = cmd.split_first()?;
-                        match tag {
-                            #(#arms)*
-                            _ => None,
-                        }
-                    }
-                }
-            }
-        }
-        Item::Struct(s) => {
-            let name = &s.name;
-            let body = match &s.fields {
-                Fields::Unit => quote! {
-                    if cmd.is_empty() {
-                        return None;
-                    }
-                    Some(Self)
-                },
-                Fields::Named(named) => {
-                    let mut decodes = Vec::with_capacity(named.fields.len());
-                    let mut fnames = Vec::with_capacity(named.fields.len());
-                    for (f, _) in named.fields.iter() {
-                        let ty = &f.ty;
-                        match decode_field(&f.name, &quote! { #ty }) {
-                            Ok(d) => decodes.push(d),
-                            Err(msg) => return Error::new_at_tokens(&f.ty, msg).to_compile_error(),
-                        }
-                        fnames.push(&f.name);
-                    }
-                    quote! {
-                        if cmd.is_empty() {
-                            return None;
-                        }
-                        let mut cur = cmd;
-                        #(#decodes)*
-                        let _ = cur;
-                        Some(Self { #(#fnames),* })
-                    }
-                }
-                Fields::Tuple(tuple) => {
-                    let mut decodes = Vec::with_capacity(tuple.fields.len());
-                    let mut bindings = Vec::with_capacity(tuple.fields.len());
-                    for (fidx, (f, _)) in tuple.fields.iter().enumerate() {
-                        let ident = format_ident!("__f{fidx}");
-                        let ty = &f.ty;
-                        match decode_field(&ident, &quote! { #ty }) {
-                            Ok(d) => decodes.push(d),
-                            Err(msg) => return Error::new_at_tokens(&f.ty, msg).to_compile_error(),
-                        }
-                        bindings.push(ident);
-                    }
-                    quote! {
-                        if cmd.is_empty() {
-                            return None;
-                        }
-                        let mut cur = cmd;
-                        #(#decodes)*
-                        let _ = cur;
-                        Some(Self( #(#bindings),* ))
-                    }
-                }
-            };
-            quote! {
-                impl ::cyg_shared_engine::PredictInput for #name {
-                    fn decode(cmd: &[u8]) -> Option<Self> {
-                        #body
-                    }
-                }
-            }
-        }
-        other => Error::new_at_tokens(
+    let result = match venial::parse_item(input) {
+        Ok(Item::Enum(e)) => expand_enum(&e),
+        Ok(Item::Struct(s)) => expand_struct(&s),
+        Ok(other) => Err(Error::new_at_tokens(
             other,
             "#[derive(PredictInput)] only supports enums and structs",
-        )
-        .to_compile_error(),
-    }
-}
-
-#[allow(dead_code)]
-fn _span_unused() -> Span {
-    Span::call_site()
+        )),
+        Err(e) => Err(e),
+    };
+    result.unwrap_or_else(|e| e.to_compile_error())
 }

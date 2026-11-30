@@ -26,13 +26,33 @@ pub struct NavGrid2D {
 }
 
 impl NavGrid2D {
+    /// Panicking constructor; prefer [`NavGrid2D::try_new`] for untrusted input.
     pub fn new(width: usize, height: usize, solid: Vec<u8>) -> Self {
-        assert_eq!(solid.len(), width * height, "solid len must equal width * height");
-        Self {
+        match Self::try_new(width, height, solid) {
+            Ok(g) => g,
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    /// Fallible constructor: validates `solid.len() == width * height` (overflow-safe) and
+    /// that both dimensions fit in `i32`.
+    pub fn try_new(width: usize, height: usize, solid: Vec<u8>) -> Result<Self, NavError> {
+        let err = || NavError::InvalidDimensions {
+            width,
+            height,
+            solid_len: solid.len(),
+        };
+        if width > i32::MAX as usize
+            || height > i32::MAX as usize
+            || width.checked_mul(height) != Some(solid.len())
+        {
+            return Err(err());
+        }
+        Ok(Self {
             width: width as i32,
             height: height as i32,
             solid,
-        }
+        })
     }
 
     pub fn from_json(json: &str) -> Result<Self, NavError> {
@@ -43,23 +63,18 @@ impl NavGrid2D {
             solid: Vec<u8>,
         }
         let raw: RawGrid = serde_json::from_str(json)?;
-        if raw.solid.len() != raw.width.saturating_mul(raw.height) {
-            return Err(NavError::InvalidDimensions {
-                width: raw.width,
-                height: raw.height,
-                solid_len: raw.solid.len(),
-            });
-        }
-        Ok(Self::new(raw.width, raw.height, raw.solid))
+        Self::try_new(raw.width, raw.height, raw.solid)
     }
 
     #[inline]
     pub fn is_walkable(&self, x: i32, y: i32) -> bool {
-        x >= 0
-            && y >= 0
-            && x < self.width
-            && y < self.height
-            && self.solid[(y * self.width + x) as usize] == 0
+        // Unsigned compare rejects negatives; `get` keeps hand-built/deserialized
+        // inconsistent grids from panicking; usize math avoids i32 overflow.
+        if (x as u32) >= (self.width as u32) || (y as u32) >= (self.height as u32) {
+            return false;
+        }
+        let idx = y as usize * self.width as usize + x as usize;
+        self.solid.get(idx) == Some(&0)
     }
 
     /// 4-directional shortest path (zero-alloc `SmallVec` neighbors, Manhattan heuristic).

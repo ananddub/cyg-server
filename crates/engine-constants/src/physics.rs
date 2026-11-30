@@ -1,14 +1,5 @@
 //! Skeletal bone definitions, hitbox damage multipliers, and physics constants.
 
-/// Default physics fixed simulation timestep (60 Hz = ~16.666 ms).
-pub const DEFAULT_FIXED_TIMESTEP_SECS: f32 = 1.0 / 60.0;
-
-/// Authoritative 128-tick rate timestep (~7.8125 ms).
-pub const COMPETITIVE_TIMESTEP_SECS: f32 = 1.0 / 128.0;
-
-/// Standard earth gravity vector component in m/s^2.
-pub const DEFAULT_GRAVITY_Y: f32 = -9.81;
-
 /// Maximum duration of skeletal history preserved per entity in seconds.
 pub const DEFAULT_HISTORY_SECONDS: f64 = 1.5;
 

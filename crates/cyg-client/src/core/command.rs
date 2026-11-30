@@ -12,6 +12,8 @@ use super::{ClientEvent, ClientState};
 
 /// Unacknowledged commands remembered, two seconds at 60 a second.
 const MAX_PENDING: usize = 128;
+/// Largest world snapshot kept with a command (see [`ClientState::command_with_ctx`]).
+pub const MAX_WORLD_BYTES: usize = 4096;
 /// Commands a frame repeats unless told otherwise.
 const DEFAULT_REDUNDANCY: usize = 6;
 /// Shortest wait before unacknowledged commands are sent once more.
@@ -22,6 +24,9 @@ pub(super) struct Commands {
     latest: u32,
     /// Not yet acknowledged, oldest first, with consecutive numbers.
     pub(super) pending: VecDeque<(u32, SmallVec<[u8; 32]>)>,
+    /// The client-only context each pending command was issued with, in lockstep
+    /// with `pending` (empty for none). Never sent.
+    worlds: VecDeque<SmallVec<[u8; 128]>>,
     redundancy: usize,
     /// `(number, server tick)` of the latest acknowledgement.
     acked: Option<(u32, u32)>,
@@ -35,6 +40,7 @@ impl Default for Commands {
         Self {
             latest: 0,
             pending: VecDeque::new(),
+            worlds: VecDeque::new(),
             redundancy: DEFAULT_REDUNDANCY,
             acked: None,
             waiting: None,
@@ -46,6 +52,7 @@ impl Commands {
     /// A new connection starts without a backlog.
     pub fn clear(&mut self) {
         self.pending.clear();
+        self.worlds.clear();
         self.acked = None;
         self.waiting = None;
     }
@@ -56,17 +63,27 @@ impl ClientState {
     /// tick, at the server's tick rate: the server processes one a tick. `None`
     /// if the command is longer than [`MAX_COMMAND_BYTES`].
     pub fn command(&mut self, data: &[u8]) -> Option<SmallVec<[u8; 256]>> {
-        if data.len() > MAX_COMMAND_BYTES {
+        self.command_with_ctx(data, &[])
+    }
+
+    /// [`Self::command`], remembering `ctx` with the command until it is
+    /// acknowledged. `ctx` is a client-only sidecar (for a prediction, the frozen
+    /// world the input was issued in): it is never sent, and every replay of the
+    /// command sees the same bytes. `None` if `ctx` is over [`MAX_WORLD_BYTES`].
+    pub fn command_with_ctx(&mut self, data: &[u8], ctx: &[u8]) -> Option<SmallVec<[u8; 256]>> {
+        if data.len() > MAX_COMMAND_BYTES || ctx.len() > MAX_WORLD_BYTES {
             return None;
         }
         let commands = &mut self.commands;
         commands.latest = commands.latest.checked_add(1)?;
         if commands.pending.len() >= MAX_PENDING {
             commands.pending.pop_front();
+            commands.worlds.pop_front();
         }
         commands
             .pending
             .push_back((commands.latest, SmallVec::from_slice(data)));
+        commands.worlds.push_back(SmallVec::from_slice(ctx));
         Some(self.command_frame())
     }
 
@@ -137,6 +154,18 @@ impl ClientState {
             .map(|(number, data)| (*number, &data[..]))
     }
 
+    /// [`Self::pending_commands`] with each command's `ctx` (see
+    /// [`Self::command_with_ctx`]).
+    pub fn pending_commands_ctx(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (u32, &[u8], &[u8])> {
+        self.commands
+            .pending
+            .iter()
+            .zip(self.commands.worlds.iter())
+            .map(|((number, data), ctx)| (*number, &data[..], &ctx[..]))
+    }
+
     pub(super) fn acknowledge_commands(&mut self, number: u32, tick: u32) {
         // Acknowledgements of commands never sent are nonsense; older ones stale.
         let stale = self.commands.acked.is_some_and(|(last, _)| number < last);
@@ -151,6 +180,7 @@ impl ClientState {
             .is_some_and(|&(pending, _)| pending <= number)
         {
             self.commands.pending.pop_front();
+            self.commands.worlds.pop_front();
         }
         // The state of that tick came first: it answers these commands.
         self.capture_server_values();

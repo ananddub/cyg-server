@@ -120,8 +120,7 @@ impl FragmentAssembler {
                 actual: frame.len(),
             });
         }
-        // SAFETY: Use pod_read_unaligned — UDP buffer is not guaranteed to be
-        
+        // `pod_read_unaligned`: the UDP buffer is not guaranteed to be aligned.
         let hdr: DeltaFragHeader =
             bytemuck::pod_read_unaligned(&frame[..DeltaFragHeader::SIZE]);
         if hdr.opcode != Opcode::Delta as u8 {
@@ -172,7 +171,6 @@ impl FragmentAssembler {
             parts: vec![None; hdr.frag_count as usize],
         });
 
-        
         if hdr.frag_count as usize != entry.parts.len() {
             return Err(ProtocolError::InvalidFragment {
                 idx: hdr.frag_idx,
@@ -180,7 +178,7 @@ impl FragmentAssembler {
             });
         }
 
-        
+
         if hdr.frag_idx as usize >= entry.parts.len() {
             return Err(ProtocolError::InvalidFragment {
                 idx: hdr.frag_idx,

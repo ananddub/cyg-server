@@ -92,7 +92,7 @@ pub struct EntityPatch {
 }
 
 /// Tick-level dynamic delta batch for any SaaS game schema.
-#[derive(Debug, Clone, PartialEq, Encode, Decode)]
+#[derive(Debug, Clone, Default, PartialEq, Encode, Decode)]
 pub struct DynamicDeltaBatch {
     pub tick: u64,
     pub ack_seq: u32,
@@ -102,7 +102,7 @@ pub struct DynamicDeltaBatch {
 
 /// Delta packet calculated against a client's acknowledged baseline tick (Quake 3 / Gaffer model).
 /// When `base_tick == 0`, this represents a full baseline snapshot.
-#[derive(Debug, Clone, PartialEq, Encode, Decode)]
+#[derive(Debug, Clone, Default, PartialEq, Encode, Decode)]
 pub struct BaselineDeltaBatch {
     /// The acknowledged baseline tick against which this delta was computed (0 for full baseline).
     pub base_tick: u64,
@@ -194,106 +194,10 @@ pub fn partition_owner_fields(
     desc: &SchemaDescriptor,
     owner_entity_id: u32,
 ) -> (DynamicDeltaBatch, DynamicDeltaBatch) {
-    let (private_mask, owner_only_mask, _) = desc.flag_masks();
-    if desc.fields.len() <= 64 && (private_mask | owner_only_mask) == 0 {
-        return (
-            batch.clone(),
-            DynamicDeltaBatch {
-                tick: batch.tick,
-                ack_seq: batch.ack_seq,
-                updated: Vec::new(),
-                removed: Vec::new(),
-            },
-        );
-    }
-
-    let mut public_entities = Vec::with_capacity(batch.updated.len());
-    let mut owner_entities = Vec::new();
-
-    for ent in &batch.updated {
-        let is_owner = ent.entity_id == owner_entity_id;
-        let (mut pub_count, mut priv_count) = (0usize, 0usize);
-        for p in &ent.patches {
-            let (is_private, is_owner_only) = patch_privacy(desc, p.field_idx, private_mask, owner_only_mask);
-            if is_private {
-                continue;
-            }
-            if is_owner_only {
-                if is_owner {
-                    priv_count += 1;
-                }
-            } else {
-                pub_count += 1;
-            }
-        }
-
-        if pub_count > 0 && priv_count == 0 {
-            let mut pub_patches = Vec::with_capacity(pub_count);
-            for p in &ent.patches {
-                let (is_private, is_owner_only) =
-                    patch_privacy(desc, p.field_idx, private_mask, owner_only_mask);
-                if !is_private && !is_owner_only {
-                    pub_patches.push(p.clone());
-                }
-            }
-            public_entities.push(EntityPatch {
-                entity_id: ent.entity_id,
-                patches: pub_patches,
-            });
-        } else if pub_count > 0 || priv_count > 0 {
-            let mut pub_patches = if pub_count > 0 {
-                Vec::with_capacity(pub_count)
-            } else {
-                Vec::new()
-            };
-            let mut priv_patches = if priv_count > 0 {
-                Vec::with_capacity(priv_count)
-            } else {
-                Vec::new()
-            };
-            for p in &ent.patches {
-                let (is_private, is_owner_only) =
-                    patch_privacy(desc, p.field_idx, private_mask, owner_only_mask);
-                if is_private {
-                    continue;
-                }
-                if is_owner_only {
-                    if is_owner {
-                        priv_patches.push(p.clone());
-                    }
-                } else {
-                    pub_patches.push(p.clone());
-                }
-            }
-            if !pub_patches.is_empty() {
-                public_entities.push(EntityPatch {
-                    entity_id: ent.entity_id,
-                    patches: pub_patches,
-                });
-            }
-            if !priv_patches.is_empty() {
-                owner_entities.push(EntityPatch {
-                    entity_id: ent.entity_id,
-                    patches: priv_patches,
-                });
-            }
-        }
-    }
-
-    (
-        DynamicDeltaBatch {
-            tick: batch.tick,
-            ack_seq: batch.ack_seq,
-            updated: public_entities,
-            removed: batch.removed.clone(),
-        },
-        DynamicDeltaBatch {
-            tick: batch.tick,
-            ack_seq: batch.ack_seq,
-            updated: owner_entities,
-            removed: Vec::new(),
-        },
-    )
+    let mut public = DynamicDeltaBatch::default();
+    let mut owner = DynamicDeltaBatch::default();
+    partition_owner_fields_into(batch, desc, owner_entity_id, &mut public, &mut owner);
+    (public, owner)
 }
 
 /// Partition a [`DynamicDeltaBatch`] into reusable `public` and `owner` scratch batches.

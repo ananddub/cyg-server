@@ -103,21 +103,16 @@ async fn handle_socket(
                 match inbound {
                     Some(Ok(Message::Text(text))) => {
                         match serde_json::from_str::<SignalMsg>(&text) {
-                            Ok(msg @ (SignalMsg::Offer { .. } | SignalMsg::Answer { .. } | SignalMsg::Ice { .. })) => {
-                                let (from, target) = match &msg {
-                                    SignalMsg::Offer { from, to, .. }
-                                    | SignalMsg::Answer { from, to, .. }
-                                    | SignalMsg::Ice { from, to, .. } => (from, to.clone()),
-                                    _ => unreachable!(),
-                                };
+                            Ok(msg) => {
+                                let Some((from, target)) = msg.route() else { continue; };
+                                let (from, target) = (from.clone(), target.clone());
                                 // A socket speaks only for itself, within its room.
-                                if *from != peer_id || !hub.may_signal(&room, &target).await {
+                                if from != peer_id || !hub.may_signal(&room, &target).await {
                                     warn!("rejected signal with foreign sender or target from {peer_id}");
                                 } else if let Err(err) = hub.send_to(target.as_str(), msg).await {
                                     debug!(?err, "signal forward failed");
                                 }
                             }
-                            Ok(_) => {}
                             Err(err) => warn!(?err, "invalid signal JSON from {peer_id}"),
                         }
                     }

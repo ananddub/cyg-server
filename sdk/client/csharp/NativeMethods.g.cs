@@ -143,6 +143,20 @@ namespace Cyg.Native
         [DllImport(__DllName, EntryPoint = "cyg_client_pending_command", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int cyg_client_pending_command(ClientState* ptr, int index, uint* out_number, byte* out_ptr, int out_cap);
 
+        /// <summary>
+        ///  [`cyg_client_command`] with a client-only `ctx` sidecar kept with the command
+        ///  until it is acknowledged (never sent). `0` too if `ctx` is over 4 KiB.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_command_ctx", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_command_ctx(ClientState* ptr, byte* data_ptr, int data_len, byte* ctx_ptr, int ctx_len, byte* out_ptr, int out_cap);
+
+        /// <summary>
+        ///  The `ctx` of the unacknowledged command at `index`. Returns its length,
+        ///  `-length` if the buffer is too small, or `-1000` if there is no such command.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "cyg_client_pending_command_ctx", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int cyg_client_pending_command_ctx(ClientState* ptr, int index, byte* out_ptr, int out_cap);
+
         [DllImport(__DllName, EntryPoint = "cyg_client_encode_input", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int cyg_client_encode_input(ClientState* ptr, int reliable, uint tick, byte* in_ptr, int in_len, byte* out_ptr, int out_cap);
 

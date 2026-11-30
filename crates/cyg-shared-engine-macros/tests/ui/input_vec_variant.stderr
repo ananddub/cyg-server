@@ -1,0 +1,5 @@
+error: PredictInput does not support field type `Vec<u8>`
+ --> tests/ui/input_vec_variant.rs:3:41
+  |
+3 | #[derive(PredictInput)] enum I { A { v: Vec<u8> } }
+  |                                         ^^^^^^^

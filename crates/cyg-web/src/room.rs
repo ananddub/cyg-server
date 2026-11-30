@@ -1,5 +1,6 @@
 //! `Room` WebSocket session pump + `O(changes)` change-batch event dispatch.
 
+use cyg_wire::Reader;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -16,6 +17,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{BinaryType, CloseEvent, MessageEvent, WebSocket};
 
+use crate::rules::{opt, parse_rules, rule_for, to_u64, vec3};
 use crate::msg::{EnumVariant, build_input_object, build_msg_object, decode_variant, parse_schema};
 use crate::state::{EntityView, Prediction, RoomState, StepTarget, WasmStep};
 use crate::{now_ms, now_u64};
@@ -49,6 +51,11 @@ pub(crate) struct RoomInner {
     pub last_auth_error: Option<(i32, String)>,
     pub timer_handle: Option<JsValue>,
     pub _closures: Vec<JsValue>,
+}
+
+/// An entity id given as a number or as a view with an `id`.
+fn entity_id(entity: &JsValue) -> Option<i32> {
+    entity.as_f64().or_else(|| opt(entity, "id").as_f64()).map(|v| v as i32)
 }
 
 fn clear_timer(inner: &mut RoomInner) {
@@ -100,8 +107,8 @@ impl Room {
             return JsValue::UNDEFINED;
         };
         let obj = js_sys::Object::new();
-        let _ = js_sys::Reflect::set(&obj, &"tick".into(), &JsValue::from(tick));
-        let _ = js_sys::Reflect::set(&obj, &"serverTime".into(), &JsValue::from_f64(server_time));
+        let _ = crate::js::set(&obj, "tick", &JsValue::from(tick));
+        let _ = crate::js::set(&obj, "serverTime", &JsValue::from_f64(server_time));
         obj.into()
     }
 
@@ -137,15 +144,51 @@ impl Room {
         Rc::make_mut(&mut self.inner.borrow_mut().enum_listeners).push(cb);
     }
 
-    pub fn interpolate(&self, field: &str, delay_ms: Option<f64>, curved: Option<bool>) {
+    /// `fields`: a name, a list, or `{ name: true | { angle: "degrees" | "radians" | turn, snap } }`.
+    /// `options`: `{ delay = 100, extrapolate = 100, curved = false }`, or (legacy)
+    /// a delay in milliseconds with `curved` as the third argument.
+    pub fn interpolate(
+        &self,
+        fields: JsValue,
+        options: JsValue,
+        curved: Option<bool>,
+    ) -> Result<(), JsValue> {
+        let rules = parse_rules(&fields)?;
         let mut b = self.inner.borrow_mut();
-        b.core.interpolate(field, FieldRule::default());
-        if let Some(delay) = delay_ms {
-            b.core.set_interpolation(delay, delay);
+        if options.is_object() {
+            let num = |key, default| opt(&options, key).as_f64().unwrap_or(default);
+            b.core.set_interpolation(num("delay", 100.0), num("extrapolate", 100.0));
+            b.core
+                .set_curved_interpolation(opt(&options, "curved").as_bool().unwrap_or(false));
+        } else {
+            if let Some(delay) = options.as_f64() {
+                b.core.set_interpolation(delay, delay);
+            }
+            if let Some(c) = curved {
+                b.core.set_curved_interpolation(c);
+            }
         }
-        if let Some(c) = curved {
-            b.core.set_curved_interpolation(c);
+        for (name, rule) in rules {
+            b.core.interpolate(&name, rule);
         }
+        Ok(())
+    }
+
+    /// Dead-reckon `field` of `entity` (id or view) to `time` (default `renderTime`),
+    /// extrapolating at most `maxExtrapMs` (100) past the newest sample.
+    pub fn reckon(
+        &self,
+        entity: JsValue,
+        field: &str,
+        time: Option<f64>,
+        max_extrap_ms: Option<f64>,
+    ) -> Option<f32> {
+        let id = entity
+            .as_f64()
+            .or_else(|| opt(&entity, "id").as_f64())? as i32;
+        let mut b = self.inner.borrow_mut();
+        let t = time.or_else(|| b.core.render_time(now_ms()))?;
+        b.core.reckon_f32(id, field, t, max_extrap_ms.unwrap_or(100.0))
     }
 
     pub fn sample(&self, entity_id: i32, field: &str, time: Option<f64>) -> Option<f32> {
@@ -157,19 +200,20 @@ impl Room {
     pub fn predict(
         &self,
         entity_id: i32,
-        fields: Vec<String>,
+        fields: JsValue,
         step_fn: js_sys::Function,
-    ) -> Prediction {
-        let rules = fields
+    ) -> Result<Prediction, JsValue> {
+        let rules = parse_rules(&fields)?
             .into_iter()
-            .map(|f| (f.into(), FieldRule::default()))
+            .map(|(name, rule)| (name.into(), rule))
             .collect();
         self.inner.borrow_mut().core.predict(entity_id, rules);
-        Prediction {
+        Ok(Prediction {
             entity_id,
             target: StepTarget::Js(step_fn),
             inner: Rc::clone(&self.inner),
-        }
+            world_fn: None,
+        })
     }
 
     #[wasm_bindgen(js_name = predictWasm)]
@@ -180,31 +224,19 @@ impl Room {
         arg3: Option<JsValue>,
     ) -> Result<Prediction, JsValue> {
         let (explicit_fields, wasm_source) = if js_sys::Array::is_array(&arg2) {
-            let arr: js_sys::Array = arg2.unchecked_into();
-            let mut fields = Vec::with_capacity(arr.length() as usize);
-            for v in arr.iter() {
-                if let Some(s) = v.as_string() {
-                    fields.push(s);
-                }
-            }
-            let src = arg3.ok_or_else(|| JsValue::from_str("predictWasm: missing wasm source"))?;
-            (Some(fields), src)
+            let src = arg3.clone().ok_or_else(|| JsValue::from_str("predictWasm: missing wasm source"))?;
+            (Some(parse_rules(&arg2)?), src)
         } else {
-            let opts_fields = if let Some(opts) = &arg3
-                && opts.is_object()
-                && let Ok(fval) = js_sys::Reflect::get(opts, &"fields".into())
-                && js_sys::Array::is_array(&fval)
-            {
-                let arr: js_sys::Array = fval.unchecked_into();
-                let mut fields = Vec::with_capacity(arr.length() as usize);
-                for v in arr.iter() {
-                    if let Some(s) = v.as_string() {
-                        fields.push(s);
+            let opts_fields = match &arg3 {
+                Some(opts) if opts.is_object() => {
+                    let fval = opt(opts, "fields");
+                    if fval.is_undefined() || fval.is_null() {
+                        None
+                    } else {
+                        Some(parse_rules(&fval)?)
                     }
                 }
-                Some(fields)
-            } else {
-                None
+                _ => None,
             };
             (opts_fields, arg2)
         };
@@ -246,22 +278,150 @@ impl Room {
         };
 
         let wasm = WasmStep::from_instance(&instance)?;
+        let options = arg3.as_ref().filter(|o| o.is_object() && !js_sys::Array::is_array(o));
+        let world_fn = options
+            .and_then(|o| opt(o, "world").dyn_into::<js_sys::Function>().ok());
+        match &wasm.world {
+            Some(w) => {
+                if world_fn.is_none() {
+                    return Err(JsValue::from_str(
+                        "this predict module takes a world: pass options.world = (ctx) => snapshot",
+                    ));
+                }
+                if let Some(want) = options.and_then(|o| opt(o, "worldVersion").as_f64())
+                    && want as i64 as u32 != w.version
+                {
+                    return Err(JsValue::from_str(&format!(
+                        "world schema version {} does not match options.worldVersion {}",
+                        w.version, want as i64 as u32
+                    )));
+                }
+            }
+            None if world_fn.is_some() => {
+                web_sys::console::warn_1(&JsValue::from_str(
+                    "predictWasm: this module has no cyg_world_buf; options.world is ignored",
+                ));
+            }
+            None => {}
+        }
         let fields = match explicit_fields {
             Some(f) if !f.is_empty() => f,
-            _ => WasmStep::read_fields(&instance)?.ok_or_else(|| {
-                JsValue::from_str("predictWasm requires cyg_fields() export or options.fields")
-            })?,
+            _ => WasmStep::read_fields(&instance)?
+                .ok_or_else(|| {
+                    JsValue::from_str("predictWasm requires cyg_fields() export or options.fields")
+                })?
+                .into_iter()
+                .map(|f| (f, FieldRule::default()))
+                .collect(),
         };
         let rules = fields
             .into_iter()
-            .map(|f| (f.into(), FieldRule::default()))
+            .map(|(name, rule)| (name.into(), rule))
             .collect();
         self.inner.borrow_mut().core.predict(entity_id, rules);
         Ok(Prediction {
             entity_id,
             target: StepTarget::Wasm(wasm),
             inner: Rc::clone(&self.inner),
+            world_fn,
         })
+    }
+
+    /// `{ kind = 0, token = 0, pos = [0,0,0], vel = [0,0,0] }` -> local id.
+    #[wasm_bindgen(js_name = spawnPredict)]
+    pub fn spawn_predict(&self, options: JsValue) -> u32 {
+        let kind = opt(&options, "kind").as_f64().unwrap_or(0.0) as u16;
+        let token = to_u64(&opt(&options, "token"));
+        let pos = vec3(&opt(&options, "pos"));
+        let vel = vec3(&opt(&options, "vel"));
+        self.inner.borrow_mut().core.spawn_predict(kind, token, pos, vel)
+    }
+
+    /// Link a predicted spawn to the server's entity: by `token` when given, else
+    /// the oldest of `kind`. Returns the local id, or `undefined` if none matched.
+    #[wasm_bindgen(js_name = confirmSpawn)]
+    pub fn confirm_spawn(&self, server_entity_id: i32, options: JsValue) -> Option<u32> {
+        let born = opt(&options, "serverBornMs").as_f64().filter(|b| *b >= 0.0);
+        let token = opt(&options, "token");
+        let mut b = self.inner.borrow_mut();
+        if token.is_undefined() || token.is_null() {
+            let kind = opt(&options, "kind")
+                .as_f64()
+                .filter(|k| *k >= 0.0)
+                .map(|k| k as u16);
+            b.core.confirm_spawn_fifo(kind, server_entity_id, born)
+        } else {
+            b.core.confirm_spawn_token(to_u64(&token), server_entity_id, born)
+        }
+    }
+
+    /// `[x, y, z]` of a predicted spawn, or `null`.
+    #[wasm_bindgen(js_name = spawnPos)]
+    pub fn spawn_pos(&self, local_id: u32) -> JsValue {
+        match self.inner.borrow().core.spawn_entry(local_id) {
+            Some(e) => {
+                let out = js_sys::Array::new();
+                for v in e.pos.to_array() {
+                    out.push(&JsValue::from_f64(f64::from(v)));
+                }
+                out.into()
+            }
+            None => JsValue::NULL,
+        }
+    }
+
+    /// The server entity a predicted spawn was confirmed as, or `null`.
+    #[wasm_bindgen(js_name = spawnServerId)]
+    pub fn spawn_server_id(&self, local_id: u32) -> Option<i32> {
+        self.inner
+            .borrow()
+            .core
+            .spawn_entry(local_id)
+            .and_then(|e| e.server_entity_id)
+    }
+
+    #[wasm_bindgen(js_name = spawnCount)]
+    pub fn spawn_count(&self) -> u32 {
+        self.inner.borrow().core.spawn_count() as u32
+    }
+
+    /// `{ key = 0, simBorn = true, graceTicks = 0 }`; `false` if already pending.
+    #[wasm_bindgen(js_name = predictEvent)]
+    pub fn predict_event(&self, channel_id: u32, options: JsValue) -> bool {
+        let key = to_u64(&opt(&options, "key"));
+        let sim_born = opt(&options, "simBorn").as_bool().unwrap_or(true);
+        let grace = opt(&options, "graceTicks").as_f64().unwrap_or(0.0) as u32;
+        self.inner
+            .borrow_mut()
+            .core
+            .predict_event(channel_id, key, sim_born, grace)
+    }
+
+    /// Confirm `(channel, key)`, or the oldest of the channel when `key` is omitted.
+    #[wasm_bindgen(js_name = confirmEvent)]
+    pub fn confirm_event(&self, channel_id: u32, key: JsValue) -> bool {
+        let mut b = self.inner.borrow_mut();
+        if key.is_undefined() || key.is_null() {
+            b.core.confirm_predicted_channel(channel_id).is_some()
+        } else {
+            b.core.confirm_predicted_event(channel_id, to_u64(&key))
+        }
+    }
+
+    #[wasm_bindgen(js_name = rejectEvent)]
+    pub fn reject_event(&self, channel_id: u32, key: JsValue) -> bool {
+        self.inner
+            .borrow_mut()
+            .core
+            .reject_predicted_event(channel_id, to_u64(&key))
+    }
+
+    #[wasm_bindgen(js_name = hasPredictedEvent)]
+    pub fn has_predicted_event(&self, channel_id: u32, key: JsValue) -> bool {
+        self.inner
+            .borrow()
+            .core
+            .has_predicted_event(channel_id, to_u64(&key))
     }
 
     #[wasm_bindgen(js_name = tickSpawns)]
@@ -280,6 +440,117 @@ impl Room {
             DriftStatus::Matched => "matched".to_owned(),
             DriftStatus::Jitter => "jitter".to_owned(),
             DriftStatus::Diverging => "diverging".to_owned(),
+        }
+    }
+
+    /// Rolling prediction drift `{ ema, peak }`.
+    #[wasm_bindgen(js_name = driftMetrics)]
+    pub fn drift_metrics(&self) -> JsValue {
+        let d = self.inner.borrow().core.drift();
+        let obj = js_sys::Object::new();
+        let _ = crate::js::set(&obj, "ema", &JsValue::from_f64(f64::from(d.ema)));
+        let _ = crate::js::set(&obj, "peak", &JsValue::from_f64(f64::from(d.peak)));
+        obj.into()
+    }
+
+    /// Bind `(entity, field)` to the composite sim reconciler. `options`: `{ angle, snap }`
+    /// (`angle`: `"degrees" | "radians" | <full turn>`).
+    #[wasm_bindgen(js_name = simBind)]
+    pub fn sim_bind(&self, entity: JsValue, field: &str, options: JsValue) -> bool {
+        let Some(id) = entity_id(&entity) else {
+            return false;
+        };
+        let angle = opt(&options, "angle");
+        let rule = rule_for(angle.as_string().as_deref(), angle.as_f64(), opt(&options, "snap").as_f64().unwrap_or(0.0));
+        self.inner.borrow_mut().core.sim_bind(id, field, rule)
+    }
+
+    #[wasm_bindgen(js_name = simClear)]
+    pub fn sim_clear(&self) {
+        self.inner.borrow_mut().core.sim_clear();
+    }
+
+    /// Authoritative composite pose `{ values, revision }`, or `null` until known.
+    #[wasm_bindgen(js_name = simServer)]
+    pub fn sim_server(&self) -> JsValue {
+        let b = self.inner.borrow();
+        let Some((values, revision)) = b.core.sim_server() else {
+            return JsValue::NULL;
+        };
+        let obj = js_sys::Object::new();
+        let _ = crate::js::set(&obj, "values", &js_sys::Float32Array::from(values));
+        let _ = crate::js::set(&obj, "revision", &JsValue::from_f64(f64::from(revision)));
+        obj.into()
+    }
+
+    #[wasm_bindgen(js_name = simCorrect)]
+    pub fn sim_correct(&self, values: &[f32]) {
+        self.inner.borrow_mut().core.sim_correct(values);
+    }
+
+    #[wasm_bindgen(js_name = simAdvance)]
+    pub fn sim_advance(&self, values: &[f32]) {
+        self.inner.borrow_mut().core.sim_advance(values);
+    }
+
+    /// Render pose of the composite reconciler after `dt` seconds (default 0.016),
+    /// decaying offsets at `rate` per second (default 12); `null` if nothing is bound.
+    #[wasm_bindgen(js_name = simView)]
+    pub fn sim_view(&self, dt: Option<f32>, rate: Option<f32>) -> JsValue {
+        let mut out = Vec::new();
+        let bound = self
+            .inner
+            .borrow_mut()
+            .core
+            .sim_view(dt.unwrap_or(0.016), rate.unwrap_or(12.0), &mut out);
+        if bound {
+            js_sys::Float32Array::from(&out[..]).into()
+        } else {
+            JsValue::NULL
+        }
+    }
+
+    /// The server's ticks a second, once seated.
+    #[wasm_bindgen(getter, js_name = tickRate)]
+    pub fn tick_rate(&self) -> Option<u16> {
+        self.inner.borrow().core.tick_rate()
+    }
+
+    /// Commands the server has not acknowledged, oldest first: `[{ number, data }]`.
+    #[wasm_bindgen(getter, js_name = pendingCommands)]
+    pub fn pending_commands(&self) -> js_sys::Array {
+        let b = self.inner.borrow();
+        let out = js_sys::Array::new();
+        for (number, data) in b.core.pending_commands() {
+            let obj = js_sys::Object::new();
+            let _ = crate::js::set(&obj, "number", &JsValue::from_f64(f64::from(number)));
+            let _ = crate::js::set(&obj, "data", &js_sys::Uint8Array::from(data));
+            out.push(&obj);
+        }
+        out
+    }
+
+    /// `{ number, tick }` of the latest acknowledged command, or `undefined`.
+    #[wasm_bindgen(getter, js_name = lastCommandAck)]
+    pub fn last_command_ack(&self) -> JsValue {
+        let Some((number, tick)) = self.inner.borrow().core.command_ack() else {
+            return JsValue::UNDEFINED;
+        };
+        let obj = js_sys::Object::new();
+        let _ = crate::js::set(&obj, "number", &JsValue::from_f64(f64::from(number)));
+        let _ = crate::js::set(&obj, "tick", &JsValue::from_f64(f64::from(tick)));
+        obj.into()
+    }
+
+    /// Send raw input bytes (`reliable` defaults to false, `tick` to 0).
+    #[wasm_bindgen(js_name = sendInput)]
+    pub fn send_input(&self, bytes: &[u8], reliable: Option<bool>, tick: Option<u32>) {
+        let mut inner = self.inner.borrow_mut();
+        let frame = inner.core.encode_input(reliable.unwrap_or(false), tick.unwrap_or(0), bytes);
+        if !inner.core.session.hold(&frame)
+            && let Some(ws) = &inner.ws
+        {
+            let _ = ws.send_with_u8_array(&frame);
         }
     }
 
@@ -564,11 +835,8 @@ impl Room {
                 ClientEvent::SchemaReady | ClientEvent::StateUpdated | ClientEvent::SyncEnd => {
                     Self::dispatch_changes(inner);
                 }
-                ClientEvent::EntityRemoved(id) => {
-                    let rm_cbs = Rc::clone(&inner.borrow().remove_listeners);
-                    for cb in rm_cbs.iter() {
-                        let _ = cb.call2(&JsValue::NULL, &JsValue::NULL, &JsValue::from(id));
-                    }
+                ClientEvent::EntityRemoved(_) => {
+                    // `dispatch_changes` already fires `remove_listeners` via `CHANGE_GONE`.
                 }
                 ClientEvent::Pong { nonce } => {
                     let hit = inner.borrow_mut().pings.remove(&nonce);
@@ -585,11 +853,12 @@ impl Room {
                     if !cbs.is_empty() {
                         let arr = js_sys::Uint8Array::from(payload.as_slice());
                         for cb in cbs.iter() {
+                            // `(serverMs, inputSeq, payload)`, as `cyg.js`.
                             let _ = cb.call3(
                                 &JsValue::NULL,
-                                &arr,
                                 &JsValue::from(server_ms),
                                 &JsValue::from(input_seq),
+                                &arr,
                             );
                         }
                     }
@@ -645,13 +914,13 @@ impl Room {
                     };
                     if !any_cbs.is_empty() {
                         let obj = js_sys::Object::new();
-                        let _ = js_sys::Reflect::set(&obj, &"type".into(), &kind.clone().into());
+                        let _ = crate::js::set(&obj, "type", &kind.clone().into());
                         if let Some(src) = decoded.dyn_ref::<js_sys::Object>()
                             && !decoded.is_null()
                         {
                             let _ = js_sys::Object::assign(&obj, src);
                         } else {
-                            let _ = js_sys::Reflect::set(&obj, &"value".into(), &decoded);
+                            let _ = crate::js::set(&obj, "value", &decoded);
                         }
                         for l in any_cbs.iter() {
                             let _ = l.call1(&JsValue::NULL, &obj);
@@ -680,24 +949,20 @@ impl Room {
         };
 
         if let Some(buf) = batch {
-            let mut cur = buf.as_slice();
-            if cur.len() >= 4 {
-                let count = u32::from_le_bytes([cur[0], cur[1], cur[2], cur[3]]);
-                cur = &cur[4..];
+            let mut cur = Reader::new(buf.as_slice());
+            if let Some(count) = cur.u32() {
                 for _ in 0..count {
-                    let Some(&op) = cur.first() else { break };
-                    cur = &cur[1..];
+                    let Some(op) = cur.u8() else { break };
                     match op {
                         CHANGE_GONE => {
-                            let Some(id) = read_i32(&mut cur) else { break };
+                            let Some(id) = cur.i32() else { break };
                             for cb in rm_cbs.iter() {
                                 let _ = cb.call2(&JsValue::NULL, &JsValue::NULL, &JsValue::from(id));
                             }
                         }
                         CHANGE_NEW => {
-                            let Some(id) = read_i32(&mut cur) else { break };
-                            let Some(&kind) = cur.first() else { break };
-                            cur = &cur[1..];
+                            let Some(id) = cur.i32() else { break };
+                            let Some(kind) = cur.u8() else { break };
                             if kind == NodeKind::Entity as u8 {
                                 for cb in add_cbs.iter() {
                                     let view = EntityView {
@@ -713,12 +978,12 @@ impl Room {
                             }
                         }
                         CHANGE_ARRAY_LEN => {
-                            let _ = read_i32(&mut cur);
-                            let _ = read_u32(&mut cur);
+                            let _ = cur.i32();
+                            let _ = cur.u32();
                         }
                         CHANGE_FIELD => {
-                            let Some(id) = read_i32(&mut cur) else { break };
-                            let Some(name) = read_str(&mut cur) else { break };
+                            let Some(id) = cur.i32() else { break };
+                            let Some(name) = cur.str_u16() else { break };
                             let Some(val) = read_js_value(&mut cur) else { break };
                             let cbs = {
                                 let b = inner.borrow();
@@ -735,17 +1000,17 @@ impl Room {
                             }
                         }
                         CHANGE_MAP_ENTRY => {
-                            let _ = read_i32(&mut cur);
-                            let _ = read_str(&mut cur);
+                            let _ = cur.i32();
+                            let _ = cur.str_u16();
                             let _ = read_js_value(&mut cur);
                         }
                         CHANGE_ARRAY_ENTRY => {
-                            let _ = read_i32(&mut cur);
-                            let _ = read_u32(&mut cur);
+                            let _ = cur.i32();
+                            let _ = cur.u32();
                             let _ = read_js_value(&mut cur);
                         }
                         CHANGE_ROOT => {
-                            let _ = read_i32(&mut cur);
+                            let _ = cur.i32();
                         }
                         _ => break,
                     }
@@ -819,19 +1084,11 @@ impl Room {
                     if let Some((_, reject)) = inner.borrow_mut().pending_join.take() {
                         if let Some((auth_code, message)) = auth_err {
                             let err = js_sys::Error::new(&message);
-                            let _ = js_sys::Reflect::set(
-                                &err,
-                                &JsValue::from_str("code"),
-                                &JsValue::from(auth_code),
-                            );
+                            let _ = crate::js::set(&err, "code", &JsValue::from(auth_code));
                             let _ = reject.call1(&JsValue::NULL, &err);
                         } else {
                             let err = js_sys::Error::new(&format!("join failed ({code})"));
-                            let _ = js_sys::Reflect::set(
-                                &err,
-                                &JsValue::from_str("code"),
-                                &JsValue::from(code),
-                            );
+                            let _ = crate::js::set(&err, "code", &JsValue::from(code));
                             let _ = reject.call1(&JsValue::NULL, &err);
                         }
                     }
@@ -881,82 +1138,27 @@ impl Room {
     }
 }
 
-#[inline]
-fn read_i32(cur: &mut &[u8]) -> Option<i32> {
-    let b: [u8; 4] = cur.get(..4)?.try_into().ok()?;
-    *cur = &cur[4..];
-    Some(i32::from_le_bytes(b))
+fn xy_obj(parts: &[(&str, f32)]) -> JsValue {
+    let obj = js_sys::Object::new();
+    for (k, v) in parts {
+        let _ = crate::js::set(&obj, *k, &JsValue::from_f64(f64::from(*v)));
+    }
+    obj.into()
 }
 
-#[inline]
-fn read_u32(cur: &mut &[u8]) -> Option<u32> {
-    let b: [u8; 4] = cur.get(..4)?.try_into().ok()?;
-    *cur = &cur[4..];
-    Some(u32::from_le_bytes(b))
-}
-
-#[inline]
-fn read_str<'a>(cur: &mut &'a [u8]) -> Option<&'a str> {
-    let len = u16::from_le_bytes(cur.get(..2)?.try_into().ok()?) as usize;
-    *cur = &cur[2..];
-    let s = std::str::from_utf8(cur.get(..len)?).ok()?;
-    *cur = &cur[len..];
-    Some(s)
-}
-
-fn read_js_value(cur: &mut &[u8]) -> Option<JsValue> {
-    let &kind = cur.first()?;
-    *cur = &cur[1..];
-    match kind {
+/// One tagged value of a change batch (`tag` byte, then the payload).
+fn read_js_value(r: &mut Reader<'_>) -> Option<JsValue> {
+    match r.u8()? {
         0 => Some(JsValue::UNDEFINED),
-        1 => read_i32(cur).map(JsValue::from),
-        2 => {
-            let b: [u8; 4] = cur.get(..4)?.try_into().ok()?;
-            *cur = &cur[4..];
-            Some(JsValue::from_f64(f64::from(f32::from_le_bytes(b))))
-        }
-        3 => {
-            let &b = cur.first()?;
-            *cur = &cur[1..];
-            Some(JsValue::from(b != 0))
-        }
-        4 => read_str(cur).map(JsValue::from_str),
-        5 => read_i32(cur).map(JsValue::from),
-        6 => {
-            let b: [u8; 8] = cur.get(..8)?.try_into().ok()?;
-            *cur = &cur[8..];
-            Some(JsValue::from_f64(i64::from_le_bytes(b) as f64))
-        }
-        7 => {
-            let b: [u8; 8] = cur.get(..8)?.try_into().ok()?;
-            *cur = &cur[8..];
-            Some(JsValue::from_f64(u64::from_le_bytes(b) as f64))
-        }
-        8 => {
-            let b: [u8; 8] = cur.get(..8)?.try_into().ok()?;
-            *cur = &cur[8..];
-            Some(JsValue::from_f64(f64::from_le_bytes(b)))
-        }
-        9 => {
-            let bx: [u8; 4] = cur.get(..4)?.try_into().ok()?;
-            let by: [u8; 4] = cur.get(4..8)?.try_into().ok()?;
-            *cur = &cur[8..];
-            let obj = js_sys::Object::new();
-            let _ = js_sys::Reflect::set(&obj, &"x".into(), &JsValue::from_f64(f64::from(f32::from_le_bytes(bx))));
-            let _ = js_sys::Reflect::set(&obj, &"y".into(), &JsValue::from_f64(f64::from(f32::from_le_bytes(by))));
-            Some(obj.into())
-        }
-        10 => {
-            let bx: [u8; 4] = cur.get(..4)?.try_into().ok()?;
-            let by: [u8; 4] = cur.get(4..8)?.try_into().ok()?;
-            let bz: [u8; 4] = cur.get(8..12)?.try_into().ok()?;
-            *cur = &cur[12..];
-            let obj = js_sys::Object::new();
-            let _ = js_sys::Reflect::set(&obj, &"x".into(), &JsValue::from_f64(f64::from(f32::from_le_bytes(bx))));
-            let _ = js_sys::Reflect::set(&obj, &"y".into(), &JsValue::from_f64(f64::from(f32::from_le_bytes(by))));
-            let _ = js_sys::Reflect::set(&obj, &"z".into(), &JsValue::from_f64(f64::from(f32::from_le_bytes(bz))));
-            Some(obj.into())
-        }
+        1 | 5 => r.i32().map(JsValue::from),
+        2 => r.f32().map(|v| JsValue::from_f64(f64::from(v))),
+        3 => r.bool().map(JsValue::from),
+        4 => r.str_u16().map(JsValue::from_str),
+        6 => r.i64().map(|v| JsValue::from_f64(v as f64)),
+        7 => r.u64().map(|v| JsValue::from_f64(v as f64)),
+        8 => r.f64().map(JsValue::from_f64),
+        9 => Some(xy_obj(&[("x", r.f32()?), ("y", r.f32()?)])),
+        10 => Some(xy_obj(&[("x", r.f32()?), ("y", r.f32()?), ("z", r.f32()?)])),
         _ => None,
     }
 }

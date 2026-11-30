@@ -1,0 +1,16 @@
+error[E0277]: the trait bound `std::string::String: WorldValue` is not satisfied
+ --> tests/ui/world_bad_field_type.rs:3:48
+  |
+3 | #[derive(Default, PredictWorld)] struct W { s: String }
+  |                                                ^^^^^^ the trait `WorldValue` is not implemented for `std::string::String`
+  |
+  = help: the following other types implement trait `WorldValue`:
+            W
+            bool
+            f32
+            f64
+            i16
+            i32
+            i64
+            i8
+          and $N others

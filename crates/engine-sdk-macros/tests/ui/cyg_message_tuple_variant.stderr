@@ -1,0 +1,5 @@
+error: CygMessage only supports unit and named-field variants
+ --> tests/ui/cyg_message_tuple_variant.rs:5:5
+  |
+5 |     Hit(u32),
+  |     ^^^^^^^^

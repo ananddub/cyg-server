@@ -2,7 +2,7 @@
 
 use engine_sdk::{
     AuthError, AutoSync, Client, CygBackend, CygInput, CygMessage, Deserialize, GameRoom, HitShape,
-    Impact, MapTracker, Quat, RoomContext, StateSync, Vec3, game_room,
+    Impact, MapTracker, Quat, RoomContext, StateSync, StateView, Vec3, game_room,
 };
 
 #[derive(CygMessage)]
@@ -16,6 +16,8 @@ pub enum RoomMsg {
     Damage { amount: i32 },
     Emote { text: String },
     Ready,
+    /// Lists on the wire (`u16` count + elements): the server answers reversed.
+    Roster { ids: Vec<i32>, names: Vec<String> },
 }
 
 #[derive(Debug, PartialEq, CygInput)]
@@ -40,6 +42,16 @@ pub struct Hero {
     pub name: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Default, StateSync)]
+#[sync(view_entity)]
+pub struct SecretCard {
+    pub card_val: i32,
+    #[sync(unreliable)]
+    pub card_x: f32,
+    #[sync(view)]
+    pub card_hand: i32,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(crate = "engine_sdk::serde")]
 struct JoinData {
@@ -51,6 +63,10 @@ struct JoinData {
 struct Room {
     #[sync]
     heroes: MapTracker<Hero>,
+    #[sync]
+    secrets: MapTracker<SecretCard>,
+    #[view]
+    view: StateView,
 }
 
 impl Room {
@@ -79,6 +95,11 @@ impl Room {
             }
             RoomMsg::Ready => {
                 client.send(&RoomMsg::Ready);
+            }
+            RoomMsg::Roster { mut ids, mut names } => {
+                ids.reverse();
+                names.reverse();
+                client.send(&RoomMsg::Roster { ids, names });
             }
         }
     }
@@ -138,6 +159,33 @@ impl GameRoom for Room {
             "start_timer" => {
                 ctx.clock().after(10.0);
             }
+            "secret_spawn" => {
+                let id = 9000 + client.id();
+                self.secrets.insert(
+                    id,
+                    SecretCard {
+                        card_val: 777,
+                        card_x: 123.5,
+                        card_hand: 99,
+                    },
+                );
+                self.view.show(client, id);
+                self.view.allow(client, id);
+            }
+            "secret_hide" => {
+                let id = 9001;
+                self.view.hide(client, id);
+            }
+            "secret_show" => {
+                let id = 9001;
+                self.view.show(client, id);
+            }
+            "secret_move" => {
+                if let Some(c) = self.secrets.get_mut(9001) {
+                    c.card_val = 888;
+                    c.card_x = 456.25;
+                }
+            }
             _ => {}
         }
     }
@@ -184,6 +232,7 @@ impl GameRoom for Room {
 
     fn on_leave(&mut self, _ctx: &RoomContext, client: Client, _consented: bool) {
         self.heroes.remove(client.id());
+        self.view.remove_client(client);
     }
 
     fn on_input(&mut self, ctx: &RoomContext, _client: Client, payload: &[u8]) {

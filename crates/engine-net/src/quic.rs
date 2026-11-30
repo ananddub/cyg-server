@@ -63,6 +63,8 @@ pub struct QuicEngine {
     partial: FxHashMap<(ConnectionHandle, StreamId), BytesMut>,
     outbox: VecDeque<(SocketAddr, Bytes)>,
     tx_buf: Vec<u8>,
+    /// Reused by [`QuicEngine::tick`] so a tick allocates nothing for the handle list.
+    handle_scratch: Vec<ConnectionHandle>,
 }
 
 impl QuicEngine {
@@ -84,6 +86,7 @@ impl QuicEngine {
             partial: FxHashMap::default(),
             outbox: VecDeque::new(),
             tx_buf: Vec::with_capacity(2048),
+            handle_scratch: Vec::new(),
         }
     }
 
@@ -98,8 +101,8 @@ impl QuicEngine {
 
         match self.endpoint.handle(now, remote, None, None, data, &mut self.tx_buf) {
             Some(DatagramEvent::NewConnection(incoming)) => {
-                let mut buf = Vec::new();
-                match self.endpoint.accept(incoming, now, &mut buf, None) {
+                self.tx_buf.clear();
+                match self.endpoint.accept(incoming, now, &mut self.tx_buf, None) {
                     Ok((handle, conn)) => {
                         self.connections.insert(handle, conn);
                         // `Connected` is reported once the handshake completes.
@@ -107,7 +110,7 @@ impl QuicEngine {
                     }
                     Err(err) => {
                         if let Some(transmit) = err.response {
-                            let payload = Bytes::copy_from_slice(&buf[..transmit.size]);
+                            let payload = Bytes::copy_from_slice(&self.tx_buf[..transmit.size]);
                             self.outbox.push_back((transmit.destination, payload));
                         }
                     }
@@ -134,8 +137,10 @@ impl QuicEngine {
     /// Call this regularly, including after any `send_*` call.
     pub fn tick(&mut self, now: Instant) -> Vec<QuicEvent> {
         let mut events = Vec::new();
-        let handles: Vec<ConnectionHandle> = self.connections.keys().copied().collect();
-        for handle in handles {
+        let mut handles = std::mem::take(&mut self.handle_scratch);
+        handles.clear();
+        handles.extend(self.connections.keys().copied());
+        for &handle in &handles {
             if let Some(conn) = self.connections.get_mut(&handle)
                 && conn.poll_timeout().is_some_and(|deadline| deadline <= now)
             {
@@ -143,6 +148,7 @@ impl QuicEngine {
             }
             self.drain_conn_events(handle, now, &mut events);
         }
+        self.handle_scratch = handles;
         events
     }
 

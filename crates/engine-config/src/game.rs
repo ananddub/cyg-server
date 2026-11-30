@@ -12,9 +12,7 @@ use crate::backend_ws::BackendWsConfig;
 use crate::control::ControlConfig;
 use crate::lifecycle::LifecycleConfig;
 use crate::limits::LimitsConfig;
-use crate::maps::BootMaps;
 use crate::netcode::NetcodeConfig;
-use crate::security::Rotation;
 use crate::tls::TlsConfig;
 use crate::transports::TransportsConfig;
 use crate::watchdog::WatchdogConfig;
@@ -119,15 +117,6 @@ pub struct GameConfig {
     /// Guest linear-memory cap in MiB when `wasm_pooling` is enabled.
     #[default = 16]
     pub wasm_max_memory_mb: u32,
-    /// Phase staggering slots to spread room ticks evenly across the interval (1 = off).
-    #[default = 1]
-    pub tick_stagger: u32,
-    /// Batch incoming player inputs per tick before `on_tick`.
-    #[default = true]
-    pub input_coalesce: bool,
-    /// Re-deliver last input frame if a connected peer skips a tick.
-    #[default = false]
-    pub idle_input_hold: bool,
     /// Seat ticket HMAC signing secret.
     #[default(DEV_SEAT_SECRET.to_string())]
     pub seat_secret: String,
@@ -151,8 +140,6 @@ pub struct GameConfig {
     pub netcode: NetcodeConfig,
     pub features: FeaturesConfig,
     pub control: ControlConfig,
-    pub maps: BootMaps,
-    pub rotation: Rotation,
     pub rooms: BTreeMap<String, RoomVariantDef>,
 }
 
@@ -184,7 +171,6 @@ impl GameConfig {
         self.max_rooms = self.max_rooms.clamp(1, 100_000);
         self.max_messages_per_second = self.max_messages_per_second.clamp(10, 10_000);
         self.wasm_max_memory_mb = self.wasm_max_memory_mb.clamp(1, 4096);
-        self.tick_stagger = self.tick_stagger.clamp(1, 64);
 
         self.transports.clamp();
         self.watchdog.clamp();

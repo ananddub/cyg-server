@@ -8,8 +8,16 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 
 use engine_sdk::{
     AutoSync, Client, Deserialize, MapTracker, Pod, Private, PrivateMap, RoomClock, RoomContext,
-    Serialize, StateSync, StateTracker, Zeroable,
+    Serialize, StateSync, StateTracker, StateView, Zeroable,
 };
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, StateSync)]
+#[sync(view_entity)]
+pub struct SecretDhatHero {
+    pub hp: i32,
+    #[sync(unreliable)]
+    pub x: f32,
+}
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, StateSync)]
 pub struct DhatHero {
@@ -104,6 +112,23 @@ fn dhat_zero_alloc_engine_sdk_hot_paths() {
     room.hands.get_mut(c1).unwrap().hp = 11;
     room.sync_all(&ctx);
 
+    // 1c. Setup secret MapTracker<SecretDhatHero> + StateView (16 entities, 4 clients)
+    let mut secret_map = MapTracker::<SecretDhatHero>::new();
+    let mut secret_view = StateView::new();
+    for id in 0..16i32 {
+        secret_map.insert(id, SecretDhatHero { hp: 100, x: id as f32 });
+    }
+    for pid in 1..=4i32 {
+        for id in 0..8i32 {
+            secret_view.show(Client::new(pid), id + pid);
+        }
+    }
+    assert!(secret_map.flush_with_view(&net, &mut secret_view));
+    for id in 0..16i32 {
+        secret_map.get_mut(id).unwrap().x += 1.0;
+    }
+    assert!(secret_map.flush_with_view(&net, &mut secret_view));
+
     // 2. Setup RoomClock with 4 interval timers
     let mut clock_hits = 0u64;
     let mut clock = RoomClock::<u64>::new();
@@ -143,6 +168,12 @@ fn dhat_zero_alloc_engine_sdk_hot_paths() {
         *room.hero.state.secret_mana = tick;
         room.hands.get_mut(c1).unwrap().hp = tick;
         room.sync_all(&ctx);
+
+        // Mutate secret MapTracker + flush_with_view (zero-alloc steady state)
+        for id in 0..16i32 {
+            secret_map.get_mut(id).unwrap().x = tick as f32 + id as f32;
+        }
+        assert!(secret_map.flush_with_view(&net, &mut secret_view));
 
         // Advance RoomClock (fires intervals every 1000..4000ms across 160,000ms)
         clock.tick(&mut clock_hits, &ctx, 16.0);

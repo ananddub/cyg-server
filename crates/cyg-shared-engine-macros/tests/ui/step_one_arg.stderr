@@ -1,0 +1,5 @@
+error: #[predict_step] function must take `(state: &mut State, input: &Input)` or `(state: &mut State, input: &Input, world: &World)`
+ --> tests/ui/step_one_arg.rs:3:20
+  |
+3 | #[predict_step] fn step(s: &mut u8) {}
+  |                    ^^^^

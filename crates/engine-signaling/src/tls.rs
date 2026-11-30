@@ -1,14 +1,15 @@
 //! A TLS listener for the HTTP API and signaling.
 
-use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::connect_info::Connected;
 use axum::serve::{IncomingStream, Listener};
 use engine_config::LimitsConfig;
+use parking_lot::Mutex;
+use rustc_hash::FxHashMap;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::AbortHandle;
@@ -54,14 +55,14 @@ impl Drop for TlsListener {
     }
 }
 
-type Pending = Arc<Mutex<HashMap<IpAddr, u32>>>;
+type Pending = Arc<Mutex<FxHashMap<IpAddr, u32>>>;
 
 /// An address's share of the handshakes, given back when dropped.
 struct Share(Pending, IpAddr);
 
 impl Share {
     fn take(pending: &Pending, address: IpAddr, limit: u32) -> Option<Self> {
-        let mut held = pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = pending.lock();
         let count = held.entry(address).or_default();
         if *count >= limit {
             return None;
@@ -73,7 +74,7 @@ impl Share {
 
 impl Drop for Share {
     fn drop(&mut self) {
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.0.lock();
         if let Some(count) = held.get_mut(&self.1) {
             *count -= 1;
             if *count == 0 {
@@ -164,17 +165,17 @@ mod tls_tests {
         let s1 = Share::take(&pending, ip, 2).expect("first share");
         let s2 = Share::take(&pending, ip, 2).expect("second share");
         assert!(Share::take(&pending, ip, 2).is_none(), "limit 2 reached");
-        assert_eq!(*pending.lock().unwrap().get(&ip).unwrap(), 2);
+        assert_eq!(*pending.lock().get(&ip).unwrap(), 2);
 
         drop(s1);
-        assert_eq!(*pending.lock().unwrap().get(&ip).unwrap(), 1);
+        assert_eq!(*pending.lock().get(&ip).unwrap(), 1);
         // Dropping s1 frees 1 slot without removing the map entry
         let s3 = Share::take(&pending, ip, 2).expect("slot freed");
         assert!(Share::take(&pending, ip, 2).is_none());
 
         drop(s2);
         drop(s3);
-        assert!(!pending.lock().unwrap().contains_key(&ip), "map entry cleaned at 0");
+        assert!(!pending.lock().contains_key(&ip), "map entry cleaned at 0");
     }
 
     #[test]

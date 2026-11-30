@@ -1,5 +1,6 @@
 //! Reading the synced state.
 
+use cyg_wire::WriteExt;
 use smallvec::SmallVec;
 
 use super::{ClientState, Collection, EntityValue, write_str};
@@ -34,8 +35,8 @@ impl ClientState {
             .filter_map(|(id, value)| Some((self.fields.get(id)?.name.as_str(), value)))
             .collect();
         let mut out = Vec::new();
-        out.extend_from_slice(&(named.len() as u16).to_le_bytes());
-        for (name, value) in named {
+        let count = out.put_count_u16(named.len());
+        for (name, value) in named.into_iter().take(count) {
             write_str(&mut out, name);
             value.write(&mut out);
         }
@@ -50,7 +51,7 @@ impl ClientState {
         match self.collections.get(&id)? {
             Collection::Map(map) => {
                 out.push(1);
-                out.extend_from_slice(&(map.len() as u32).to_le_bytes());
+                out.put_num(map.len() as u32);
                 for (key, value) in map {
                     write_str(&mut out, key);
                     value.write(&mut out);
@@ -58,7 +59,7 @@ impl ClientState {
             }
             Collection::Array(items) => {
                 out.push(2);
-                out.extend_from_slice(&(items.len() as u32).to_le_bytes());
+                out.put_num(items.len() as u32);
                 for item in items {
                     match item {
                         Some(value) => value.write(&mut out),

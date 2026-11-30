@@ -80,6 +80,8 @@ pub struct HostState {
     pub tick_seconds: f32,
     /// The server's monotonic clock at the current tick, for stamping state.
     pub server_ms: u32,
+    /// Close every guest-produced `TAG_STATE` frame with `OP_TIME` (default on).
+    pub stamp_state: bool,
     pub clock_ms: f64,
     pub rng: RoomRng,
     pub rewind: Option<RewindManager>,
@@ -207,6 +209,7 @@ impl HostState {
             tick: 0,
             tick_seconds: 1.0 / 60.0,
             server_ms: 0,
+            stamp_state: true,
             clock_ms: 0.0,
             rng: RoomRng::from_u64(seed),
             rewind: features

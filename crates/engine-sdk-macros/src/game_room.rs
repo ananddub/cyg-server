@@ -148,22 +148,14 @@ pub fn expand(attr_tokens: TokenStream, item_tokens: TokenStream) -> TokenStream
     let meta_exports = if meta.filter_by.is_empty() && meta.sort_by.is_empty() && meta.max_clients.is_none() {
         quote! {}
     } else {
-        let enc_list = |items: &[String]| -> String {
-            items
-                .iter()
-                .map(|s| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")))
-                .collect::<Vec<_>>()
-                .join(",")
-        };
-        let max_part = meta
-            .max_clients
-            .map(|n| format!(",\"max_clients\":{n}"))
-            .unwrap_or_default();
-        let json = format!(
-            "{{\"filter_by\":[{}],\"sort_by\":[{}]{max_part}}}",
-            enc_list(&meta.filter_by),
-            enc_list(&meta.sort_by),
-        );
+        let mut pairs = vec![
+            ("filter_by", serde_json::json!(meta.filter_by)),
+            ("sort_by", serde_json::json!(meta.sort_by)),
+        ];
+        if let Some(n) = meta.max_clients {
+            pairs.push(("max_clients", serde_json::json!(n)));
+        }
+        let json = cyg_macro_support::schema::json_object(&pairs);
         let bytes = json.as_bytes();
         let len = bytes.len() as i32;
         let byte_lit = proc_macro2::Literal::byte_string(bytes);

@@ -1,22 +1,24 @@
 //! Shared wire codecs (`[u16 opcode_le][payload]`, `postcard`, `serde_json`, `bytemuck`)
 //! compatible with `engine-sdk`'s `CygInput` / `CygMessage` frames.
 
+use cyg_wire::{Reader, bytes::BufMut};
 use serde::{Serialize, de::DeserializeOwned};
 
 /// Encode a tagged binary command (`[u16 opcode_le][payload]`), matching `CygInput` framing.
 #[must_use]
 pub fn encode_tagged_command(opcode: u16, payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(2 + payload.len());
-    out.extend_from_slice(&opcode.to_le_bytes());
-    out.extend_from_slice(payload);
+    out.put_u16_le(opcode);
+    out.put_slice(payload);
     out
 }
 
 /// Decode a tagged binary command (`[u16 opcode_le][payload]`).
 #[must_use]
 pub fn decode_tagged_command(bytes: &[u8]) -> Option<(u16, &[u8])> {
-    let header: [u8; 2] = bytes.get(..2)?.try_into().ok()?;
-    Some((u16::from_le_bytes(header), &bytes[2..]))
+    let mut r = Reader::new(bytes);
+    let opcode = r.u16()?;
+    Some((opcode, r.rest()))
 }
 
 /// Serialize a shared struct/enum to compact `postcard` bytes.

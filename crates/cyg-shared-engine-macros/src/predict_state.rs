@@ -34,11 +34,7 @@ pub fn expand(input: TokenStream) -> TokenStream {
 
     for (idx, (f, _)) in named.fields.iter().enumerate() {
         let ty_tokens = &f.ty;
-        let compact: String = quote!(#ty_tokens)
-            .to_string()
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
+        let compact = cyg_macro_support::type_key(&quote!(#ty_tokens));
         if compact != "f32" {
             return Error::new_at_tokens(
                 &f.ty,

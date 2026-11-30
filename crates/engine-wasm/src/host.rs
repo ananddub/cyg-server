@@ -12,7 +12,10 @@ use crate::state::{
     HostState, MAX_FIELD_STRING, MAX_GUEST_READ, MAX_PENDING_REQUESTS, MAX_PENDING_WEBHOOKS,
     MAX_RECONNECT_SECONDS, MAX_WEBHOOK_DATA, MAX_WEBHOOK_EVENT, OutboundDelta,
 };
-use crate::sync::{EntityVal, MAX_MAP_KEY, stamp_state};
+use crate::sync::{EntityVal, MAX_MAP_KEY, STAMP_LEN, stamp_state};
+use cyg_wire::WriteExt;
+use cyg_wire::bytes::BufMut;
+use cyg_wire::Reader;
 
 use engine_constants::wasm::{
     ENV_MODULE as ENV, MAX_BACKEND_DATA, MAX_BACKEND_EVENT, MAX_METADATA_BYTES, MAX_NAV_CELLS,
@@ -133,30 +136,34 @@ fn write_guest_text(
 }
 
 fn push_msg(host: &mut HostState, target_player: Option<i32>, kind: &[u8], data: &[u8]) {
-    let k_len = kind.len().min(u16::MAX as usize) as u16;
-    let mut out = Vec::with_capacity(3 + k_len as usize + data.len());
-    out.push(tag::MESSAGE);
-    out.extend_from_slice(&k_len.to_le_bytes());
-    out.extend_from_slice(&kind[..k_len as usize]);
-    out.extend_from_slice(data);
+    let out = cyg_wire::named_message(tag::MESSAGE, kind, data);
     host.push_delta(OutboundDelta::to_player(target_player, true, out));
 }
 
 fn push_msg_except(host: &mut HostState, except_player: i32, kind: &[u8], data: &[u8]) {
-    let k_len = kind.len().min(u16::MAX as usize) as u16;
-    let mut out = Vec::with_capacity(3 + k_len as usize + data.len());
-    out.push(tag::MESSAGE);
-    out.extend_from_slice(&k_len.to_le_bytes());
-    out.extend_from_slice(&kind[..k_len as usize]);
-    out.extend_from_slice(data);
+    let out = cyg_wire::named_message(tag::MESSAGE, kind, data);
     host.push_delta(OutboundDelta::except_player(except_player, true, out));
 }
 
 fn push_state(host: &mut HostState, reliable: bool, data: &[u8]) {
-    let mut out = Vec::with_capacity(1 + data.len());
-    out.push(tag::STATE);
-    out.extend_from_slice(data);
+    let mut out = Vec::with_capacity(1 + data.len() + STAMP_LEN);
+    out.put_u8(tag::STATE);
+    out.put_slice(data);
+    if host.stamp_state {
+        stamp_state(&mut out, host.tick, host.server_ms);
+    }
     host.push_delta(OutboundDelta::to_player(None, reliable, out));
+}
+
+/// Copy a guest frame, closing a `TAG_STATE` one with the server time.
+fn stamped_frame(host: &HostState, data: &[u8]) -> Vec<u8> {
+    let stamp = host.stamp_state && data.first() == Some(&tag::STATE);
+    let mut out = Vec::with_capacity(data.len() + if stamp { STAMP_LEN } else { 0 });
+    out.put_slice(data);
+    if stamp {
+        stamp_state(&mut out, host.tick, host.server_ms);
+    }
+    out
 }
 
 /// `flags` of the field setters: bit 0 reliable, bit 1 view-only.
@@ -175,14 +182,11 @@ fn add_wall(host: &mut HostState, shape: Shape, position: Vec3, rotation: Quat) 
 /// `[entity i32][part i32][distance f32][x f32][y f32][z f32]`.
 fn hit_record(hit: &RayHit) -> [u8; 24] {
     let mut bytes = [0u8; 24];
-    bytes[0..4].copy_from_slice(&(hit.entity.0 as i32).to_le_bytes());
-    bytes[4..8].copy_from_slice(&hit.part.to_le_bytes());
-    for (at, value) in [hit.distance, hit.point.x, hit.point.y, hit.point.z]
-        .into_iter()
-        .enumerate()
-    {
-        bytes[8 + at * 4..12 + at * 4].copy_from_slice(&value.to_le_bytes());
-    }
+    let mut out = &mut bytes[..];
+    out.put_i32_le(hit.entity.0 as i32);
+    out.put_i32_le(hit.part);
+    out.put_f32_le(hit.distance);
+    out.put_vec3(hit.point.x, hit.point.y, hit.point.z);
     bytes
 }
 
@@ -199,27 +203,20 @@ fn element(
     len: i32,
 ) -> Option<EntityVal> {
     let bytes = read_guest(caller, ptr, len)?;
-    let word = || bytes.get(..4).and_then(|b| b.try_into().ok());
-    let qword = || bytes.get(..8).and_then(|b| b.try_into().ok());
-    let f32_at = |off: usize| {
-        bytes
-            .get(off..off + 4)
-            .and_then(|b| b.try_into().ok())
-            .map(f32::from_le_bytes)
-    };
+    let mut r = Reader(&bytes);
     Some(match u8::try_from(value_kind).ok()? {
-        kind::I32 => EntityVal::I32(i32::from_le_bytes(word()?)),
-        kind::F32 => EntityVal::F32(f32::from_le_bytes(word()?)),
-        kind::BOOL => EntityVal::Bool(*bytes.first()? != 0),
+        kind::I32 => EntityVal::I32(r.i32()?),
+        kind::F32 => EntityVal::F32(r.f32()?),
+        kind::BOOL => EntityVal::Bool(r.u8()? != 0),
         kind::STR if bytes.len() <= MAX_FIELD_STRING => {
             EntityVal::Str(String::from_utf8_lossy(&bytes).into())
         }
-        kind::REF => EntityVal::Ref(i32::from_le_bytes(word()?)),
-        kind::I64 => EntityVal::I64(i64::from_le_bytes(qword()?)),
-        kind::U64 => EntityVal::U64(u64::from_le_bytes(qword()?)),
-        kind::F64 => EntityVal::F64(f64::from_le_bytes(qword()?)),
-        kind::VEC2 => EntityVal::Vec2([f32_at(0)?, f32_at(4)?]),
-        kind::VEC3 => EntityVal::Vec3([f32_at(0)?, f32_at(4)?, f32_at(8)?]),
+        kind::REF => EntityVal::Ref(r.i32()?),
+        kind::I64 => EntityVal::I64(r.i64()?),
+        kind::U64 => EntityVal::U64(r.u64()?),
+        kind::F64 => EntityVal::F64(r.f64()?),
+        kind::VEC2 => EntityVal::Vec2(r.vec2()?),
+        kind::VEC3 => EntityVal::Vec3(r.vec3()?),
         _ => return None,
     })
 }
@@ -271,10 +268,11 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         "host_send_to",
         |mut caller: Caller<'_, HostState>, player_id: i32, reliable: i32, ptr: i32, len: i32| {
             if let Some((data, host)) = read_guest_with_store(&mut caller, ptr, len) {
+                let out = stamped_frame(host, data);
                 host.push_delta(OutboundDelta::to_player(
                     Some(player_id),
                     reliable != 0,
-                    data.to_vec(),
+                    out,
                 ));
             }
         },
@@ -285,11 +283,8 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         "host_broadcast",
         |mut caller: Caller<'_, HostState>, reliable: i32, ptr: i32, len: i32| {
             if let Some((data, host)) = read_guest_with_store(&mut caller, ptr, len) {
-                host.push_delta(OutboundDelta::to_player(
-                    None,
-                    reliable != 0,
-                    data.to_vec(),
-                ));
+                let out = stamped_frame(host, data);
+                host.push_delta(OutboundDelta::to_player(None, reliable != 0, out));
             }
         },
     )?;
@@ -384,6 +379,14 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
 
     linker.func_wrap(
         ENV,
+        "host_set_state_stamp",
+        |mut caller: Caller<'_, HostState>, on: i32| {
+            caller.data_mut().stamp_state = on != 0;
+        },
+    )?;
+
+    linker.func_wrap(
+        ENV,
         "host_sync_timed",
         |mut caller: Caller<'_, HostState>,
          player_id: i32,
@@ -394,10 +397,10 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
          len: i32| {
             if let Some((data, host)) = read_guest_with_store(&mut caller, ptr, len) {
                 let mut out = Vec::with_capacity(9 + data.len());
-                out.push(tag::STATE_TIMED);
-                out.extend_from_slice(&s_now_ms.to_le_bytes());
-                out.extend_from_slice(&input_seq.to_le_bytes());
-                out.extend_from_slice(data);
+                out.put_u8(tag::STATE_TIMED);
+                out.put_u32_le(s_now_ms);
+                out.put_u32_le(input_seq);
+                out.put_slice(data);
                 host.push_delta(OutboundDelta::to_player(
                     (player_id >= 0).then_some(player_id),
                     reliable != 0,
@@ -418,11 +421,11 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
             if let Some((fields, host)) = read_guest_with_store(&mut caller, ptr, len) {
                 let f_len = fields.len().min(u16::MAX as usize) as u16;
                 let mut out = Vec::with_capacity(8 + f_len as usize);
-                out.push(tag::STATE);
-                out.push(op::UPSERT);
-                out.extend_from_slice(&entity_id.to_le_bytes());
-                out.extend_from_slice(&f_len.to_le_bytes());
-                out.extend_from_slice(&fields[..f_len as usize]);
+                out.put_u8(tag::STATE);
+                out.put_u8(op::UPSERT);
+                out.put_i32_le(entity_id);
+                out.put_u16_le(f_len);
+                out.put_slice(&fields[..f_len as usize]);
                 host.push_delta(OutboundDelta::to_player(None, reliable != 0, out));
             }
         },
@@ -1059,8 +1062,9 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
             };
             let mut bytes = [0u8; 8];
             let entity_id = hit.entity_id.map_or(-1, |id| id as i32);
-            bytes[0..4].copy_from_slice(&entity_id.to_le_bytes());
-            bytes[4..8].copy_from_slice(&hit.toi.to_le_bytes());
+            let mut out = &mut bytes[..];
+            out.put_i32_le(entity_id);
+            out.put_f32_le(hit.toi);
             i32::from(write_guest(&mut caller, out_ptr, &bytes))
         },
     )?;
@@ -1086,8 +1090,9 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
             };
             let mut bytes = [0u8; 8];
             let entity_id = hit.entity_id.map_or(-1, |id| id as i32);
-            bytes[0..4].copy_from_slice(&entity_id.to_le_bytes());
-            bytes[4..8].copy_from_slice(&hit.toi.to_le_bytes());
+            let mut out = &mut bytes[..];
+            out.put_i32_le(entity_id);
+            out.put_f32_le(hit.toi);
             i32::from(write_guest(&mut caller, out_ptr, &bytes))
         },
     )?;
@@ -1105,8 +1110,7 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
                 return 0;
             };
             let mut bytes = [0u8; 8];
-            bytes[0..4].copy_from_slice(&pos.x.to_le_bytes());
-            bytes[4..8].copy_from_slice(&pos.y.to_le_bytes());
+            (&mut bytes[..]).put_vec2(pos.x, pos.y);
             i32::from(write_guest(&mut caller, out_ptr, &bytes))
         },
     )?;
@@ -1124,9 +1128,7 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
                 return 0;
             };
             let mut bytes = [0u8; 12];
-            bytes[0..4].copy_from_slice(&pos.x.to_le_bytes());
-            bytes[4..8].copy_from_slice(&pos.y.to_le_bytes());
-            bytes[8..12].copy_from_slice(&pos.z.to_le_bytes());
+            (&mut bytes[..]).put_vec3(pos.x, pos.y, pos.z);
             i32::from(write_guest(&mut caller, out_ptr, &bytes))
         },
     )?;
@@ -1460,7 +1462,7 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
                 return 0;
             };
             let mut bytes = [0u8; 28];
-            bytes[0..4].copy_from_slice(&i32::to_le_bytes(kind));
+            bytes[..4].copy_from_slice(&i32::to_le_bytes(kind));
             bytes[4..].copy_from_slice(&hit_record(&hit));
             if write_guest(&mut caller, out_ptr, &bytes) {
                 kind
@@ -1605,9 +1607,7 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
                 return 0;
             };
             let mut bytes = [0u8; 12];
-            bytes[0..4].copy_from_slice(&snap.pos.x.to_le_bytes());
-            bytes[4..8].copy_from_slice(&snap.pos.y.to_le_bytes());
-            bytes[8..12].copy_from_slice(&snap.pos.z.to_le_bytes());
+            (&mut bytes[..]).put_vec3(snap.pos.x, snap.pos.y, snap.pos.z);
             i32::from(write_guest(&mut caller, out_ptr, &bytes))
         },
     )?;
@@ -1634,9 +1634,7 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
                 return 0;
             };
             let mut bytes = [0u8; 12];
-            bytes[0..4].copy_from_slice(&snap.pos.x.to_le_bytes());
-            bytes[4..8].copy_from_slice(&snap.pos.y.to_le_bytes());
-            bytes[8..12].copy_from_slice(&snap.pos.z.to_le_bytes());
+            (&mut bytes[..]).put_vec3(snap.pos.x, snap.pos.y, snap.pos.z);
             i32::from(write_guest(&mut caller, out_ptr, &bytes))
         },
     )?;

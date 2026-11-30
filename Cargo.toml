@@ -23,6 +23,8 @@ members = [
     "crates/cyg-web",
     "crates/cyg-shared-engine",
     "crates/cyg-shared-engine-macros",
+    "crates/cyg-wire",
+    "crates/cyg-macro-support",
     "crates/cyg-loadtest",
     "crates/cyg-bench",
 ]
@@ -38,6 +40,22 @@ clap = { version = "4", features = ["derive"] }
 derive_more = { version = "2", features = ["from", "into", "display", "deref", "add"] }
 smart-default = "0.7"
 strum = { version = "0.26", features = ["derive"] }
+bolero = "0.13"
+bytemuck = { version = "1", features = ["derive"] }
+bytes = "1.10"
+dhat = "0.3"
+glam = "0.32"
+postcard = { version = "1", features = ["alloc"] }
+proc-macro2 = "1"
+proptest = "1"
+quote = "1"
+rustc-hash = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+smallvec = "1"
+smol_str = "0.3"
+venial = "0.6"
+zerocopy = { version = "0.8", features = ["derive"] }
 
 [package]
 name = "cyg-server"

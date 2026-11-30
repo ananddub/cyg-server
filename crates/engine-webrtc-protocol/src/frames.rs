@@ -121,8 +121,7 @@ impl AckFrame {
         bytemuck::bytes_of(self)
     }
 
-    /// Decode from a wire buffer. Uses `pod_read_unaligned` for safety on
-    
+    /// Decode from a wire buffer (unaligned-safe).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ProtocolError> {
         if bytes.len() < Self::SIZE {
             return Err(ProtocolError::TruncatedFrame {
@@ -164,8 +163,7 @@ impl ChecksumFrame {
         bytemuck::bytes_of(self)
     }
 
-    /// Decode from a wire buffer. Uses `pod_read_unaligned` for safety on
-    
+    /// Decode from a wire buffer (unaligned-safe).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ProtocolError> {
         if bytes.len() < Self::SIZE {
             return Err(ProtocolError::TruncatedFrame {

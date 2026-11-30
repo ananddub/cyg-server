@@ -1,0 +1,5 @@
+error: PredictInput does not support field type `Foo`
+ --> tests/ui/input_unsupported_type.rs:3:39
+  |
+3 | #[derive(PredictInput)] struct I { s: Foo }
+  |                                       ^^^

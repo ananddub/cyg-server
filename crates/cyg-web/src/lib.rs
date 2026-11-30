@@ -1,15 +1,18 @@
 //! `wasm-bindgen` browser & Node Web SDK wrapping `cyg-client`.
 
 mod client;
+mod js;
 mod lobby;
 mod msg;
 mod room;
+mod rules;
 mod state;
+mod world;
 
-pub use client::Client;
+pub use client::{Client, seat_ws_url};
 pub use lobby::Lobby;
 pub use room::Room;
-pub use state::{EntityView, Prediction, RoomState};
+pub use state::{CollectionView, EntityView, Prediction, RoomState};
 
 #[inline]
 pub(crate) fn now_ms() -> f64 {

@@ -21,7 +21,7 @@ Lock-free internal communication bus connecting the pinned simulation loop, netw
 | [`src/clock.rs`](src/clock.rs) | Monotonic nanosecond clock (`mono_ns`) backed by `quanta`. |
 | [`src/bus/channel.rs`](src/bus/channel.rs) | Bounded lock-free channel abstractions (`Channel`, `RingChannel`, `SpscChannel`). |
 | [`src/bus/global.rs`](src/bus/global.rs) | Re-exports channel capacity & backpressure bounds from `engine_constants::bus`. |
-| [`src/bus/init.rs`](src/bus/init.rs) | `Bus` struct wiring all bidirectional queues (commands, deltas, webhooks, seats, stats, voice). |
+| [`src/bus/init.rs`](src/bus/init.rs) | `Bus` struct wiring all bidirectional queues (commands, deltas, webhooks, backend, voice). |
 | [`src/bus/implement.rs`](src/bus/implement.rs) | Non-blocking send/drain helpers (`send_delta`, `try_recv`, shedding logic). |
 | [`src/init/frames.rs`](src/init/frames.rs) | Wire frame types (`InputMsg`, `OutFrame`, `Via`, `FrameKind`, `MAX_INPUT_BYTES`). |
 | [`src/init/msg.rs`](src/init/msg.rs) | Internal control messages (`RoomPhase`, `WebhookRequest`, `WebhookReply`, `VoiceCommand`, etc.). |

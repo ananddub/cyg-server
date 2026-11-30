@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, PoisonError};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
@@ -86,7 +87,7 @@ impl AddressLimiter {
         let Some(address) = self.limits.counted_address(address).filter(|_| rate > 0) else {
             return true;
         };
-        let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut buckets = self.buckets.lock();
         if buckets.len() >= MAX_TRACKED_ADDRESSES && !buckets.contains_key(&address) {
             // A full bucket remembers nothing worth keeping.
             buckets.retain(|_, bucket| {
@@ -137,7 +138,7 @@ impl MatchmakeState {
             let Some(ev) = public_event(ev, &listed) else {
                 return;
             };
-            let mut log = log.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut log = log.lock();
             log.last_seq += 1;
             let seq = log.last_seq;
             if log.events.len() >= LOBBY_HISTORY {
@@ -221,7 +222,6 @@ impl MatchmakeState {
     fn may_create(&self) -> bool {
         self.create_limit
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
             .try_take()
     }
 }
@@ -299,7 +299,7 @@ pub(crate) fn public_event(
     ev: RoomEvent,
     listed: &Mutex<HashSet<String>>,
 ) -> Option<RoomEvent> {
-    let mut listed = listed.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut listed = listed.lock();
     match &ev {
         RoomEvent::Created(s) | RoomEvent::Updated(s) => {
             if s.is_listed() {
@@ -514,7 +514,7 @@ impl MatchmakeState {
         let _guard = self
             .matching
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+            ;
         match method {
             "joinOrCreate" => match self.join_existing(name, &options, &data, now_ms) {
                 Some(seat) => Ok(seat),
@@ -640,7 +640,6 @@ async fn lobby_poll_event(
         let missed = st
             .lobby_log
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
             .events
             .iter()
             .find(|(seq, _)| *seq > since)
@@ -735,4 +734,73 @@ pub fn matchmake_router(state: MatchmakeState) -> Router {
         // Outermost, so refusals are readable by browsers too.
         .layer(middleware::from_fn_with_state(origins, cors))
         .with_state(state)
+}
+
+#[cfg(test)]
+mod lobby_unit_tests {
+    use super::*;
+    use engine_manager::{RoomListingMeta, RoomSummary};
+
+    fn summary(id: &str, private: bool, unlisted: bool) -> RoomSummary {
+        RoomSummary {
+            id: id.into(),
+            variant: "arena".into(),
+            connected: 1,
+            max_clients: 4,
+            locked: false,
+            created_ms: 0,
+            listing: RoomListingMeta {
+                metadata: None,
+                private,
+                unlisted,
+            },
+        }
+    }
+
+    #[test]
+    fn listed_room_passes_and_is_tracked() {
+        let set = Mutex::default();
+        let ev = public_event(RoomEvent::Created(summary("a", false, false)), &set);
+        assert!(matches!(ev, Some(RoomEvent::Created(_))));
+        assert!(set.lock().contains("a"));
+    }
+
+    #[test]
+    fn hidden_room_never_leaks() {
+        let set = Mutex::default();
+        assert!(public_event(RoomEvent::Created(summary("p", true, false)), &set).is_none());
+        assert!(public_event(RoomEvent::Updated(summary("u", false, true)), &set).is_none());
+        assert!(public_event(RoomEvent::Removed("p".into()), &set).is_none());
+        assert!(set.lock().is_empty());
+    }
+
+    #[test]
+    fn room_turning_private_is_reported_removed_once() {
+        let set = Mutex::default();
+        public_event(RoomEvent::Created(summary("a", false, false)), &set);
+        let ev = public_event(RoomEvent::Updated(summary("a", true, false)), &set);
+        assert!(matches!(ev, Some(RoomEvent::Removed(id)) if id == "a"));
+        assert!(public_event(RoomEvent::Updated(summary("a", true, false)), &set).is_none());
+    }
+
+    #[test]
+    fn removal_of_listed_room_forwards_then_forgets() {
+        let set = Mutex::default();
+        public_event(RoomEvent::Created(summary("a", false, false)), &set);
+        assert!(matches!(
+            public_event(RoomEvent::Removed("a".into()), &set),
+            Some(RoomEvent::Removed(_))
+        ));
+        assert!(public_event(RoomEvent::Removed("a".into()), &set).is_none());
+    }
+
+    #[test]
+    fn options_empty_object_and_errors() {
+        assert!(parse_options(b"").unwrap().is_empty());
+        assert_eq!(parse_options(b"{\"a\":1}").unwrap().len(), 1);
+        assert_eq!(parse_options(b"[1]").unwrap_err().0, StatusCode::BAD_REQUEST);
+        assert_eq!(parse_options(b"nope").unwrap_err().0, StatusCode::BAD_REQUEST);
+        let big = vec![b' '; MAX_OPTIONS_BYTES + 1];
+        assert_eq!(parse_options(&big).unwrap_err().0, StatusCode::PAYLOAD_TOO_LARGE);
+    }
 }

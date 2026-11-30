@@ -5,6 +5,9 @@
 //! operations, each `[op u8][node id i32 LE][operands]`, with values written as
 //! `[kind u8][value]`.
 
+use cyg_wire::bytes::BufMut;
+use cyg_wire::{Reader, WriteExt};
+
 /// First byte of a server payload.
 pub mod tag {
     /// State operation stream.
@@ -41,22 +44,20 @@ pub fn encode_auth_error(code: i32, message: &str) -> Vec<u8> {
         &message.as_bytes()[..end]
     };
     let mut out = Vec::with_capacity(1 + 4 + 2 + bytes.len());
-    out.push(tag::AUTH_ERROR);
-    out.extend_from_slice(&code.to_le_bytes());
-    out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
-    out.extend_from_slice(bytes);
+    out.put_u8(tag::AUTH_ERROR);
+    out.put_i32_le(code);
+    out.put_bytes_u16(bytes);
     out
 }
 
 /// Decode a [`tag::AUTH_ERROR`] payload (including its leading tag byte).
 pub fn decode_auth_error(body: &[u8]) -> Option<(i32, String)> {
-    if body.first().copied() != Some(tag::AUTH_ERROR) || body.len() < 7 {
+    let mut r = Reader::new(body);
+    if r.u8()? != tag::AUTH_ERROR {
         return None;
     }
-    let code = i32::from_le_bytes(body[1..5].try_into().ok()?);
-    let len = u16::from_le_bytes(body[5..7].try_into().ok()?) as usize;
-    let msg_bytes = body.get(7..7 + len)?;
-    Some((code, String::from_utf8_lossy(msg_bytes).into_owned()))
+    let code = r.i32()?;
+    Some((code, r.string_u16_lossy()?))
 }
 
 /// State operations and their operands (after the node id).

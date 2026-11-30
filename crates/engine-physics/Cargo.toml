@@ -7,18 +7,18 @@ description = "Rapier 2D & 3D authoritative physics, JSON map loader, raycasting
 
 [dependencies]
 bevy_ecs = { version = "0.15", default-features = false }
-bytemuck = { version = "1", features = ["derive"] }
+bytemuck.workspace = true
 engine-constants = { path = "../engine-constants" }
 engine-core = { path = "../engine-core" }
-glam = "0.32"
+glam.workspace = true
 rapier2d = "0.36"
 rapier3d = "0.36"
-rustc-hash = "2"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror = "2"
 
 [dev-dependencies]
-bolero = "0.13"
-dhat = "0.3"
-proptest = "1"
+bolero.workspace = true
+dhat.workspace = true
+proptest.workspace = true

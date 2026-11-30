@@ -12,10 +12,14 @@
 
 use std::cell::RefCell;
 
+use cyg_wire::WriteExt;
+
 #[doc(hidden)]
 pub struct StepScratch {
     pub vals: Vec<f32>,
     pub cmd: Vec<u8>,
+    /// The frozen world snapshot of a 3-argument step (see [`PredictWorld`]).
+    pub world: Vec<u8>,
 }
 
 impl StepScratch {
@@ -23,6 +27,7 @@ impl StepScratch {
         Self {
             vals: Vec::new(),
             cmd: Vec::new(),
+            world: Vec::new(),
         }
     }
 }
@@ -51,6 +56,15 @@ pub fn alloc_cmd_ptr(len: u32) -> *mut u8 {
 }
 
 #[doc(hidden)]
+pub fn alloc_world_ptr(len: u32) -> *mut u8 {
+    SCRATCH.with(|cell| {
+        let mut s = cell.borrow_mut();
+        s.world.resize(len as usize, 0);
+        s.world.as_mut_ptr()
+    })
+}
+
+#[doc(hidden)]
 pub fn run_step(
     vals_len: u32,
     cmd_len: u32,
@@ -59,7 +73,7 @@ pub fn run_step(
 ) {
     SCRATCH.with(|cell| {
         let mut s = cell.borrow_mut();
-        let StepScratch { vals, cmd } = &mut *s;
+        let StepScratch { vals, cmd, .. } = &mut *s;
         let vlen = (vals_len as usize).min(vals.len());
         let clen = (cmd_len as usize).min(cmd.len());
         step_fn(&mut vals[..vlen], &cmd[..clen], entity_id);
@@ -157,12 +171,190 @@ pub fn run_typed_step<S: PredictState, I: PredictInput>(
     });
 }
 
-/// Export `cyg_vals_buf`, `cyg_cmd_buf`, `cyg_predict_step`, and `cyg_fields`
-/// (`cyg_fields_ptr` / `cyg_fields_len`) from a standalone `cdylib` WASM crate so
-/// `room.predictWasm(...)` can invoke your Rust `step` directly in the browser.
+/// Read cursor over a world snapshot: the shared [`cyg_wire::Reader`] (little-endian,
+/// no allocation, `None` on truncation).
+pub type WorldReader<'a> = cyg_wire::Reader<'a>;
+
+/// A value of a world snapshot: a scalar, a struct deriving [`PredictWorld`], or the
+/// elements of a bounded `Vec`.
+pub trait WorldValue: Sized {
+    fn read(r: &mut WorldReader<'_>) -> Option<Self>;
+    fn write(&self, out: &mut Vec<u8>);
+    /// Append the JSON type descriptor: `"f32"` or `{"fields":[...]}`.
+    fn schema(out: &mut String);
+}
+
+macro_rules! world_scalar {
+    ($($ty:ty),+) => {$(
+        impl WorldValue for $ty {
+            #[inline]
+            fn read(r: &mut WorldReader<'_>) -> Option<Self> {
+                r.num::<$ty>()
+            }
+            #[inline]
+            fn write(&self, out: &mut Vec<u8>) {
+                out.put_num(*self);
+            }
+            fn schema(out: &mut String) {
+                out.push_str(concat!("\"", stringify!($ty), "\""));
+            }
+        }
+    )+};
+}
+world_scalar!(f32, f64, u8, u16, u32, u64, i8, i16, i32, i64);
+
+impl WorldValue for bool {
+    #[inline]
+    fn read(r: &mut WorldReader<'_>) -> Option<Self> {
+        r.bool()
+    }
+    #[inline]
+    fn write(&self, out: &mut Vec<u8>) {
+        out.put_bool(*self);
+    }
+    fn schema(out: &mut String) {
+        out.push_str("\"bool\"");
+    }
+}
+
+/// `u16 count` then `count` elements; more than `max` is a malformed snapshot.
+pub fn read_vec<T: WorldValue>(r: &mut WorldReader<'_>, max: usize) -> Option<Vec<T>> {
+    let count = r.u16()? as usize;
+    if count > max {
+        return None;
+    }
+    let mut out = Vec::with_capacity(count.min(256));
+    for _ in 0..count {
+        out.push(T::read(r)?);
+    }
+    Some(out)
+}
+
+/// The inverse of [`read_vec`]; elements past `max` are dropped.
+pub fn write_vec<T: WorldValue>(out: &mut Vec<u8>, items: &[T], max: usize) {
+    let n = out.put_count_u16(items.len().min(max));
+    for item in &items[..n] {
+        item.write(out);
+    }
+}
+
+/// The frozen, read-only context a 3-argument `#[predict_step]` sees: what the
+/// client captured when the input was issued, replayed bit-for-bit on every rollback.
+/// Usually derived with `#[derive(PredictWorld)]`.
+///
+/// ```
+/// use cyg_shared_engine::{PredictInput, PredictState, PredictWorld, predict_step};
+///
+/// #[derive(Default, PredictState)]
+/// struct Hero { x: f32 }
+/// #[derive(PredictInput)]
+/// enum Input { Step }
+/// #[derive(Default, PredictWorld)]
+/// struct World { wind: f32 }
+///
+/// #[predict_step]
+/// fn step(hero: &mut Hero, _: &Input, world: &World) { hero.x += world.wind; }
+/// # fn main() {}
+/// ```
+///
+/// The world is read-only, and a step takes two or three parameters:
+///
+/// ```compile_fail
+/// use cyg_shared_engine::{PredictInput, PredictState, PredictWorld, predict_step};
+/// #[derive(Default, PredictState)]
+/// struct Hero { x: f32 }
+/// #[derive(PredictInput)]
+/// enum Input { Step }
+/// #[derive(Default, PredictWorld)]
+/// struct World { wind: f32 }
+/// #[predict_step]
+/// fn step(hero: &mut Hero, _: &Input, world: &mut World) { world.wind = 1.0; }
+/// ```
+///
+/// ```compile_fail
+/// use cyg_shared_engine::{PredictInput, PredictState, PredictWorld, predict_step};
+/// #[derive(Default, PredictState)]
+/// struct Hero { x: f32 }
+/// #[derive(PredictInput)]
+/// enum Input { Step }
+/// #[derive(Default, PredictWorld)]
+/// struct World { wind: f32 }
+/// #[predict_step]
+/// fn step(hero: &mut Hero, _: &Input, _: &World, _: &World) {}
+/// ```
+///
+/// A `Vec` needs its bound:
+///
+/// ```compile_fail
+/// use cyg_shared_engine::PredictWorld;
+/// #[derive(Default, PredictWorld)]
+/// struct World { cars: Vec<u32> }
+/// ```
+pub trait PredictWorld: WorldValue + Default {
+    /// An empty snapshot decodes to `Default` instead of skipping the step.
+    const EMPTY_OK: bool = false;
+
+    /// `None` for a truncated or malformed snapshot; the step is then skipped.
+    fn decode(buf: &[u8]) -> Option<Self> {
+        if buf.is_empty() && Self::EMPTY_OK {
+            return Some(Self::default());
+        }
+        Self::read(&mut WorldReader::new(buf))
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.write(&mut out);
+        out
+    }
+
+    /// `{"fields":[{"name":..,"type":..}]}`, for the JS encoder.
+    fn schema_json() -> String {
+        let mut out = String::new();
+        Self::schema(&mut out);
+        out
+    }
+
+    /// FNV-1a of the schema: changes with any field name, type, order or `max`.
+    fn schema_version() -> u32 {
+        Self::schema_json()
+            .bytes()
+            .fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
+    }
+}
+
+#[doc(hidden)]
+pub fn run_typed_world_step<S: PredictState, I: PredictInput, W: PredictWorld>(
+    vals_len: u32,
+    cmd_len: u32,
+    world_len: u32,
+    step_fn: fn(&mut S, &I, &W),
+) {
+    SCRATCH.with(|cell| {
+        let mut s = cell.borrow_mut();
+        let StepScratch { vals, cmd, world } = &mut *s;
+        let vlen = (vals_len as usize).min(vals.len());
+        let clen = (cmd_len as usize).min(cmd.len());
+        let wlen = (world_len as usize).min(world.len());
+        let (Some(input), Some(w)) = (I::decode(&cmd[..clen]), W::decode(&world[..wlen])) else {
+            return;
+        };
+        let mut state = S::load(&vals[..vlen]);
+        step_fn(&mut state, &input, &w);
+        state.store(&mut vals[..vlen]);
+    });
+}
+
+#[doc(hidden)]
+pub fn world_schema_bytes<W: PredictWorld>() -> Vec<u8> {
+    W::schema_json().into_bytes()
+}
+
+/// `cyg_fields*`, `cyg_vals_buf` and `cyg_cmd_buf` of a typed predict module.
+#[doc(hidden)]
 #[macro_export]
-macro_rules! export_predict_step {
-    ($state:ty, $input:ty, $step_fn:path) => {
+macro_rules! __export_predict_buffers {
+    ($state:ty) => {
         static __CYG_FIELDS_BYTES: ::std::sync::OnceLock<Vec<u8>> = ::std::sync::OnceLock::new();
 
         fn __cyg_fields_slice() -> &'static [u8] {
@@ -200,10 +392,73 @@ macro_rules! export_predict_step {
         pub extern "C" fn cyg_cmd_buf(len: u32) -> *mut u8 {
             $crate::wasm_step::alloc_cmd_ptr(len)
         }
+    };
+}
+
+/// Export `cyg_vals_buf`, `cyg_cmd_buf`, `cyg_predict_step`, and `cyg_fields`
+/// (`cyg_fields_ptr` / `cyg_fields_len`) from a standalone `cdylib` WASM crate so
+/// `room.predictWasm(...)` can invoke your Rust `step` directly in the browser.
+#[macro_export]
+macro_rules! export_predict_step {
+    ($state:ty, $input:ty, $step_fn:path) => {
+        $crate::__export_predict_buffers!($state);
 
         #[unsafe(no_mangle)]
         pub extern "C" fn cyg_predict_step(vals_len: u32, cmd_len: u32, _entity_id: i32) {
             $crate::wasm_step::run_typed_step::<$state, $input>(vals_len, cmd_len, $step_fn);
+        }
+    };
+    ($state:ty, $input:ty, $world:ty, $step_fn:path) => {
+        $crate::__export_predict_buffers!($state);
+
+        // The 2-argument entry point, for a client that does not know about worlds:
+        // the step runs with an empty world, which only decodes for
+        // `#[predict_world(empty_ok)]`, so it never predicts from a made-up one.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn cyg_predict_step(vals_len: u32, cmd_len: u32, _entity_id: i32) {
+            $crate::wasm_step::run_typed_world_step::<$state, $input, $world>(
+                vals_len, cmd_len, 0, $step_fn,
+            );
+        }
+
+        static __CYG_WORLD_SCHEMA: ::std::sync::OnceLock<Vec<u8>> = ::std::sync::OnceLock::new();
+
+        fn __cyg_world_schema_slice() -> &'static [u8] {
+            __CYG_WORLD_SCHEMA
+                .get_or_init($crate::wasm_step::world_schema_bytes::<$world>)
+                .as_slice()
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn cyg_world_buf(len: u32) -> *mut u8 {
+            $crate::wasm_step::alloc_world_ptr(len)
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn cyg_world_schema_ptr() -> *const u8 {
+            __cyg_world_schema_slice().as_ptr()
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn cyg_world_schema_len() -> u32 {
+            __cyg_world_schema_slice().len() as u32
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn cyg_world_schema_version() -> u32 {
+            <$world as $crate::wasm_step::PredictWorld>::schema_version()
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn cyg_predict_step_world(
+            vals_len: u32,
+            cmd_len: u32,
+            world_len: u32,
+            _entity_id: i32,
+        ) {
+            $crate::wasm_step::run_typed_world_step::<$state, $input, $world>(
+                vals_len, cmd_len, world_len, $step_fn,
+            );
         }
     };
     ($step_fn:path) => {

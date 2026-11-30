@@ -23,3 +23,6 @@ pub use ws_mio::{
 mod review_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod edge_tests;

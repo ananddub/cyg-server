@@ -1,5 +1,6 @@
 //! Matchmaking queue room: groups waiting players by `max_players` or `max_wait_ticks`.
 
+use cyg_wire::bytes::BufMut as _;
 use crate::{Client, GameRoom, RoomContext};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,7 +127,7 @@ impl GameRoom for QueueRoom {
         for batch in self.drain_matches() {
             let mut payload = Vec::with_capacity(batch.len() * 4);
             for &pid in &batch {
-                payload.extend_from_slice(&pid.to_le_bytes());
+                payload.put_i32_le(pid);
             }
             for pid in batch {
                 ctx.net().msg(pid, "match_ready", &payload);

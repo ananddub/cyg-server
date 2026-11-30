@@ -37,14 +37,13 @@ impl LobbyRoom {
     }
 
     pub fn encode_listings(&self) -> Vec<u8> {
+        use cyg_wire::WriteExt;
         let mut out = Vec::new();
-        out.extend_from_slice(&(self.listings.len() as u32).to_le_bytes());
+        out.put_num(self.listings.len() as u32);
         for r in &self.listings {
-            let id = r.room_id.as_bytes();
-            out.extend_from_slice(&(id.len() as u16).to_le_bytes());
-            out.extend_from_slice(id);
-            out.extend_from_slice(&r.players.to_le_bytes());
-            out.extend_from_slice(&r.max_players.to_le_bytes());
+            out.put_str_u16(&r.room_id);
+            out.put_num(r.players);
+            out.put_num(r.max_players);
         }
         out
     }

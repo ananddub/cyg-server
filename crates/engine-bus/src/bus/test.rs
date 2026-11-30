@@ -11,8 +11,7 @@ use crate::bus::init::Bus;
 use crate::clock::{mono_ns, tick_period};
 use crate::init::frames::{FrameKind, InputMsg, OutFrame, PeerId, SimEvent, Via};
 use crate::init::msg::{
-    MapReload, MatchFinished, ReloadKind, RoomOwnership, RoomPhase, RoomSnapshot, SeatUpdate,
-    SettingsReload, SimCommand, SnapshotFetch, StatWrite, WasmReload,
+    RoomPhase, RoomSnapshot, SeatClaim, SimCommand, SnapshotFetch, VoiceCommand,
 };
 
 fn mk_input(player_id: i64, seq: u16, via: Via) -> InputMsg {
@@ -86,25 +85,6 @@ fn ring_channels_evict_oldest_and_track_drops() {
     );
 
     assert_ring_eviction(
-        &bus.matches,
-        MATCH_CAP,
-        7,
-        true,
-        |i| MatchFinished {
-            room: format!("r_{i}").into(),
-            game_id: "g1".into(),
-            end_reason: "done".into(),
-            start_at_unix: 10,
-            ended_at_unix: 20,
-            ticks: 100,
-            peak_players: 4,
-            snapshot_seq: i as i64,
-            result: vec![1, 2],
-        },
-        |m| m.snapshot_seq as usize,
-    );
-
-    assert_ring_eviction(
         &bus.snapshots,
         SNAPSHOT_CAP,
         5,
@@ -118,51 +98,6 @@ fn ring_channels_evict_oldest_and_track_drops() {
         |s| s.seq as usize,
     );
 
-    assert_ring_eviction(
-        &bus.ownership,
-        OWNERSHIP_CAP,
-        3,
-        true,
-        |i| RoomOwnership {
-            room: format!("r_{i}").into(),
-            node: "n1".into(),
-            game: "shooter".into(),
-            state: RoomPhase::Active,
-            peer: 2,
-            tick: i as i64,
-            snapshot_seq: i as i64,
-        },
-        |o| o.tick as usize,
-    );
-
-    assert_ring_eviction(
-        &bus.seats,
-        SEAT_CAP,
-        4,
-        true,
-        |i| SeatUpdate {
-            room: "r1".into(),
-            seat: i as i64,
-            user_id: (i % 2 == 0).then(|| "u1".to_string()),
-        },
-        |s| s.seat as usize,
-    );
-
-    assert_ring_eviction(
-        &bus.stats,
-        STAT_CAP,
-        6,
-        true,
-        |i| StatWrite {
-            room: "r1".into(),
-            write_id: format!("w_{i}"),
-            tick: i as i64,
-            seat: 0,
-            stat: "kills".into(),
-            delta: -1,
-        },
-        |st| st.tick as usize,
-    );
 }
 
 #[test]
@@ -287,7 +222,7 @@ fn oneshot_fetch_snapshot_success_drop_full_and_timeout() {
 }
 
 #[test]
-fn commands_reloads_and_serde_roundtrips() {
+fn commands_and_serde_roundtrips() {
     let bus = Bus::new(4, 4);
     let (reply_tx, reply_rx) = oneshot::channel();
 
@@ -328,54 +263,19 @@ fn commands_reloads_and_serde_roundtrips() {
     assert!(matches!(bus.commands.rx.recv().unwrap(), SimCommand::Event { .. }));
     assert!(matches!(bus.commands.rx.recv().unwrap(), SimCommand::DropPeer { .. }));
 
-    bus.reloads
-        .tx
-        .send(WasmReload {
-            game_id: "g1".into(),
-            game_key: "key".into(),
-            version: 2,
-            sha256: "abc".into(),
-            bytes: vec![0, 97, 115, 109],
-            kind: ReloadKind::Upload,
-        })
-        .unwrap();
-    assert_eq!(bus.reloads.rx.recv().unwrap().kind, ReloadKind::Upload);
-
-    bus.map_reloads
-        .tx
-        .send(MapReload {
-            game_key: "key".into(),
-            version: 3,
-            format: "glb".into(),
-            name: "arena".into(),
-            bytes: vec![1, 2],
-        })
-        .unwrap();
-    assert_eq!(bus.map_reloads.rx.recv().unwrap().name, "arena");
-
-    bus.settings.tx.send(SettingsReload { tick_rate: 128 }).unwrap();
-    assert_eq!(bus.settings.rx.recv().unwrap().tick_rate, 128);
-
-    // Serde roundtrip for RoomOwnership (with SmolStr + RoomPhase)
     for phase in [
         RoomPhase::Created,
         RoomPhase::Active,
         RoomPhase::Hibernating,
         RoomPhase::Closed,
     ] {
-        let row = RoomOwnership {
-            room: "room_1".into(),
-            node: "n1".into(),
-            game: "shooter".into(),
-            state: phase,
-            peer: 4,
-            tick: 10,
-            snapshot_seq: 10,
-        };
-        let decoded: RoomOwnership = serde_json::from_str(&serde_json::to_string(&row).unwrap()).unwrap();
-        assert_eq!(decoded.state, phase);
-        assert_eq!(decoded.room, "room_1");
+        let decoded: RoomPhase =
+            serde_json::from_str(&serde_json::to_string(&phase).unwrap()).unwrap();
+        assert_eq!(decoded, phase);
     }
+    let snap = RoomSnapshot { room: "r".into(), backend: "wasm".into(), seq: 3, bytes: vec![1, 2] };
+    let back: RoomSnapshot = serde_json::from_str(&serde_json::to_string(&snap).unwrap()).unwrap();
+    assert_eq!((back.room.as_str(), back.seq, back.bytes), ("r", 3, vec![1, 2]));
 }
 
 #[test]
@@ -485,4 +385,234 @@ fn quanta_transit_latency_benchmark() {
 
     assert_eq!(bus.inputs.dropped(), 0);
     assert!(p99 < 50_000_000);
+}
+
+fn frame(kind: FrameKind) -> OutFrame {
+    OutFrame { peer_id: "p".into(), kind, bytes: Bytes::from_static(b"x") }
+}
+
+#[test]
+fn send_delta_sheds_unreliable_at_soft_limit_and_all_at_hard_limit() {
+    let bus = Bus::new(4, 4);
+    for _ in 0..DELTA_SOFT_LIMIT {
+        assert!(bus.send_delta(frame(FrameKind::Unreliable)));
+    }
+    // At the soft limit: unreliable shed, reliable still accepted.
+    assert!(!bus.send_delta(frame(FrameKind::Unreliable)));
+    assert!(bus.send_delta(frame(FrameKind::Reliable)));
+    assert_eq!(bus.deltas.rx.len(), DELTA_SOFT_LIMIT + 1);
+    for _ in (DELTA_SOFT_LIMIT + 1)..DELTA_HARD_LIMIT {
+        assert!(bus.send_delta(frame(FrameKind::Reliable)));
+    }
+    // At the hard limit everything is shed.
+    assert!(!bus.send_delta(frame(FrameKind::Reliable)));
+    assert!(!bus.send_delta(frame(FrameKind::Unreliable)));
+    // Draining restores acceptance.
+    while bus.deltas.rx.try_recv().is_ok() {}
+    assert!(bus.send_delta(frame(FrameKind::Unreliable)));
+}
+
+#[test]
+fn send_delta_fails_when_receiver_dropped() {
+    let (tx, rx) = {
+        let bus = Bus::new(4, 4);
+        (bus.deltas.tx.clone(), bus.deltas.rx.clone())
+    };
+    drop(rx);
+    assert!(tx.try_send(frame(FrameKind::Reliable)).is_err());
+}
+
+#[test]
+fn ring_push_on_disconnected_receiver_does_not_hang_or_count() {
+    let ring = RingChannel::<u32>::new(2);
+    let RingChannel { tx, rx, dropped } = ring;
+    drop(rx);
+    // Reconstruct a ring whose receiver is gone via a fresh channel pair.
+    let (tx2, rx2) = crossbeam_channel::bounded::<u32>(2);
+    drop(rx2);
+    let ring = RingChannel { tx: tx2, rx: crossbeam_channel::bounded::<u32>(1).1, dropped };
+    ring.push(1); // Disconnected: returns immediately.
+    assert_eq!(ring.dropped(), 0);
+    drop(tx);
+}
+
+#[test]
+fn ring_dropped_counter_is_exact_and_cap_zero_safe_values() {
+    let ring = RingChannel::<u32>::new(3);
+    for i in 0..10 {
+        ring.push(i);
+    }
+    assert_eq!(ring.dropped(), 7);
+    assert_eq!(ring.rx.try_iter().collect::<Vec<_>>(), vec![7, 8, 9]);
+}
+
+#[test]
+fn ring_drops_evicted_items_exactly_once() {
+    struct Tracked(Arc<AtomicUsize>);
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let drops = Arc::new(AtomicUsize::new(0));
+    let ring = RingChannel::new(2);
+    for _ in 0..5 {
+        ring.push(Tracked(drops.clone()));
+    }
+    assert_eq!(drops.load(Ordering::SeqCst), 3);
+    drop(ring);
+    assert_eq!(drops.load(Ordering::SeqCst), 5);
+}
+
+#[test]
+fn channel_bounded_full_and_unbounded_behaviour() {
+    let ch = crate::Channel::<u8>::new(2);
+    ch.tx.try_send(1).unwrap();
+    ch.tx.try_send(2).unwrap();
+    assert!(ch.tx.try_send(3).unwrap_err().is_full());
+    assert_eq!(ch.rx.recv().unwrap(), 1);
+
+    let un = crate::Channel::<u32>::unbounded();
+    for i in 0..10_000 {
+        un.tx.try_send(i).unwrap();
+    }
+    assert_eq!(un.rx.len(), 10_000);
+}
+
+#[test]
+fn spsc_channel_fifo_full_clamp_and_cross_thread() {
+    let (mut p, mut c) = crate::SpscChannel::bounded::<u32>(0); // clamped to 2
+    assert!(p.push(1).is_ok());
+    assert!(p.push(2).is_ok());
+    assert!(p.push(3).is_err());
+    assert_eq!(c.pop().unwrap(), 1);
+    assert!(p.push(3).is_ok());
+    assert_eq!(c.pop().unwrap(), 2);
+    assert_eq!(c.pop().unwrap(), 3);
+    assert!(c.pop().is_err());
+
+    let (mut p, mut c) = crate::SpscChannel::bounded::<u64>(64);
+    let n = 50_000u64;
+    let prod = thread::spawn(move || {
+        for i in 0..n {
+            while p.push(i).is_err() {
+                std::hint::spin_loop();
+            }
+        }
+    });
+    let mut next = 0u64;
+    while next < n {
+        if let Ok(v) = c.pop() {
+            assert_eq!(v, next);
+            next += 1;
+        }
+    }
+    prod.join().unwrap();
+}
+
+#[test]
+fn bind_reply_dropped_without_answer_errors_receiver() {
+    let bus = Bus::new(4, 4);
+    let (reply, rx) = oneshot::channel();
+    bus.commands
+        .tx
+        .send(SimCommand::BindPeer {
+            peer_id: "p".into(),
+            room: "r".into(),
+            seat: SeatClaim::Resume("tok".into()),
+            reply,
+        })
+        .unwrap();
+    drop(bus.commands.rx.recv().unwrap()); // sim drops command unanswered
+    assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+}
+
+#[test]
+fn seat_claim_token_and_default() {
+    assert_eq!(SeatClaim::default(), SeatClaim::Open);
+    assert!(SeatClaim::Open.token().is_none());
+    assert_eq!(SeatClaim::Reserved("a".into()).token().unwrap(), "a");
+    assert_eq!(SeatClaim::Resume("b".into()).token().unwrap(), "b");
+}
+
+#[test]
+fn voice_commands_roundtrip_through_bus() {
+    let bus = Bus::new(4, 4);
+    bus.voice_cmds.tx.send(VoiceCommand::SetPosition { peer_id: "p".into(), pos: [1.0, 2.0, 3.0] }).unwrap();
+    bus.voice_cmds.tx.send(VoiceCommand::DropRoom { room: "r".into() }).unwrap();
+    match bus.voice_cmds.rx.recv().unwrap() {
+        VoiceCommand::SetPosition { pos, .. } => assert_eq!(pos, [1.0, 2.0, 3.0]),
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(matches!(bus.voice_cmds.rx.recv().unwrap(), VoiceCommand::DropRoom { .. }));
+}
+
+#[test]
+fn backend_link_and_in_done_atomics() {
+    use crate::BackendLink;
+    let bus = Bus::new(4, 4);
+    assert_eq!(bus.backend_link.load(Ordering::Relaxed), BackendLink::Down as u8);
+    bus.backend_link.store(BackendLink::Up as u8, Ordering::Relaxed);
+    assert_eq!(bus.backend_link.load(Ordering::Relaxed), BackendLink::Up as u8);
+    assert_eq!(bus.backend_in_done.fetch_add(5, Ordering::Relaxed), 0);
+    assert_eq!(bus.backend_in_done.load(Ordering::Relaxed), 5);
+    assert!(!bus.is_draining());
+}
+
+#[test]
+fn concurrent_producers_event_ring_conserves_items() {
+    let bus = Bus::new(4, 4);
+    let total = 4 * 2_000usize;
+    let hs: Vec<_> = (0..4)
+        .map(|p| {
+            let b = bus.clone();
+            thread::spawn(move || {
+                for i in 0..2_000u64 {
+                    b.events.push(SimEvent {
+                        room: "r".into(),
+                        tick: 0,
+                        seq: p * 10_000 + i,
+                        target: 0,
+                        event: Arc::from("e"),
+                        payload: Bytes::new(),
+                    });
+                }
+            })
+        })
+        .collect();
+    for h in hs {
+        h.join().unwrap();
+    }
+    assert!(bus.events.rx.len() <= EVENT_CAP);
+    assert_eq!(bus.events.rx.len() as u64 + bus.events.dropped(), total as u64);
+}
+
+#[test]
+fn snapshot_fetch_from_many_threads_each_gets_own_reply() {
+    let bus = Bus::new(4, 4);
+    let worker = {
+        let b = bus.clone();
+        thread::spawn(move || {
+            for _ in 0..8 {
+                let req = b.fetches.rx.recv().unwrap();
+                let seq: i64 = req.room.trim_start_matches('r').parse().unwrap();
+                let _ = req.reply.send(Some(RoomSnapshot {
+                    room: req.room.clone(), backend: "w".into(), seq, bytes: vec![],
+                }));
+            }
+        })
+    };
+    let hs: Vec<_> = (0..8)
+        .map(|i| {
+            let b = bus.clone();
+            thread::spawn(move || {
+                let snap = b.fetch_snapshot(&format!("r{i}"), Duration::from_secs(5)).unwrap();
+                assert_eq!(snap.seq, i);
+            })
+        })
+        .collect();
+    for h in hs {
+        h.join().unwrap();
+    }
+    worker.join().unwrap();
 }

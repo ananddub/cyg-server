@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dev-dependencies]
-bytes = "1"
+bytes.workspace = true
 criterion = { version = "0.5", features = ["html_reports"] }
 cyg-client = { path = "../cyg-client" }
 engine-bus = { path = "../engine-bus" }
@@ -20,15 +20,18 @@ engine-physics = { path = "../engine-physics" }
 engine-spatial = { path = "../engine-spatial" }
 engine-schema = { path = "../engine-schema" }
 engine-sdk = { path = "../engine-sdk" }
+cyg-wire = { path = "../cyg-wire" }
+cyg-shared-engine = { path = "../cyg-shared-engine" }
+parking_lot = "0.12"
 engine-voice = { path = "../engine-voice" }
 engine-wasm = { path = "../engine-wasm" }
 engine-webrtc-protocol = { path = "../engine-webrtc-protocol", features = ["secure"] }
-glam = "0.32"
+glam.workspace = true
 polyanya = "0.16"
-smol_str = "0.3"
-serde_json = "1"
+smol_str.workspace = true
+serde_json.workspace = true
 glam30 = { package = "glam", version = "0.30" }
-serde = { version = "1", features = ["derive"] }
+serde.workspace = true
 tokio = { version = "1", features = ["rt"] }
 
 [[bench]]
@@ -101,4 +104,8 @@ harness = false
 
 [[bench]]
 name = "config"
+harness = false
+
+[[bench]]
+name = "hotpaths"
 harness = false

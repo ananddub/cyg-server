@@ -6,9 +6,15 @@ license.workspace = true
 description = "Shared deterministic simulation, fixed-timestep, prediction/reconciliation, and wire helpers for both CYG server (engine-sdk) and clients (cyg-client / cyg-web)"
 
 [dependencies]
-bytemuck = { version = "1", features = ["derive"] }
+cyg-wire = { path = "../cyg-wire" }
+bytemuck.workspace = true
 cyg-shared-engine-macros = { path = "../cyg-shared-engine-macros" }
-glam = { version = "0.32", features = ["bytemuck", "serde"] }
-postcard = { version = "1", features = ["alloc"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+glam = { workspace = true, features = ["bytemuck", "serde"] }
+postcard.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+bolero.workspace = true
+dhat.workspace = true

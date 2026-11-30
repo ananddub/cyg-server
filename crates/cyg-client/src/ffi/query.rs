@@ -1,6 +1,6 @@
 //! Reading the synced state.
 
-use super::{read_str, set_out, write_out};
+use super::{ffi_get, ffi_ids, ffi_out, read_str};
 use crate::core::{ClientState, EntityValue};
 
 unsafe fn lookup_field<'a>(
@@ -22,12 +22,11 @@ pub unsafe extern "C" fn cyg_client_get_f32(
     name_len: i32,
     out_val: *mut f32,
 ) -> i32 {
-    if let Some(EntityValue::F32(v)) = unsafe { lookup_field(ptr, entity_id, name_ptr, name_len) } {
-        unsafe { set_out(out_val, *v) };
-        1
-    } else {
-        0
-    }
+    ffi_get!(
+        unsafe { lookup_field(ptr, entity_id, name_ptr, name_len) },
+        out_val,
+        EntityValue::F32(v) => *v
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -38,12 +37,11 @@ pub unsafe extern "C" fn cyg_client_get_i32(
     name_len: i32,
     out_val: *mut i32,
 ) -> i32 {
-    if let Some(EntityValue::I32(v)) = unsafe { lookup_field(ptr, entity_id, name_ptr, name_len) } {
-        unsafe { set_out(out_val, *v) };
-        1
-    } else {
-        0
-    }
+    ffi_get!(
+        unsafe { lookup_field(ptr, entity_id, name_ptr, name_len) },
+        out_val,
+        EntityValue::I32(v) => *v
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -54,13 +52,11 @@ pub unsafe extern "C" fn cyg_client_get_bool(
     name_len: i32,
     out_val: *mut i32,
 ) -> i32 {
-    if let Some(EntityValue::Bool(v)) = unsafe { lookup_field(ptr, entity_id, name_ptr, name_len) }
-    {
-        unsafe { set_out(out_val, i32::from(*v)) };
-        1
-    } else {
-        0
-    }
+    ffi_get!(
+        unsafe { lookup_field(ptr, entity_id, name_ptr, name_len) },
+        out_val,
+        EntityValue::Bool(v) => i32::from(*v)
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -76,7 +72,7 @@ pub unsafe extern "C" fn cyg_client_get_str(
     else {
         return -1;
     };
-    unsafe { write_out(out_ptr, out_cap, s.as_bytes()) }
+    ffi_out!(out_ptr, out_cap, s.as_bytes())
 }
 
 #[unsafe(no_mangle)]
@@ -88,13 +84,7 @@ pub unsafe extern "C" fn cyg_client_entity_ids(
     let Some(st) = (unsafe { ptr.as_ref() }) else {
         return 0;
     };
-    let ids = st.entity_ids();
-    if out_ptr.is_null() || out_cap <= 0 {
-        return ids.len() as i32;
-    }
-    let count = ids.len().min(out_cap as usize);
-    unsafe { std::ptr::copy_nonoverlapping(ids.as_ptr(), out_ptr, count) };
-    count as i32
+    ffi_ids!(out_ptr, out_cap, &st.entity_ids())
 }
 
 #[unsafe(no_mangle)]
@@ -113,7 +103,7 @@ pub unsafe extern "C" fn cyg_client_schema_desc(
         .collect();
     parts.sort();
     let s = parts.join(",");
-    unsafe { write_out(out_ptr, out_cap, s.as_bytes()) }
+    ffi_out!(out_ptr, out_cap, s.as_bytes())
 }
 
 /// `1` while every reliable packet is deliverable, `0` once the link is broken.
@@ -144,13 +134,7 @@ pub unsafe extern "C" fn cyg_client_collection_ids(
     let Some(st) = (unsafe { ptr.as_ref() }) else {
         return 0;
     };
-    let ids = st.collection_ids();
-    if out_ptr.is_null() || out_cap <= 0 {
-        return ids.len() as i32;
-    }
-    let count = ids.len().min(out_cap as usize);
-    unsafe { std::ptr::copy_nonoverlapping(ids.as_ptr(), out_ptr, count) };
-    count as i32
+    ffi_ids!(out_ptr, out_cap, &st.collection_ids())
 }
 
 /// See `ClientState::dump_entity`. Returns the length, `-length` if the buffer is
@@ -162,10 +146,7 @@ pub unsafe extern "C" fn cyg_client_dump_entity(
     out_ptr: *mut u8,
     out_cap: i32,
 ) -> i32 {
-    match unsafe { ptr.as_ref() }.and_then(|st| st.dump_entity(entity_id)) {
-        Some(bytes) => unsafe { write_out(out_ptr, out_cap, &bytes) },
-        None => 0,
-    }
+    ffi_out!(out_ptr, out_cap, unsafe { ptr.as_ref() }.and_then(|st| st.dump_entity(entity_id)), none = 0)
 }
 
 /// See `ClientState::dump_collection`; return values as `cyg_client_dump_entity`.
@@ -176,8 +157,5 @@ pub unsafe extern "C" fn cyg_client_dump_collection(
     out_ptr: *mut u8,
     out_cap: i32,
 ) -> i32 {
-    match unsafe { ptr.as_ref() }.and_then(|st| st.dump_collection(id)) {
-        Some(bytes) => unsafe { write_out(out_ptr, out_cap, &bytes) },
-        None => 0,
-    }
+    ffi_out!(out_ptr, out_cap, unsafe { ptr.as_ref() }.and_then(|st| st.dump_collection(id)), none = 0)
 }

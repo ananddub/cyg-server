@@ -65,6 +65,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "790eea4361631c5e7d22598ecd5723ff611904e3344ce8720784c93e3d83d40b"
 
 [[package]]
+name = "cyg-macro-support"
+version = "0.1.0"
+dependencies = [
+ "cyg-wire",
+ "proc-macro2",
+ "quote",
+ "serde_json",
+]
+
+[[package]]
+name = "cyg-wire"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+]
+
+[[package]]
 name = "embedded-io"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -85,6 +102,7 @@ name = "engine-sdk"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "cyg-wire",
  "engine-constants",
  "engine-sdk-macros",
  "engine-webrtc-protocol",
@@ -100,8 +118,10 @@ dependencies = [
 name = "engine-sdk-macros"
 version = "0.1.0"
 dependencies = [
+ "cyg-macro-support",
  "proc-macro2",
  "quote",
+ "serde_json",
  "venial",
 ]
 
@@ -112,6 +132,7 @@ dependencies = [
  "bitflags",
  "bytemuck",
  "bytes",
+ "cyg-wire",
  "engine-constants",
  "rustc-hash",
  "strum",
@@ -120,9 +141,9 @@ dependencies = [
 
 [[package]]
 name = "glam"
-version = "0.33.12"
+version = "0.32.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37bfe73dc8ec21f54d181e5a60554327ec3f1c600c455a75ccbfc65d2106a6c4"
+checksum = "f70749695b063ecbf6b62949ccccde2e733ec3ecbbd71d467dca4e5c6c97cca0"
 dependencies = [
  "bytemuck",
  "serde_core",

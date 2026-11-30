@@ -1,0 +1,5 @@
+error: third parameter must be `&World`
+ --> tests/ui/step_world_mut.rs:3:48
+  |
+3 | #[predict_step] fn step(s: &mut u8, i: &u8, w: &mut u8) {}
+  |                                                ^^^^^^^

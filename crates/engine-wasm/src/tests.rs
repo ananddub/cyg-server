@@ -120,7 +120,11 @@ fn core_wasm_lifecycle_input_and_outbound() {
     assert!(outbound[0].reliable);
     assert_eq!(outbound[0].data, [0x02, 4, 0, b'c', b'h', b'a', b't', b'h', b'i']);
     assert!(!outbound[1].reliable);
-    assert_eq!(outbound[1].data, [0x01, b'm', b'o', b'v', b'e']);
+    // A guest `TAG_STATE` frame is closed with `OP_TIME` (tick 0, ms 0 here).
+    assert_eq!(
+        outbound[1].data,
+        [0x01, b'm', b'o', b'v', b'e', 0x0B, 0, 0, 0, 0, 0, 0, 0, 0]
+    );
 
     assert_eq!(room.take_kicked(), vec![2]);
     assert_eq!(room.take_winner(), Some(1));
@@ -783,4 +787,147 @@ mod shuttle_tests {
             sim.join().unwrap();
         });
     }
+}
+
+const STAMP_WAT: &str = r#"
+    (module
+        (import "env" "host_sync_state" (func $sync (param i32 i32 i32)))
+        (import "env" "host_send_to" (func $send_to (param i32 i32 i32 i32)))
+        (import "env" "host_broadcast" (func $bcast (param i32 i32 i32)))
+        (import "env" "host_set_state_stamp" (func $stamp (param i32)))
+        (memory (export "memory") 1)
+        (global $bump (mut i32) (i32.const 1024))
+        ;; 0: TAG_STATE + "ab"   16: SYNC_END-like tag (0x04) + "z"
+        (data (i32.const 0) "\01ab")
+        (data (i32.const 16) "\04z")
+        (func (export "alloc") (param $len i32) (result i32)
+            (local $ptr i32)
+            (local.set $ptr (global.get $bump))
+            (global.set $bump (i32.add (global.get $bump) (local.get $len)))
+            (local.get $ptr))
+        (func (export "on_input") (param $pid i32) (param $ptr i32) (param $len i32)
+            (call $stamp (i32.load8_u (local.get $ptr)))
+            (call $sync (i32.const 0) (i32.const 1) (i32.const 2))
+            (call $send_to (i32.const 3) (i32.const 1) (i32.const 0) (i32.const 3))
+            (call $bcast (i32.const 0) (i32.const 0) (i32.const 3))
+            (call $bcast (i32.const 1) (i32.const 16) (i32.const 2)))
+    )
+"#;
+
+fn stamp_room() -> (WasmRuntime, WasmRoom) {
+    let mut cfg = GameConfig::default();
+    cfg.wasm_pooling = false;
+    let rt = WasmRuntime::new(&cfg).expect("runtime");
+    rt.compile_and_cache("stamp", STAMP_WAT.as_bytes()).expect("compile");
+    let pre = rt.get_pre_instance("stamp").expect("pre");
+    let room = WasmRoom::instantiate_pre(&rt, &pre, "r", 1, 4).expect("spawn");
+    (rt, room)
+}
+
+/// `[OP_TIME=0x0B][tick i32][server_ms u32]`
+fn stamp_bytes(tick: i32, ms: u32) -> Vec<u8> {
+    let mut v = vec![0x0B];
+    v.extend_from_slice(&tick.to_le_bytes());
+    v.extend_from_slice(&ms.to_le_bytes());
+    v
+}
+
+#[test]
+fn guest_state_frames_are_stamped_with_server_time() {
+    let (_rt, mut room) = stamp_room();
+    room.set_server_time(42, 123_456);
+    room.call_on_input(1, &[1]).expect("on_input");
+    let out = room.take_outbound();
+    assert_eq!(out.len(), 4);
+    let stamp = stamp_bytes(42, 123_456);
+    // host_sync_state, host_send_to and host_broadcast TAG_STATE frames: stamped once.
+    for (i, body) in [(0, &b"\x01ab"[..]), (1, b"\x01ab"), (2, b"\x01ab")] {
+        let expect = [body, &stamp[..]].concat();
+        // sync_state frame carries only the 2 payload bytes after the tag.
+        assert_eq!(out[i].data, expect, "frame {i}");
+    }
+    // A frame that is not TAG_STATE is forwarded untouched.
+    assert_eq!(out[3].data, [0x04, b'z']);
+    assert_eq!(out[1].target_player, Some(3));
+    assert_eq!(out[0].target_player, None);
+}
+
+#[test]
+fn state_stamp_opt_out_and_back_in() {
+    let (_rt, mut room) = stamp_room();
+    room.set_server_time(7, 70);
+    room.call_on_input(1, &[0]).expect("off");
+    for d in room.take_outbound() {
+        assert!(!d.data.contains(&0x0B), "no stamp when disabled: {:?}", d.data);
+    }
+    room.call_on_input(1, &[1]).expect("on");
+    let out = room.take_outbound();
+    assert!(out[0].data.ends_with(&stamp_bytes(7, 70)));
+}
+
+#[test]
+fn stamp_wraps_server_ms_to_32_bits_and_follows_set_server_time() {
+    let (_rt, mut room) = stamp_room();
+    room.set_server_time(1, (1u64 << 32) + 5);
+    room.call_on_input(1, &[1]).expect("a");
+    assert!(room.take_outbound()[0].data.ends_with(&stamp_bytes(1, 5)));
+    room.set_server_time(2, 9);
+    room.call_on_input(1, &[1]).expect("b");
+    assert!(room.take_outbound()[0].data.ends_with(&stamp_bytes(2, 9)));
+}
+
+// ─── The guest SDK's declared imports and the host's linker agree ────────────
+fn val_ty(t: engine_sdk::abi::WasmTy) -> wasmtime::ValType {
+    use engine_sdk::abi::WasmTy;
+    match t {
+        WasmTy::I32 => wasmtime::ValType::I32,
+        WasmTy::F32 => wasmtime::ValType::F32,
+        WasmTy::F64 => wasmtime::ValType::F64,
+    }
+}
+
+#[test]
+fn every_sdk_host_import_is_registered_with_the_same_signature() {
+    let mut cfg = GameConfig::default();
+    cfg.wasm_pooling = false;
+    let rt = WasmRuntime::new(&cfg).expect("runtime");
+    let mut store = wasmtime::Store::new(&rt.engine, crate::state::HostState::new("_imports", 0));
+
+    let funcs: Vec<(String, wasmtime::Func)> = rt
+        .linker
+        .iter(&mut store)
+        .filter(|(module, _, _)| *module == "env")
+        .filter_map(|(_, name, ext)| match ext {
+            wasmtime::Extern::Func(f) => Some((name.to_owned(), f)),
+            _ => None,
+        })
+        .collect();
+    let registered: std::collections::HashMap<String, wasmtime::FuncType> =
+        funcs.into_iter().map(|(name, f)| (name, f.ty(&store))).collect();
+
+    let mut declared = std::collections::HashSet::new();
+    for import in engine_sdk::abi::HOST_IMPORTS {
+        assert!(declared.insert(import.name), "`{}` is declared twice", import.name);
+        let ty = registered
+            .get(import.name)
+            .unwrap_or_else(|| panic!("SDK import `{}` is not registered in the linker", import.name));
+        let params: Vec<_> = ty.params().collect();
+        let results: Vec<_> = ty.results().collect();
+        let want_params: Vec<_> = import.params.iter().map(|t| val_ty(*t)).collect();
+        let want_results: Vec<_> = import.result.map(val_ty).into_iter().collect();
+        assert_eq!(
+            params.len(),
+            want_params.len(),
+            "`{}`: parameter count differs from the host",
+            import.name
+        );
+        for (got, want) in params.iter().zip(&want_params) {
+            assert!(wasmtime::ValType::eq(got, want), "`{}`: parameter type differs", import.name);
+        }
+        assert_eq!(results.len(), want_results.len(), "`{}`: result arity differs", import.name);
+        for (got, want) in results.iter().zip(&want_results) {
+            assert!(wasmtime::ValType::eq(got, want), "`{}`: result type differs", import.name);
+        }
+    }
+    assert!(declared.len() > 50, "the SDK declares its imports");
 }

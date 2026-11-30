@@ -1,0 +1,5 @@
+error: CygMessage does not support field type `std::collections::HashMap<u32,u32>`
+ --> tests/ui/cyg_message_unsupported_field.rs:5:11
+  |
+5 |     Bad { x: std::collections::HashMap<u32, u32> },
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

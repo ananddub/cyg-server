@@ -70,7 +70,7 @@ impl SnapshotHistory {
 
     /// Newest (most recently recorded) tick in the buffer.
     pub fn newest_tick(&self) -> Option<u64> {
-        self.snapshots.iter().last().map(|s| s.tick)
+        self.snapshots.back().map(|s| s.tick)
     }
 
     /// Total capacity of this history ring buffer.

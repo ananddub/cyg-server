@@ -1,6 +1,6 @@
 //! Numbered player commands (see `ClientState::command`).
 
-use super::{ffi_mut, ffi_ref, read_slice, write_out};
+use super::{ffi_mut, ffi_out, ffi_ref, ffi_require_buf, read_slice};
 use crate::core::ClientState;
 
 /// Room a command frame may need: header, up to eight repeated commands.
@@ -17,14 +17,9 @@ pub unsafe extern "C" fn cyg_client_command(
     out_ptr: *mut u8,
     out_cap: i32,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < COMMAND_FRAME_BYTES {
-        return -COMMAND_FRAME_BYTES;
-    }
+    ffi_require_buf!(out_ptr, out_cap, COMMAND_FRAME_BYTES);
     let st = ffi_mut!(ptr, 0);
-    match st.command(unsafe { read_slice(data_ptr, data_len) }) {
-        Some(frame) => unsafe { write_out(out_ptr, out_cap, &frame) },
-        None => 0,
-    }
+    ffi_out!(out_ptr, out_cap, st.command(unsafe { read_slice(data_ptr, data_len) }), none = 0)
 }
 
 /// The latest commands again, if they are overdue for an acknowledgement; call
@@ -41,14 +36,9 @@ pub unsafe extern "C" fn cyg_client_resend_commands(
     out_ptr: *mut u8,
     out_cap: i32,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < COMMAND_FRAME_BYTES {
-        return -COMMAND_FRAME_BYTES;
-    }
+    ffi_require_buf!(out_ptr, out_cap, COMMAND_FRAME_BYTES);
     let st = ffi_mut!(ptr, 0);
-    match st.resend_commands(now_ms) {
-        Some(frame) => unsafe { write_out(out_ptr, out_cap, &frame) },
-        None => 0,
-    }
+    ffi_out!(out_ptr, out_cap, st.resend_commands(now_ms), none = 0)
 }
 
 /// The server's ticks a second, told when the seat was given; `0` if unknown.
@@ -130,5 +120,41 @@ pub unsafe extern "C" fn cyg_client_pending_command(
     if !out_number.is_null() {
         unsafe { *out_number = number };
     }
-    unsafe { write_out(out_ptr, out_cap, data) }
+    ffi_out!(out_ptr, out_cap, data)
+}
+
+/// [`cyg_client_command`] with a client-only `ctx` sidecar kept with the command
+/// until it is acknowledged (never sent). `0` too if `ctx` is over 4 KiB.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_command_ctx(
+    ptr: *mut ClientState,
+    data_ptr: *const u8,
+    data_len: i32,
+    ctx_ptr: *const u8,
+    ctx_len: i32,
+    out_ptr: *mut u8,
+    out_cap: i32,
+) -> i32 {
+    ffi_require_buf!(out_ptr, out_cap, COMMAND_FRAME_BYTES);
+    let st = ffi_mut!(ptr, 0);
+    let (data, ctx) = unsafe { (read_slice(data_ptr, data_len), read_slice(ctx_ptr, ctx_len)) };
+    ffi_out!(out_ptr, out_cap, st.command_with_ctx(data, ctx), none = 0)
+}
+
+/// The `ctx` of the unacknowledged command at `index`. Returns its length,
+/// `-length` if the buffer is too small, or `-1000` if there is no such command.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cyg_client_pending_command_ctx(
+    ptr: *const ClientState,
+    index: i32,
+    out_ptr: *mut u8,
+    out_cap: i32,
+) -> i32 {
+    let command = unsafe { ptr.as_ref() }
+        .zip(usize::try_from(index).ok())
+        .and_then(|(st, index)| st.pending_commands_ctx().nth(index));
+    let Some((_, _, ctx)) = command else {
+        return -1000;
+    };
+    ffi_out!(out_ptr, out_cap, ctx)
 }

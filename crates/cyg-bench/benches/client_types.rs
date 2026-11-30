@@ -324,7 +324,7 @@ fn bench_client_types(c: &mut Criterion) {
         b.iter(|| p.add_field("x".into(), rule()));
     });
     g.bench_function("predictor_field_names", |b| {
-        let mut p = Predictor::new(1, vec![("x".into(), rule()), ("y".into(), rule()), ("yaw".into(), angle_rule())]);
+        let p = Predictor::new(1, vec![("x".into(), rule()), ("y".into(), rule()), ("yaw".into(), angle_rule())]);
         b.iter(|| black_box(p.field_names().count()));
     });
     g.bench_function("predictor_capture", |b| {

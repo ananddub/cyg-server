@@ -1,0 +1,5 @@
+error: first parameter must be `&mut State`
+ --> tests/ui/step_state_not_mut.rs:3:28
+  |
+3 | #[predict_step] fn step(s: &u8, i: &u8) {}
+  |                            ^^^

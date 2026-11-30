@@ -38,7 +38,9 @@ impl MessageRateLimits {
     pub fn check(&mut self, session_id: &SessionId) -> RateDecision {
         match self.limiter.check_key(session_id) {
             Ok(()) => {
-                self.strikes.remove(session_id);
+                if !self.strikes.is_empty() {
+                    self.strikes.remove(session_id);
+                }
                 RateDecision::Allow
             }
             Err(_) => {

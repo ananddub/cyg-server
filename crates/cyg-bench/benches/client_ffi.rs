@@ -60,7 +60,7 @@ fn seed_ffi_state(n: usize) -> *mut ClientState {
 
 fn bench_client_ffi(c: &mut Criterion) {
     let mut g = c.benchmark_group("cyg_client_ffi");
-    let mut name = b"x".to_vec();
+    let name = b"x".to_vec();
     let mut big = vec![0u8; 8192];
 
     // ─── Lifecycle / alloc ────────────────────────────────────────────────────

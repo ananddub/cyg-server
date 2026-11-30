@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use engine_bus::RoomPhase;
 use engine_config::LifecycleConfig;
-use parking_lot::Mutex;
+use parking_lot::RwLock;
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 
@@ -147,7 +147,7 @@ pub struct RoomRegistry {
     held: scc::HashMap<SmolStr, SeatTicket>,
     /// Join data of claimed tickets until the simulation seats the player.
     claimed: scc::HashMap<SmolStr, SeatTicket>,
-    listeners: Mutex<Vec<RoomEventListener>>,
+    listeners: RwLock<Vec<RoomEventListener>>,
     max_rooms: u32,
     count: AtomicUsize,
 }
@@ -159,21 +159,25 @@ impl RoomRegistry {
             seats: scc::HashMap::new(),
             held: scc::HashMap::new(),
             claimed: scc::HashMap::new(),
-            listeners: Mutex::new(Vec::new()),
+            listeners: RwLock::new(Vec::new()),
             max_rooms: max_rooms.max(1),
             count: AtomicUsize::new(0),
         }
     }
 
     pub fn on_event(&self, listener: RoomEventListener) {
-        self.listeners.lock().push(listener);
+        self.listeners.write().push(listener);
     }
 
     fn emit(&self, event: RoomEvent) {
-        let listeners = self.listeners.lock();
-        for cb in listeners.iter() {
+        let listeners = self.listeners.read();
+        let Some((last, rest)) = listeners.split_last() else {
+            return;
+        };
+        for cb in rest {
             cb(event.clone());
         }
+        last(event);
     }
 
     pub fn create_room(

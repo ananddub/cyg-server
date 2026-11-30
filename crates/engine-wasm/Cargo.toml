@@ -6,6 +6,7 @@ license.workspace = true
 description = "Wasmtime sandbox runtime, pooling allocator, epoch watchdog, and full engine host bridges"
 
 [dependencies]
+cyg-wire = { path = "../cyg-wire" }
 blake3 = "1"
 engine-config = { path = "../engine-config" }
 engine-constants = { path = "../engine-constants" }
@@ -15,18 +16,19 @@ engine-physics = { path = "../engine-physics" }
 engine-spatial = { path = "../engine-spatial" }
 engine-webrtc-protocol = { path = "../engine-webrtc-protocol", default-features = false }
 indexmap = "2"
-glam = "0.32"
+glam.workspace = true
 lz4_flex = "0.11"
 parking_lot = "0.12"
-rustc-hash = "2"
-serde_json = "1"
-smallvec = "1"
-smol_str = "0.3"
+rustc-hash.workspace = true
+serde_json.workspace = true
+smallvec.workspace = true
+smol_str.workspace = true
 thiserror = "2.0.21"
 tracing = "0.1"
 wasmtime = "50.0.0"
 
 [dev-dependencies]
+engine-sdk = { path = "../engine-sdk" }
 cyg-client = { path = "../cyg-client" }
 shuttle = "0.8"
 wat = "1"

@@ -2,7 +2,9 @@
 
 use std::io::ErrorKind;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use parking_lot::Mutex;
 
 use rustls::ServerConfig;
 
@@ -82,29 +84,28 @@ struct WsMetaCallback {
     meta: Arc<Mutex<(String, Option<String>)>>,
 }
 
+/// Extract `(room, seatToken)` from a request URI path and query.
+///
+/// `/ws/<room>` and `/<room>` both name a room; the last `seatToken=` wins.
+pub(crate) fn parse_ws_meta(path: &str, query: Option<&str>) -> (String, Option<String>) {
+    let path = path.trim_start_matches('/');
+    let room = match path.strip_prefix("ws/") {
+        Some(rest) => rest,
+        None => path,
+    };
+    let seat_token = query.and_then(|q| {
+        q.split('&')
+            .filter_map(|pair| pair.strip_prefix("seatToken="))
+            .next_back()
+            .map(str::to_owned)
+    });
+    (room.to_owned(), seat_token)
+}
+
 impl Callback for WsMetaCallback {
     fn on_request(self, req: &Request, resp: Response) -> Result<Response, ErrorResponse> {
         let uri = req.uri();
-        let path = uri.path().trim_start_matches('/');
-        let mut room = String::new();
-        if let Some(rest) = path.strip_prefix("ws/") {
-            if !rest.is_empty() {
-                room = rest.to_string();
-            }
-        } else if !path.is_empty() {
-            room = path.to_string();
-        }
-        let mut seat_token = None;
-        if let Some(q) = uri.query() {
-            for pair in q.split('&') {
-                if let Some(tok) = pair.strip_prefix("seatToken=") {
-                    seat_token = Some(tok.to_string());
-                }
-            }
-        }
-        if let Ok(mut guard) = self.meta.lock() {
-            *guard = (room, seat_token);
-        }
+        *self.meta.lock() = parse_ws_meta(uri.path(), uri.query());
         Ok(resp)
     }
 }
@@ -132,42 +133,24 @@ impl MioWsConn {
     pub fn accept(stream: ServerStream) -> Self {
         let cb = WsMetaCallback::default();
         let meta = Arc::clone(&cb.meta);
-        match tungstenite::accept_hdr_with_config(stream, cb, Some(ws_config())) {
-            Ok(ws) => Self {
-                phase: WsPhase::Ready(Box::new(ws)),
-                meta,
-                pending_write: false,
-                peer_close_code: None,
-                activity: false,
-                probe: None,
-                probe_answered: false,
-            },
-            Err(HandshakeError::Interrupted(mid)) => Self {
-                phase: WsPhase::Handshaking(Some(mid)),
-                meta,
-                pending_write: false,
-                peer_close_code: None,
-                activity: false,
-                probe: None,
-                probe_answered: false,
-            },
-            Err(HandshakeError::Failure(_)) => Self {
-                phase: WsPhase::Closed,
-                meta,
-                pending_write: false,
-                peer_close_code: None,
-                activity: false,
-                probe: None,
-                probe_answered: false,
-            },
+        let phase = match tungstenite::accept_hdr_with_config(stream, cb, Some(ws_config())) {
+            Ok(ws) => WsPhase::Ready(Box::new(ws)),
+            Err(HandshakeError::Interrupted(mid)) => WsPhase::Handshaking(Some(mid)),
+            Err(HandshakeError::Failure(_)) => WsPhase::Closed,
+        };
+        Self {
+            phase,
+            meta,
+            pending_write: false,
+            peer_close_code: None,
+            activity: false,
+            probe: None,
+            probe_answered: false,
         }
     }
 
     pub fn room_and_token(&self) -> (String, Option<String>) {
-        self.meta
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        self.meta.lock().clone()
     }
 
     pub fn stream_mut(&mut self) -> Option<&mut TcpStream> {

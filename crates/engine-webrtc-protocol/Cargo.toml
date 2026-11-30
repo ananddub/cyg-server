@@ -7,12 +7,13 @@ description = "WebRTC DataChannel zero-copy framing, MTU fragmentation, and quan
 
 [dependencies]
 bitflags = "2"
-bytemuck = { version = "1", features = ["derive"] }
-bytes = "1.10"
+bytemuck.workspace = true
+bytes.workspace = true
+cyg-wire = { path = "../cyg-wire" }
 engine-constants = { path = "../engine-constants" }
 engine-schema = { path = "../engine-schema", optional = true }
 ring = { version = "0.17", optional = true }
-rustc-hash = "2"
+rustc-hash.workspace = true
 strum.workspace = true
 thiserror = "2"
 
@@ -24,6 +25,6 @@ schema = ["dep:engine-schema"]
 secure = ["dep:ring"]
 
 [dev-dependencies]
-bolero = "0.13"
-dhat = "0.3"
-proptest = "1"
+bolero.workspace = true
+dhat.workspace = true
+proptest.workspace = true

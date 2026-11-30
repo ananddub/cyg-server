@@ -201,12 +201,7 @@ impl Lobby {
 }
 
 fn listing_id(item: &JsValue) -> Option<String> {
-    js_sys::Reflect::get(item, &"id".into())
-        .ok()
-        .and_then(|v| v.as_string())
-        .or_else(|| {
-            js_sys::Reflect::get(item, &"roomId".into())
-                .ok()
-                .and_then(|v| v.as_string())
-        })
+    crate::js::get(item, "id")
+        .as_string()
+        .or_else(|| crate::js::get(item, "roomId").as_string())
 }

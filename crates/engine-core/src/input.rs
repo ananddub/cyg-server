@@ -22,12 +22,18 @@ impl PlayerInput {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct PlayerInputBuffer {
     queue: VecDeque<PlayerInput>,
     last_consumed_seq: u64,
     consumed_count: u64,
     max_backlog: usize,
+}
+
+impl Default for PlayerInputBuffer {
+    fn default() -> Self {
+        Self::new(128)
+    }
 }
 
 impl PlayerInputBuffer {

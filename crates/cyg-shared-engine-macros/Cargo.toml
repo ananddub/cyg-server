@@ -9,6 +9,11 @@ description = "Procedural macros for cyg-shared-engine (#[derive(PredictState)],
 proc-macro = true
 
 [dependencies]
-proc-macro2 = "1"
-quote = "1"
-venial = "0.6"
+cyg-macro-support = { path = "../cyg-macro-support" }
+proc-macro2.workspace = true
+quote.workspace = true
+venial.workspace = true
+
+[dev-dependencies]
+cyg-shared-engine = { path = "../cyg-shared-engine" }
+trybuild = "1"

@@ -6,6 +6,7 @@
 use std::io;
 use std::net::SocketAddr;
 
+use cyg_wire::WriteExt;
 use engine_webrtc_protocol::{FragmentAssembler, FrameFlags, ReliableUdpState};
 
 use super::{ClientEvent, ClientState};
@@ -445,7 +446,7 @@ impl ClientState {
                 // The frame was numbered for the old connection.
                 if is_reliable(&frame) {
                     let seq = self.link.next_tx_seq();
-                    frame[2..4].copy_from_slice(&seq.to_le_bytes());
+                    (&mut frame[2..4]).put_num(seq);
                 }
                 self.send_net(&frame);
             }

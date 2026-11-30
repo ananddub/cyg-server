@@ -8,18 +8,16 @@ description = "Dynamic Colyseus/WASM state-sync schema descriptors, field-patch 
 [dependencies]
 bitcode = "0.6"
 bitflags = "2"
-bytes = "1.10"
+bytes.workspace = true
 engine-constants = { path = "../engine-constants" }
 lz4_flex = "0.11"
 ringbuffer = "0.15"
-rustc-hash = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-smol_str = { version = "0.3", features = ["serde"] }
+rustc-hash.workspace = true
+serde.workspace = true
 thiserror = "2"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [dev-dependencies]
-bolero = "0.13"
-dhat = "0.3"
-proptest = "1"
+bolero.workspace = true
+dhat.workspace = true
+proptest.workspace = true

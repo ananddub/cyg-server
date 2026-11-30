@@ -92,3 +92,58 @@ impl LoadtestReport {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(lat: bool) -> LoadtestReport {
+        LoadtestReport {
+            mode: "udp".into(),
+            transport: "udp".into(),
+            clients_requested: 10,
+            clients_connected: 9,
+            errors: 1,
+            success_rate_pct: 90.0,
+            duration_secs: 2.0,
+            tx_packets: 100,
+            rx_packets: 90,
+            tx_pps: 50.0,
+            rx_pps: 45.0,
+            tx_mb: 0.1,
+            rx_mb: 0.09,
+            latency_p50_ms: lat.then_some(1.0),
+            latency_p95_ms: lat.then_some(2.0),
+            latency_p99_ms: lat.then_some(3.0),
+            latency_max_ms: lat.then_some(4.0),
+        }
+    }
+
+    #[test]
+    fn json_roundtrip_to_file() {
+        let path = std::env::temp_dir().join(format!("cyg-loadtest-{}.json", std::process::id()));
+        sample(true).write_json(&path).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(v["clients_connected"], 9);
+        assert_eq!(v["latency_p99_ms"], 3.0);
+    }
+
+    #[test]
+    fn json_none_latency_is_null() {
+        let v = serde_json::to_value(sample(false)).unwrap();
+        assert!(v["latency_p50_ms"].is_null());
+    }
+
+    #[test]
+    fn write_json_bad_path_errors() {
+        assert!(sample(false).write_json(Path::new("/nonexistent-dir/x/y.json")).is_err());
+    }
+
+    #[test]
+    fn print_table_does_not_panic() {
+        sample(true).print_table();
+        sample(false).print_table();
+    }
+}

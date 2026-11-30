@@ -19,7 +19,7 @@ Dynamic Colyseus/WASM state-sync schema descriptors, `DirtyMask` field-patch del
 | File | Responsibility |
 |---|---|
 | [`src/lib.rs`](src/lib.rs) | Crate root re-exporting all descriptors, codecs, history, priority, and view APIs. |
-| [`src/descriptor.rs`](src/descriptor.rs) | `SchemaDescriptor`, `SchemaField`, `WireKind`, `JoinOptionsMeta`, `wire_hash`. |
+| [`src/descriptor.rs`](src/descriptor.rs) | `SchemaDescriptor`, `SchemaField`, `WireKind`, `wire_hash`. |
 | [`src/flags.rs`](src/flags.rs) | `FieldFlags` (`PRIVATE`, `OWNER_ONLY`, `VIEW`, `UNRELIABLE`, etc.). |
 | [`src/packet.rs`](src/packet.rs) | `DynamicDeltaBatch`, `BaselineDeltaBatch`, `EntityPatch`, `FieldPatch`, `PatchOp`, `DirtyMask`, `WireEncoder`, `compress_snapshot`. |
 | [`src/history.rs`](src/history.rs) | `SnapshotHistory`, `TickSnapshot`, `diff_baseline_into`, `apply_baseline_delta`. |

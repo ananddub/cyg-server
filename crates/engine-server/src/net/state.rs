@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Instant;
 
-use bytes::{Bytes, BytesMut};
+use bytes::{BufMut, Bytes, BytesMut};
 use engine_bus::{BindResult, Bus, FrameKind, OutFrame, PeerId, SeatClaim, SimCommand, Via};
 use engine_manager::RoomRegistry;
 use engine_net::{MioPoller, MioWsConn, QuicEngine, ReliableUdpState, WebRtcPeer};
@@ -384,9 +384,10 @@ impl NetState {
                     // Tell WebSocket clients, and datagram clients that joined with a
                     // token, that they are in and which player they are.
                     if matches!(entry.route, PeerRoute::Ws) || entry.seat != SeatClaim::Open {
-                        let mut joined = vec![tag::JOINED];
-                        joined.extend_from_slice(&(pid as i32).to_le_bytes());
-                        joined.extend_from_slice(&tick_rate.to_le_bytes());
+                        let mut joined = Vec::with_capacity(7);
+                        joined.put_u8(tag::JOINED);
+                        joined.put_i32_le(pid as i32);
+                        joined.put_u16_le(tick_rate);
                         bus.send_delta(OutFrame {
                             peer_id: entry.peer_id.clone(),
                             kind: FrameKind::Reliable,
@@ -673,8 +674,9 @@ impl NetState {
                 // Only clients known to answer: the packet must be acknowledged.
                 PeerRoute::Udp(_) if entry.heartbeats || entry.rtt.rtt_ms().is_some() => {
                     // A heartbeat reply nobody asked for, which clients ignore.
-                    let mut probe = vec![tag::PONG];
-                    probe.extend_from_slice(&HEARTBEAT_NONCE.to_le_bytes());
+                    let mut probe = Vec::with_capacity(5);
+                    probe.put_u8(tag::PONG);
+                    probe.put_u32_le(HEARTBEAT_NONCE);
                     bus.send_delta(OutFrame {
                         peer_id: entry.peer_id.clone(),
                         kind: FrameKind::Reliable,

@@ -160,7 +160,7 @@ pub fn parse_frame(bytes: &[u8], max_frame_bytes: usize) -> Result<InboundFrame,
             }
             let data = match raw.data {
                 Some(v) => serde_json::to_vec(&v).map_err(|_| ParseError::InvalidJson)?,
-                None => b"{}".to_vec(),
+                None => crate::EMPTY_JSON.to_vec(),
             };
             if data.len() > MAX_BACKEND_DATA {
                 return Err(ParseError::DataTooLarge);

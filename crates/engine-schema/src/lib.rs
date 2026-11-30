@@ -9,7 +9,7 @@ pub mod priority;
 pub mod view;
 
 pub use descriptor::{
-    DESCRIPTOR_MAGIC, DESCRIPTOR_VERSION, JoinOptionsMeta, SchemaDescriptor, SchemaField,
+    DESCRIPTOR_MAGIC, DESCRIPTOR_VERSION, SchemaDescriptor, SchemaField,
     WireKind, wire_hash,
 };
 pub use error::SchemaError;

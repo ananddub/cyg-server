@@ -1,0 +1,5 @@
+error: #[derive(PredictInput)] only supports enums and structs
+ --> tests/ui/input_union.rs:3:25
+  |
+3 | #[derive(PredictInput)] union U { a: u8 }
+  |                         ^^^^^^^^^^^^^^^^^

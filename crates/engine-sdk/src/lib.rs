@@ -37,6 +37,8 @@ pub use messages::{CygInput, CygMessage, message_descriptor, write_dts, write_st
 pub use plugins::{LobbyListing, LobbyRoom, PluginSet, QueueRoom, QueuedPlayer, RelayRoom, RoomPlugin};
 pub use glam::{self, Quat, Vec2, Vec3};
 pub use postcard;
+/// The shared wire codec (`Reader`, `WriteExt`, `Scalar`), also used by generated code.
+pub use cyg_wire as wire;
 #[doc(hidden)]
 pub use room::AutoSyncRoom;
 pub use room::{AuthError, GameRoom};
@@ -49,10 +51,14 @@ pub use serde as __serde;
 pub use serde_json as __json;
 pub use state::{
     MapTracker, OP_REMOVE, OP_UPSERT, Private, PrivateMap, SplitPatch, StateSync, StateTracker,
-    StateView, SyncField, Syncable, schema_descriptor,
+    IntoEntityId, StateView, SyncField, Syncable, schema_descriptor,
 };
 
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(all(not(target_arch = "wasm32"), test))]
+mod view_entity_tests;
+#[cfg(test)]
+mod wire_migration_tests;

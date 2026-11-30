@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use bytes::Bytes;
+use bytes::{BufMut, Bytes};
 use engine_bus::clock::mono_ns;
 use engine_bus::{Bus, FrameKind, OutFrame, PeerId};
 use engine_config::RoomVariantDef;
@@ -95,8 +95,8 @@ impl BuiltinRoom {
             Self::Lobby => {
                 let count = rooms.room_count() as u32;
                 let mut payload = Vec::with_capacity(5);
-                payload.push(tag::STATE);
-                payload.extend_from_slice(&count.to_le_bytes());
+                payload.put_u8(tag::STATE);
+                payload.put_u32_le(count);
                 send(bus, peer_id, Bytes::from(payload));
                 let listings: Vec<RoomListing> = rooms
                     .list_rooms()
@@ -220,12 +220,7 @@ fn start_match(
 
 /// A named server message: `[0x02][kind len u16][kind][payload]`.
 pub(crate) fn message(kind: &str, payload: &[u8]) -> Bytes {
-    let mut out = Vec::with_capacity(3 + kind.len() + payload.len());
-    out.push(tag::MESSAGE);
-    out.extend_from_slice(&(kind.len() as u16).to_le_bytes());
-    out.extend_from_slice(kind.as_bytes());
-    out.extend_from_slice(payload);
-    Bytes::from(out)
+    Bytes::from(cyg_wire::named_message(tag::MESSAGE, kind.as_bytes(), payload))
 }
 
 pub(crate) fn send(bus: &Bus, peer_id: &PeerId, bytes: Bytes) {
@@ -234,4 +229,27 @@ pub(crate) fn send(bus: &Bus, peer_id: &PeerId, bytes: Bytes) {
         kind: FrameKind::Reliable,
         bytes,
     });
+}
+
+#[cfg(test)]
+mod message_tests {
+    use super::*;
+
+    #[test]
+    fn message_frame_is_tag_len_kind_payload() {
+        let m = message("match_ready", b"abc");
+        assert_eq!(m[0], tag::MESSAGE);
+        assert_eq!(u16::from_le_bytes([m[1], m[2]]) as usize, "match_ready".len());
+        assert_eq!(&m[3..14], b"match_ready");
+        assert_eq!(&m[14..], b"abc");
+    }
+
+    #[test]
+    fn oversized_kind_does_not_corrupt_the_frame() {
+        let kind = "k".repeat(70_000);
+        let m = message(&kind, b"xyz");
+        assert_eq!(u16::from_le_bytes([m[1], m[2]]), u16::MAX);
+        assert_eq!(m.len(), 3 + u16::MAX as usize + 3);
+        assert_eq!(&m[m.len() - 3..], b"xyz");
+    }
 }

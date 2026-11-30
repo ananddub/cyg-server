@@ -49,7 +49,7 @@ fn bench_wasm(c: &mut Criterion) {
             (func (export "on_input") (param i32 i32 i32))
             (func (export "on_command") (param i32 i32 i32 f32))
             (func (export "on_webhook") (param i32 i32 i32 i32))
-            (func (export "on_leave") (param i32))
+            (func (export "on_leave") (param i32 i32))
             (func (export "on_drop") (param i32))
             (func (export "on_reconnect") (param i32))
             (func (export "on_dispose"))
@@ -134,7 +134,7 @@ fn bench_wasm(c: &mut Criterion) {
         });
     });
     g.bench_function("on_leave", |b| {
-        b.iter(|| room.call_on_leave(black_box(1)).unwrap());
+        b.iter(|| room.call_on_leave(black_box(1), black_box(true)).unwrap());
     });
     g.bench_function("on_drop", |b| {
         b.iter(|| room.call_on_drop(black_box(1)).unwrap());

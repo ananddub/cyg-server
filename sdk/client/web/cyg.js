@@ -86,6 +86,10 @@ class WasmBridge {
     this.w = exports;
     this.ptr = exports.cyg_client_new();
     this.caps = { in: 0, out: 0, name: 0, ids: 0 };
+    this._u8Buffer = null;
+    this._u8 = null;
+    this._dvBuffer = null;
+    this._dv = null;
     this._ensure("in", 4096);
     this._ensure("out", 4096);
     this._ensure("name", 256);
@@ -93,12 +97,24 @@ class WasmBridge {
     this.metaPtr = exports.cyg_client_alloc(32);
   }
 
+  /** A `Uint8Array` over wasm memory, rebuilt only when `memory.grow` replaces the buffer. */
   _memU8() {
-    return new Uint8Array(this.w.memory.buffer);
+    const buffer = this.w.memory.buffer;
+    if (this._u8Buffer !== buffer) {
+      this._u8Buffer = buffer;
+      this._u8 = new Uint8Array(buffer);
+    }
+    return this._u8;
   }
 
+  /** A `DataView` over wasm memory, rebuilt only when `memory.grow` replaces the buffer. */
   _memDV() {
-    return new DataView(this.w.memory.buffer);
+    const buffer = this.w.memory.buffer;
+    if (this._dvBuffer !== buffer) {
+      this._dvBuffer = buffer;
+      this._dv = new DataView(buffer);
+    }
+    return this._dv;
   }
 
   /** Grow one of the scratch buffers (`in`, `out`, `name`, `ids`) to at least `len` bytes. */
@@ -706,6 +722,98 @@ class WasmBridge {
   }
 }
 
+/**
+ * Every wire scalar once: byte size, `DataView` setter/getter, and (for integers) the
+ * range a value must be in. `bool` is one byte; 64-bit values go through `BigInt`.
+ */
+const SCALARS = {
+  i8: { size: 1, set: "setInt8", get: "getInt8", lo: -128, hi: 127 },
+  u8: { size: 1, set: "setUint8", get: "getUint8", lo: 0, hi: 255 },
+  bool: { size: 1, set: "setUint8", get: "getUint8" },
+  i16: { size: 2, set: "setInt16", get: "getInt16", lo: -32768, hi: 32767 },
+  u16: { size: 2, set: "setUint16", get: "getUint16", lo: 0, hi: 65535 },
+  i32: { size: 4, set: "setInt32", get: "getInt32", lo: -2147483648, hi: 2147483647 },
+  u32: { size: 4, set: "setUint32", get: "getUint32", lo: 0, hi: 4294967295 },
+  i64: { size: 8, set: "setBigInt64", get: "getBigInt64", big: true },
+  u64: { size: 8, set: "setBigUint64", get: "getBigUint64", big: true },
+  f32: { size: 4, set: "setFloat32", get: "getFloat32", float: true },
+  f64: { size: 8, set: "setFloat64", get: "getFloat64", float: true },
+};
+
+/** Bytes a field of `ty` takes at least (vec2/vec3 are two/three `f32`). */
+const WIRE_SCALAR_SIZE = {
+  ...Object.fromEntries(Object.entries(SCALARS).map(([k, v]) => [k, v.size])),
+  vec2: 8,
+  vec3: 12,
+};
+
+/** A growable little-endian byte buffer: one `Uint8Array` + `DataView`, no per-value allocation. */
+class Writer {
+  constructor(capacity = 64) {
+    this.buf = new Uint8Array(capacity);
+    this.dv = new DataView(this.buf.buffer);
+    this.length = 0;
+  }
+
+  _reserve(n) {
+    const need = this.length + n;
+    if (need <= this.buf.length) return;
+    const next = new Uint8Array(Math.max(need, this.buf.length * 2));
+    next.set(this.buf.subarray(0, this.length));
+    this.buf = next;
+    this.dv = new DataView(next.buffer);
+  }
+
+  /** One scalar of `ty` (a `SCALARS` key); 64-bit types take any `BigInt`-able value. */
+  scalar(ty, value) {
+    const sc = SCALARS[ty];
+    this._reserve(sc.size);
+    if (sc.big) {
+      const big = BigInt(value);
+      this.dv[sc.set](this.length, ty === "u64" ? BigInt.asUintN(64, big) : BigInt.asIntN(64, big), true);
+    } else if (ty === "bool") {
+      this.buf[this.length] = value ? 1 : 0;
+    } else {
+      this.dv[sc.set](this.length, value, true);
+    }
+    this.length += sc.size;
+  }
+
+  u8(value) {
+    this._reserve(1);
+    this.buf[this.length++] = value;
+  }
+
+  /** A `u16` count, at most 65535. */
+  count16(n) {
+    this.scalar("u16", n);
+  }
+
+  /** Raw bytes. */
+  bytes(bytes) {
+    this._reserve(bytes.length);
+    this.buf.set(bytes, this.length);
+    this.length += bytes.length;
+  }
+
+  /** `u8` length (<= 255 bytes, cut on a UTF-8 char boundary like Rust) then the bytes. */
+  text8(value) {
+    let bytes = textEncoder.encode(String(value));
+    if (bytes.length > 255) {
+      let n = 255;
+      while (n > 0 && (bytes[n] & 0xc0) === 0x80) n--;
+      bytes = bytes.subarray(0, n);
+    }
+    this.u8(bytes.length);
+    this.bytes(bytes);
+  }
+
+  /** The written bytes, as a fresh `Uint8Array`. */
+  finish() {
+    return this.buf.slice(0, this.length);
+  }
+}
+
 class BinaryReader {
   constructor(bytes) {
     this.bytes = bytes;
@@ -972,8 +1080,63 @@ function readWasmFields(exports) {
 }
 
 /** The prediction of one entity; see `Room.predict`. */
+/** Largest world snapshot kept with one command (the client core's limit too). */
+const MAX_WORLD_BYTES = 4096;
+
+/**
+ * Encode `value` as `type` of a `cyg_world_schema` (see `#[derive(PredictWorld)]`):
+ * scalars, `{ fields }` structs and `{ vec, max }` lists (`u16` count first), all
+ * little-endian. Throws on a missing field or a list over its `max`.
+ */
+function encodeWorldValue(type, value, out, path) {
+  if (typeof type === "string") {
+    const sc = SCALARS[type];
+    if (!sc) throw new Error(`world.${path}: unknown type ${type}`);
+    if (sc.float) {
+      if (typeof value !== "number") throw new Error(`world.${path}: expected a number`);
+    } else if (sc.big) {
+      let big;
+      try {
+        big = BigInt(value);
+      } catch {
+        throw new Error(`world.${path}: expected an integer`);
+      }
+      const limit = type === "u64" ? [0n, 2n ** 64n - 1n] : [-(2n ** 63n), 2n ** 63n - 1n];
+      if (big < limit[0] || big > limit[1]) throw new Error(`world.${path}: ${type} out of range`);
+      value = big;
+    } else if (type !== "bool" && (!Number.isInteger(value) || value < sc.lo || value > sc.hi)) {
+      throw new Error(`world.${path}: expected ${type}`);
+    }
+    out.scalar(type, value);
+    return;
+  }
+  if (value === null || typeof value !== "object") throw new Error(`world.${path}: expected an object`);
+  if (type.vec !== undefined) {
+    if (!Array.isArray(value)) throw new Error(`world.${path}: expected an array`);
+    if (value.length > type.max) {
+      throw new Error(`world.${path}: ${value.length} items, at most ${type.max}`);
+    }
+    out.count16(value.length);
+    value.forEach((item, i) => encodeWorldValue(type.vec, item, out, `${path}[${i}]`));
+    return;
+  }
+  for (const field of type.fields) {
+    if (!(field.name in value)) throw new Error(`world.${path}: missing field "${field.name}"`);
+    encodeWorldValue(field.type, value[field.name], out, `${path}.${field.name}`);
+  }
+}
+
+/** The bytes of a world snapshot: given as bytes, or encoded from an object by `schema`. */
+function encodeWorld(schema, snapshot) {
+  if (snapshot instanceof Uint8Array) return snapshot;
+  if (!schema) throw new Error("a world object needs the module's cyg_world_schema");
+  const out = new Writer();
+  encodeWorldValue(schema, snapshot, out, "");
+  return out.finish();
+}
+
 class Prediction {
-  constructor(room, names, step, smoothing, betweenTicks) {
+  constructor(room, names, step, smoothing, betweenTicks, world) {
     this._room = room;
     this._names = names;
     this._step = step;
@@ -982,6 +1145,10 @@ class Prediction {
     this._drawnAt = undefined;
     this._betweenTicks = betweenTicks;
     this._commandAt = undefined;
+    /** `{ get(ctx), encode(snapshot) }` for a world-aware step, else undefined. */
+    this._world = world;
+    /** Frozen per-command world bytes, by command number: client-only, never sent. */
+    this._worlds = new Map();
   }
 
   get _core() {
@@ -994,10 +1161,17 @@ class Prediction {
   }
 
   /** One command applied to `values`, rounded as the server's floats are. */
-  _apply(values, command) {
+  _apply(values, command, world) {
     const state = this._object(values);
-    const next = this._step(state, command) ?? state;
+    const next = this._step(state, command, world) ?? state;
     return this._names.map((name) => Math.fround(next[name]));
+  }
+
+  /** Forget the worlds of commands the server has answered (or a reconnect dropped). */
+  _prune(pending) {
+    if (this._worlds.size === 0) return;
+    const numbers = new Set((pending ?? this._core?.pendingCommands() ?? []).map((c) => c.number));
+    for (const number of this._worlds.keys()) if (!numbers.has(number)) this._worlds.delete(number);
   }
 
   /** Rebuild the prediction if newer server values have arrived. */
@@ -1005,25 +1179,59 @@ class Prediction {
     const server = core.predictionServer();
     if (!server || server.revision === this._replayed) return;
     let values = server.values;
-    for (const { data } of core.pendingCommands()) values = this._apply(values, data);
+    const pending = core.pendingCommands();
+    // Every replay hands the step the same frozen bytes it saw when it was issued.
+    for (const { number, data } of pending) {
+      values = this._apply(values, data, this._worlds.get(number));
+    }
+    this._prune(pending);
     this._replayed = server.revision;
     core.correctPrediction(values);
+  }
+
+  /** Commands whose frozen world is still held (until the server answers them). */
+  get pendingWorlds() {
+    this._prune();
+    return this._worlds.size;
   }
 
   /**
    * Send this tick's command (as `Room.sendCommand`) and apply it at once.
    * Returns its number, or undefined while not connected.
    */
-  command(data) {
+  command(data, options) {
     const core = this._core;
     if (!core) return undefined;
     // Onto the newest server values first, without the new command.
     this._sync(core);
     const body = encodePayload(data);
+    // The world is taken before anything is sent, so a bad one sends nothing.
+    let world;
+    if (this._world) {
+      const expected = core.lastCommand() + 1;
+      const room = this._room;
+      const snapshot =
+        options?.world ??
+        this._world.get({
+          seq: expected,
+          entity: this._entity,
+          serverTime: room.serverTime,
+          tick: room.stateTime?.tick,
+        });
+      if (snapshot !== undefined) {
+        world = this._world.encode(snapshot);
+        if (world.length > MAX_WORLD_BYTES) {
+          throw new Error(`a world snapshot is at most ${MAX_WORLD_BYTES} bytes`);
+        }
+        // A copy: the caller may reuse its buffer, and replays must see these bytes.
+        world = world.slice();
+      }
+    }
     const number = this._room.sendCommand(body);
     const values = core.predicted();
+    if (number !== undefined && world) this._worlds.set(number, world);
     if (number !== undefined && values) {
-      core.setPredicted(this._apply(values, body));
+      core.setPredicted(this._apply(values, body, world));
       this._commandAt = performance.now();
     }
     return number;
@@ -1453,14 +1661,15 @@ export class Room {
    * `smoothing` is how fast corrections fade, per second (`0`: at once). A room
    * predicts one entity; calling again replaces it.
    */
-  predict(entity, fields, step, { smoothing = 12, betweenTicks = false } = {}) {
+  predict(entity, fields, step, { smoothing = 12, betweenTicks = false, _world } = {}) {
     const id = typeof entity === "number" ? entity : entity?.id;
     if (id === undefined) throw new Error("predict needs an entity");
     const rules = fieldRules(fields);
     if (rules.length === 0 || rules.length > 32) throw new Error("predict 1 to 32 fields");
     this.core.predict(id, rules);
     const names = rules.map((r) => r.name);
-    this._prediction = new Prediction(this, names, step, smoothing, betweenTicks);
+    this._prediction = new Prediction(this, names, step, smoothing, betweenTicks, _world);
+    this._prediction._entity = id;
     return this._prediction;
   }
 
@@ -1521,19 +1730,61 @@ export class Room {
       throw new Error("predictWasm requires cyg_fields() export or options.fields");
     }
     const names = fieldRules(fields).map((r) => r.name);
-    const step = (state, command) => {
+    const worldBuf = exports.cyg_world_buf;
+    const stepWorld = exports.cyg_predict_step_world;
+    const wantsWorld = typeof worldBuf === "function" && typeof stepWorld === "function";
+    let world;
+    if (wantsWorld) {
+      if (typeof opts.world !== "function") {
+        throw new Error(
+          "this predict module takes a world: pass options.world = (ctx) => snapshot"
+        );
+      }
+      const version = exports.cyg_world_schema_version?.() >>> 0;
+      if (opts.worldVersion !== undefined && opts.worldVersion !== version) {
+        throw new Error(
+          `world schema version ${version} does not match options.worldVersion ${opts.worldVersion}`
+        );
+      }
+      let schema;
+      if (typeof exports.cyg_world_schema_ptr === "function") {
+        const ptr = exports.cyg_world_schema_ptr() >>> 0;
+        const len = exports.cyg_world_schema_len() >>> 0;
+        schema = JSON.parse(textDecoder.decode(new Uint8Array(memory.buffer, ptr, len)));
+      }
+      world = {
+        get: opts.world,
+        encode: (snapshot) => encodeWorld(schema, snapshot),
+      };
+    } else if (opts.world !== undefined && !this._warnedWorld) {
+      this._warnedWorld = true;
+      console.warn("predictWasm: this module has no cyg_world_buf; options.world is ignored");
+    }
+    const step = (state, command, worldBytes) => {
       const vlen = names.length;
       const cmdBytes = command instanceof Uint8Array ? command : new Uint8Array(command || 0);
       const clen = cmdBytes.length;
       const vptr = valsBuf(vlen) >>> 0;
       const cptr = cmdBuf(clen) >>> 0;
+      // A world-aware step with no stored world (a reconnect dropped it) runs the
+      // module's 2-argument entry, which skips the step unless an empty world is ok.
+      const useWorld = wantsWorld && worldBytes !== undefined;
+      const wlen = useWorld ? worldBytes.length : 0;
+      const wptr = useWorld ? worldBuf(wlen) >>> 0 : 0;
+      if (wantsWorld && !useWorld) {
+        this.lastPredictError = new Error("predict world missing for a replayed command");
+      }
       const f32 = new Float32Array(memory.buffer, vptr, vlen);
       for (let i = 0; i < vlen; i++) f32[i] = state[names[i]] ?? 0;
       if (clen > 0) {
         new Uint8Array(memory.buffer, cptr, clen).set(cmdBytes);
       }
+      if (wlen > 0) {
+        new Uint8Array(memory.buffer, wptr, wlen).set(worldBytes);
+      }
       try {
-        predictStep(vlen, clen, id);
+        if (useWorld) stepWorld(vlen, clen, wlen, id);
+        else predictStep(vlen, clen, id);
       } catch (err) {
         // A trapping step must not wedge reconciliation: keep the state as is.
         this.lastPredictError = err;
@@ -1544,7 +1795,7 @@ export class Room {
       for (let i = 0; i < vlen; i++) next[names[i]] = out[i];
       return next;
     };
-    return this.predict(entity, fields, step, opts);
+    return this.predict(entity, fields, step, { ...opts, _world: world });
   }
 
   spawnPredict({ kind = 0, token = 0, pos = [0, 0, 0], vel = [0, 0, 0] } = {}) {
@@ -1617,6 +1868,18 @@ export class Room {
 
   simView(dt = 0.016, rate = 12) {
     return this.core.simView(dt, rate);
+  }
+
+  simServer() {
+    return this.core.simServer();
+  }
+
+  simCorrect(values) {
+    this.core.simCorrect(values);
+  }
+
+  simAdvance(values) {
+    this.core.simAdvance(values);
   }
 
   /**
@@ -2159,13 +2422,97 @@ export class Client {
  * Build typed compact-binary constructors + decoder matching `#[derive(CygInput)]` and `#[derive(CygMessage)]`.
  * Accepts either `{ Move: [["dx", "f32"], ["dy", "f32"]], Jump: [] }` or `schema_json()` array `[["Move", ...]]`.
  */
+
+/**
+ * Append one field as `#[derive(CygMessage)]` writes it: scalars little-endian,
+ * `string` as a `u8` length (<= 255 bytes) and bytes, `vec:T` as a `u16` count
+ * (at most 65535) then each `T`.
+ */
+function encodeWireField(ty, v, w) {
+  if (ty.startsWith("vec:")) {
+    const inner = ty.slice(4);
+    const list = Array.isArray(v) ? v : Array.from(v ?? []);
+    const count = Math.min(list.length, 0xffff);
+    w.count16(count);
+    for (let i = 0; i < count; i++) encodeWireField(inner, list[i], w);
+  } else if (ty === "i8" || ty === "u8") {
+    w.u8(v & 0xff);
+  } else if (SCALARS[ty]) {
+    w.scalar(ty, v);
+  } else if (ty === "vec2") {
+    w.scalar("f32", v?.x ?? 0);
+    w.scalar("f32", v?.y ?? 0);
+  } else if (ty === "vec3") {
+    w.scalar("f32", v?.x ?? 0);
+    w.scalar("f32", v?.y ?? 0);
+    w.scalar("f32", v?.z ?? 0);
+  } else if (ty === "string") {
+    w.text8(v);
+  } else {
+    throw new Error(`unsupported CygMessage/CygInput field type: ${ty}`);
+  }
+}
+
+/** `[value, nextOffset]` of one field at `off`, or `null` if truncated or malformed. */
+function decodeWireField(ty, u8, dv, off, td) {
+  if (ty.startsWith("vec:")) {
+    const inner = ty.slice(4);
+    if (off + 2 > u8.length) return null;
+    const count = dv.getUint16(off, true);
+    off += 2;
+    // A count the remaining bytes cannot hold is malformed (no huge allocation).
+    const size = WIRE_SCALAR_SIZE[inner] ?? 1;
+    if (off + count * size > u8.length) return null;
+    const list = [];
+    for (let i = 0; i < count; i++) {
+      const read = decodeWireField(inner, u8, dv, off, td);
+      if (read === null) return null;
+      list.push(read[0]);
+      off = read[1];
+    }
+    return [list, off];
+  }
+  const fin = (n) => (Number.isFinite(n) ? n : 0);
+  const size = WIRE_SCALAR_SIZE[ty];
+  if (size !== undefined && off + size > u8.length) return null;
+  const sc = SCALARS[ty];
+  if (sc) {
+    if (ty === "bool") return [u8[off] !== 0, off + 1];
+    const raw = dv[sc.get](off, true);
+    return [sc.big ? Number(raw) : sc.float ? fin(raw) : raw, off + sc.size];
+  }
+  switch (ty) {
+    case "vec2":
+      return [{ x: fin(dv.getFloat32(off, true)), y: fin(dv.getFloat32(off + 4, true)) }, off + 8];
+    case "vec3":
+      return [
+        {
+          x: fin(dv.getFloat32(off, true)),
+          y: fin(dv.getFloat32(off + 4, true)),
+          z: fin(dv.getFloat32(off + 8, true)),
+        },
+        off + 12,
+      ];
+    case "string": {
+      if (off + 1 > u8.length) return null;
+      const len = u8[off];
+      off += 1;
+      if (off + len > u8.length) return null;
+      try {
+        return [td.decode(u8.subarray(off, off + len)), off + len];
+      } catch {
+        return null; // invalid UTF-8: Rust decode_bin returns None too
+      }
+    }
+    default:
+      return null;
+  }
+}
+
 export function defineMessage(spec) {
   const entries = Array.isArray(spec) ? spec : Object.entries(spec);
   const out = {};
-  const scratch = new ArrayBuffer(16);
-  const sview = new DataView(scratch);
   const td = new TextDecoder("utf-8", { fatal: true });
-  const te = new TextEncoder();
 
   entries.forEach(([variant, fields], tag) => {
     out[variant] = (...rawArgs) => {
@@ -2197,58 +2544,12 @@ export function defineMessage(spec) {
           if (i < rawArgs.length) args[fields[i][0]] = rawArgs[i];
         }
       }
-      const chunks = [tag];
+      const w = new Writer(16);
+      w.u8(tag);
       for (const [name, ty] of fields) {
-        const v = args[name] ?? 0;
-        if (ty === "i8" || ty === "u8") chunks.push(v & 0xff);
-        else if (ty === "bool") chunks.push(v ? 1 : 0);
-        else if (ty === "i16") {
-          sview.setInt16(0, v, true);
-          chunks.push(...new Uint8Array(scratch, 0, 2));
-        } else if (ty === "u16") {
-          sview.setUint16(0, v, true);
-          chunks.push(...new Uint8Array(scratch, 0, 2));
-        } else if (ty === "i32") {
-          sview.setInt32(0, v, true);
-          chunks.push(...new Uint8Array(scratch, 0, 4));
-        } else if (ty === "u32") {
-          sview.setUint32(0, v, true);
-          chunks.push(...new Uint8Array(scratch, 0, 4));
-        } else if (ty === "i64") {
-          sview.setBigInt64(0, BigInt(v), true);
-          chunks.push(...new Uint8Array(scratch, 0, 8));
-        } else if (ty === "u64") {
-          sview.setBigUint64(0, BigInt(v), true);
-          chunks.push(...new Uint8Array(scratch, 0, 8));
-        } else if (ty === "f32") {
-          sview.setFloat32(0, v, true);
-          chunks.push(...new Uint8Array(scratch, 0, 4));
-        } else if (ty === "f64") {
-          sview.setFloat64(0, v, true);
-          chunks.push(...new Uint8Array(scratch, 0, 8));
-        } else if (ty === "vec2") {
-          sview.setFloat32(0, v?.x ?? 0, true);
-          sview.setFloat32(4, v?.y ?? 0, true);
-          chunks.push(...new Uint8Array(scratch, 0, 8));
-        } else if (ty === "vec3") {
-          sview.setFloat32(0, v?.x ?? 0, true);
-          sview.setFloat32(4, v?.y ?? 0, true);
-          sview.setFloat32(8, v?.z ?? 0, true);
-          chunks.push(...new Uint8Array(scratch, 0, 12));
-        } else if (ty === "string") {
-          // Truncate to <=255 bytes on a UTF-8 char boundary (matches Rust).
-          let bytes = te.encode(String(v));
-          if (bytes.length > 255) {
-            let n = 255;
-            while (n > 0 && (bytes[n] & 0xc0) === 0x80) n--;
-            bytes = bytes.subarray(0, n);
-          }
-          chunks.push(bytes.length, ...bytes);
-        } else {
-          throw new Error(`unsupported CygMessage/CygInput field type: ${ty}`);
-        }
+        encodeWireField(ty, args[name] ?? (ty.startsWith("vec:") ? [] : 0), w);
       }
-      return new Uint8Array(chunks);
+      return w.finish();
     };
   });
 
@@ -2263,80 +2564,10 @@ export function defineMessage(spec) {
     let off = 1;
     const obj = { type: variant };
     for (const [name, ty] of fields) {
-      if (ty === "i8") {
-        if (off + 1 > u8.length) return null;
-        obj[name] = dv.getInt8(off);
-        off += 1;
-      } else if (ty === "u8") {
-        if (off + 1 > u8.length) return null;
-        obj[name] = u8[off];
-        off += 1;
-      } else if (ty === "bool") {
-        if (off + 1 > u8.length) return null;
-        obj[name] = u8[off] !== 0;
-        off += 1;
-      } else if (ty === "i16") {
-        if (off + 2 > u8.length) return null;
-        obj[name] = dv.getInt16(off, true);
-        off += 2;
-      } else if (ty === "u16") {
-        if (off + 2 > u8.length) return null;
-        obj[name] = dv.getUint16(off, true);
-        off += 2;
-      } else if (ty === "i32") {
-        if (off + 4 > u8.length) return null;
-        obj[name] = dv.getInt32(off, true);
-        off += 4;
-      } else if (ty === "u32") {
-        if (off + 4 > u8.length) return null;
-        obj[name] = dv.getUint32(off, true);
-        off += 4;
-      } else if (ty === "i64") {
-        if (off + 8 > u8.length) return null;
-        obj[name] = Number(dv.getBigInt64(off, true));
-        off += 8;
-      } else if (ty === "u64") {
-        if (off + 8 > u8.length) return null;
-        obj[name] = Number(dv.getBigUint64(off, true));
-        off += 8;
-      } else if (ty === "f32") {
-        if (off + 4 > u8.length) return null;
-        const v = dv.getFloat32(off, true);
-        obj[name] = Number.isFinite(v) ? v : 0;
-        off += 4;
-      } else if (ty === "f64") {
-        if (off + 8 > u8.length) return null;
-        const v = dv.getFloat64(off, true);
-        obj[name] = Number.isFinite(v) ? v : 0;
-        off += 8;
-      } else if (ty === "vec2") {
-        if (off + 8 > u8.length) return null;
-        const fin = (n) => (Number.isFinite(n) ? n : 0);
-        obj[name] = { x: fin(dv.getFloat32(off, true)), y: fin(dv.getFloat32(off + 4, true)) };
-        off += 8;
-      } else if (ty === "vec3") {
-        if (off + 12 > u8.length) return null;
-        const fin = (n) => (Number.isFinite(n) ? n : 0);
-        obj[name] = {
-          x: fin(dv.getFloat32(off, true)),
-          y: fin(dv.getFloat32(off + 4, true)),
-          z: fin(dv.getFloat32(off + 8, true)),
-        };
-        off += 12;
-      } else if (ty === "string") {
-        if (off + 1 > u8.length) return null;
-        const len = u8[off];
-        off += 1;
-        if (off + len > u8.length) return null;
-        try {
-          obj[name] = td.decode(u8.subarray(off, off + len));
-        } catch {
-          return null; // invalid UTF-8: Rust decode_bin returns None too
-        }
-        off += len;
-      } else {
-        return null;
-      }
+      const read = decodeWireField(ty, u8, dv, off, td);
+      if (read === null) return null;
+      obj[name] = read[0];
+      off = read[1];
     }
     return obj;
   };

@@ -9,13 +9,13 @@ description = "Game server and runtime configuration using layered Figment + Ser
 arc-swap = "1"
 engine-constants = { path = "../engine-constants" }
 figment = { version = "0.10", features = ["toml", "env"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde.workspace = true
+serde_json.workspace = true
 smart-default.workspace = true
 strum.workspace = true
 thiserror = "2"
 toml = "0.8"
 
 [dev-dependencies]
-bolero = "0.13"
+bolero.workspace = true
 figment = { version = "0.10", features = ["toml", "env", "test"] }

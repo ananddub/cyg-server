@@ -17,6 +17,7 @@ const RoomMsg = defineMessage([
   ["Damage", [["amount", "i32"]]],
   ["Emote", [["text", "string"]]],
   ["Ready", []],
+  ["Roster", [["ids", "vec:i32"], ["names", "vec:string"]]],
 ]);
 
 const Input = defineInput({
@@ -239,6 +240,21 @@ max_clients = 4
     alice.sendEnum(RoomMsg.Ready());
     await until("binary Ready echoed back", () =>
       binReceived.some((m) => m.type === "Ready")
+    );
+
+    // Vec<T> fields: a list goes out as `u16 count + elements`, the server answers reversed.
+    alice.msg.Roster({ ids: [1, -2, 3], names: ["ann", "bé"] });
+    await until("Roster answered reversed", () =>
+      binReceived.some(
+        (m) =>
+          m.type === "Roster" &&
+          JSON.stringify(m.ids) === "[3,-2,1]" &&
+          JSON.stringify(m.names) === '["bé","ann"]'
+      )
+    );
+    alice.sendEnum(RoomMsg.Roster({ ids: [], names: [] }));
+    await until("empty Roster answered", () =>
+      binReceived.some((m) => m.type === "Roster" && m.ids.length === 0 && m.names.length === 0)
     );
 
     // 11. Zero-codegen room.input Proxy synced via `__input_schema` on join

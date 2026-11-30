@@ -7,18 +7,86 @@ pub struct RayHit {
     pub toi: f32,
 }
 
-#[cfg(target_arch = "wasm32")]
-#[link(wasm_import_module = "env")]
-unsafe extern "C" {
+/// A wasm value type in a host import signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WasmTy {
+    I32,
+    F32,
+    F64,
+}
+
+/// Maps a Rust ABI type (integers, floats, raw pointers) to its wasm value type.
+pub trait WasmAbi {
+    const TY: WasmTy;
+}
+
+macro_rules! wasm_abi {
+    ($($t:ty => $w:ident),* $(,)?) => {$(impl WasmAbi for $t { const TY: WasmTy = WasmTy::$w; })*};
+}
+wasm_abi!(i32 => I32, u32 => I32, f32 => F32, f64 => F64);
+impl<T> WasmAbi for *const T {
+    const TY: WasmTy = WasmTy::I32;
+}
+impl<T> WasmAbi for *mut T {
+    const TY: WasmTy = WasmTy::I32;
+}
+
+/// One import of the `env` module: its wasm name, parameters and optional result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostImport {
+    pub name: &'static str,
+    pub params: &'static [WasmTy],
+    pub result: Option<WasmTy>,
+}
+
+/// Declares every host import once. Each line expands to
+///
+/// * the `extern "C"` import (wasm32),
+/// * a no-op native stub returning the `= default` (native, non-test builds), and
+/// * an entry of [`HOST_IMPORTS`], which the host's tests check against its linker.
+///
+/// `#[link_name = "..."]` renames the wasm import when the Rust name differs.
+macro_rules! host_imports {
+    ($(
+        $(#[link_name = $link:literal])?
+        fn $name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty = $default:expr)?;
+    )*) => {
+        #[cfg(target_arch = "wasm32")]
+        #[link(wasm_import_module = "env")]
+        unsafe extern "C" {
+            $(
+                $(#[link_name = $link])?
+                fn $name($($arg: $ty),*) $(-> $ret)?;
+            )*
+        }
+
+        #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+        mod stubs {
+            $(
+                #[allow(clippy::too_many_arguments)]
+                pub(super) unsafe fn $name($(_: $ty),*) $(-> $ret)? { $($default)? }
+            )*
+        }
+
+        /// Every `env` import the guest SDK declares (wasm name, params, result).
+        pub const HOST_IMPORTS: &[HostImport] = &[$(
+            HostImport {
+                name: host_imports!(@name $name $($link)?),
+                params: &[$(<$ty as WasmAbi>::TY),*],
+                result: host_imports!(@result $($ret)?),
+            },
+        )*];
+    };
+    (@name $name:ident) => { stringify!($name) };
+    (@name $name:ident $link:literal) => { $link };
+    (@result) => { None };
+    (@result $ret:ty) => { Some(<$ret as WasmAbi>::TY) };
+}
+
+host_imports! {
     fn host_send_to(player_id: i32, reliable: i32, ptr: *const u8, len: i32);
     fn host_broadcast(reliable: i32, ptr: *const u8, len: i32);
-    fn host_send_msg(
-        player_id: i32,
-        kind_ptr: *const u8,
-        kind_len: i32,
-        ptr: *const u8,
-        len: i32,
-    );
+    fn host_send_msg(player_id: i32, kind_ptr: *const u8, kind_len: i32, ptr: *const u8, len: i32);
     fn host_emit_msg(kind_ptr: *const u8, kind_len: i32, ptr: *const u8, len: i32);
     fn host_emit_msg_except(
         except_player_id: i32,
@@ -28,6 +96,7 @@ unsafe extern "C" {
         len: i32,
     );
     fn host_sync_state(reliable: i32, ptr: *const u8, len: i32);
+    fn host_set_state_stamp(on: i32);
     fn host_sync_timed(
         player_id: i32,
         s_now_ms: u32,
@@ -36,10 +105,9 @@ unsafe extern "C" {
         ptr: *const u8,
         len: i32,
     );
-    #[link_name = "host_random_u32"]
-    fn raw_random_u32() -> u32;
-    fn host_abi_version() -> u32;
-    fn host_room_id(out_ptr: *mut u8, max_len: i32) -> i32;
+    #[link_name = "host_random_u32"] fn raw_random_u32() -> u32 = 0;
+    fn host_abi_version() -> u32 = engine_constants::wasm::WASM_ABI_VERSION;
+    fn host_room_id(out_ptr: *mut u8, max_len: i32) -> i32 = 0;
     fn host_kick_player(player_id: i32);
     fn host_finish_match(winner_id: i32);
     fn host_spatial_upsert(entity_id: i32, x: f32, y: f32);
@@ -50,7 +118,7 @@ unsafe extern "C" {
         radius: f32,
         out_ptr: *mut i32,
         max_results: i32,
-    ) -> i32;
+    ) -> i32 = 0;
     fn host_spatial3d_upsert(entity_id: i32, x: f32, y: f32, z: f32);
     fn host_spatial3d_remove(entity_id: i32);
     fn host_spatial3d_query(
@@ -60,8 +128,8 @@ unsafe extern "C" {
         radius: f32,
         out_ptr: *mut i32,
         max_results: i32,
-    ) -> i32;
-    fn host_physics_spawn_body(entity_id: i32, kind: i32, x: f32, y: f32, radius: f32) -> i32;
+    ) -> i32 = 0;
+    fn host_physics_spawn_body(entity_id: i32, kind: i32, x: f32, y: f32, radius: f32) -> i32 = 1;
     fn host_physics_step(dt: f32);
     fn host_physics3d_spawn_body(
         entity_id: i32,
@@ -70,7 +138,7 @@ unsafe extern "C" {
         y: f32,
         z: f32,
         radius: f32,
-    ) -> i32;
+    ) -> i32 = 1;
     fn host_physics3d_step(dt: f32);
     fn host_physics_raycast(
         ox: f32,
@@ -79,7 +147,7 @@ unsafe extern "C" {
         dy: f32,
         max_toi: f32,
         out_ptr: *mut u8,
-    ) -> i32;
+    ) -> i32 = 0;
     fn host_physics3d_raycast(
         ox: f32,
         oy: f32,
@@ -89,8 +157,8 @@ unsafe extern "C" {
         dz: f32,
         max_toi: f32,
         out_ptr: *mut u8,
-    ) -> i32;
-    fn host_nav_init_grid(w: i32, h: i32) -> i32;
+    ) -> i32 = 0;
+    fn host_nav_init_grid(w: i32, h: i32) -> i32 = 0;
     fn host_nav_set_blocked(x: i32, y: i32, blocked: i32);
     fn host_nav_find_path(
         sx: i32,
@@ -99,9 +167,9 @@ unsafe extern "C" {
         gy: i32,
         out_ptr: *mut i32,
         max_points: i32,
-    ) -> i32;
-    fn host_clock_ticks() -> i32;
-    fn host_clock_ms() -> f64;
+    ) -> i32 = 0;
+    fn host_clock_ticks() -> i32 = 0;
+    fn host_clock_ms() -> f64 = 0.0;
     fn host_set_metadata(ptr: *const u8, len: i32);
     fn host_set_private(private: i32);
     fn host_set_unlisted(unlisted: i32);
@@ -112,18 +180,18 @@ unsafe extern "C" {
     fn host_interest_budget(bytes: i32);
     fn host_view_add(player_id: i32, entity_id: i32);
     fn host_view_remove(player_id: i32, entity_id: i32);
-    fn host_view_has(player_id: i32, entity_id: i32) -> i32;
-    fn host_client_rtt(player_id: i32) -> f32;
-    fn host_client_jitter(player_id: i32) -> f32;
+    fn host_view_has(player_id: i32, entity_id: i32) -> i32 = 0;
+    fn host_client_rtt(player_id: i32) -> f32 = 0.0;
+    fn host_client_jitter(player_id: i32) -> f32 = 0.0;
     fn host_set_view_delay(player_id: i32, delay_ms: f32);
     fn host_rewind_record(entity_id: i32, x: f32, y: f32, z: f32);
-    fn host_rewind_sample(entity_id: i32, target_tick: f32, out_ptr: *mut f32) -> i32;
+    fn host_rewind_sample(entity_id: i32, target_tick: f32, out_ptr: *mut f32) -> i32 = 0;
     fn host_rewind_at_rtt(
         entity_id: i32,
         player_id: i32,
         tick_rate: f32,
         out_ptr: *mut f32,
-    ) -> i32;
+    ) -> i32 = 0;
     fn host_rewind_remove(entity_id: i32);
     fn host_rewind_record_pose(
         entity_id: i32,
@@ -170,7 +238,7 @@ unsafe extern "C" {
         radius: f32,
         ignore: i32,
         out_ptr: *mut u32,
-    ) -> i32;
+    ) -> i32 = 0;
     fn host_rewind_blast(
         shooter: i32,
         x: f32,
@@ -181,7 +249,7 @@ unsafe extern "C" {
         walls_shield: i32,
         out_ptr: *mut u32,
         max_hits: i32,
-    ) -> i32;
+    ) -> i32 = 0;
     fn host_wall_box(
         x: f32,
         y: f32,
@@ -208,7 +276,7 @@ unsafe extern "C" {
         max_distance: f32,
         ignore: i32,
         out_ptr: *mut u32,
-    ) -> i32;
+    ) -> i32 = 0;
     fn host_register_schema(ptr: *const u8, len: i32);
     fn host_option(
         scope: i32,
@@ -217,290 +285,29 @@ unsafe extern "C" {
         key_len: i32,
         out_ptr: *mut u8,
         max_len: i32,
-    ) -> i32;
+    ) -> i32 = -1;
     fn host_webhook(
         request_id: i32,
         event_ptr: *const u8,
         event_len: i32,
         ptr: *const u8,
         len: i32,
-    ) -> i32;
+    ) -> i32 = 0;
     fn host_backend_emit(
         event_ptr: *const u8,
         event_len: i32,
         ptr: *const u8,
         len: i32,
-    ) -> i32;
-    fn host_backend_connected() -> i32;
+    ) -> i32 = -1;
+    fn host_backend_connected() -> i32 = 0;
     fn host_allow_reconnection(player_id: i32, seconds: i32);
-    fn host_physics_position(entity_id: i32, out_ptr: *mut f32) -> i32;
-    fn host_physics3d_position(entity_id: i32, out_ptr: *mut f32) -> i32;
+    fn host_physics_position(entity_id: i32, out_ptr: *mut f32) -> i32 = 0;
+    fn host_physics3d_position(entity_id: i32, out_ptr: *mut f32) -> i32 = 0;
     fn host_voice_set_position(player_id: i32, x: f32, y: f32, z: f32);
     fn host_voice_set_mute(player_id: i32, muted: i32);
     fn host_voice_set_deafened(player_id: i32, deafened: i32);
     fn host_voice_set_peer_mute(listener_id: i32, speaker_id: i32, muted: i32);
     fn host_auth_error(player_id: i32, code: i32, ptr: *const u8, len: i32);
-}
-
-#[cfg(all(not(target_arch = "wasm32"), not(test)))]
-mod stubs {
-    pub(super) unsafe fn host_send_to(_: i32, _: i32, _: *const u8, _: i32) {}
-    pub(super) unsafe fn host_broadcast(_: i32, _: *const u8, _: i32) {}
-    pub(super) unsafe fn host_send_msg(_: i32, _: *const u8, _: i32, _: *const u8, _: i32) {}
-    pub(super) unsafe fn host_emit_msg(_: *const u8, _: i32, _: *const u8, _: i32) {}
-    pub(super) unsafe fn host_emit_msg_except(_: i32, _: *const u8, _: i32, _: *const u8, _: i32) {}
-    pub(super) unsafe fn host_sync_state(_: i32, _: *const u8, _: i32) {}
-    pub(super) unsafe fn host_sync_timed(_: i32, _: u32, _: u32, _: i32, _: *const u8, _: i32) {}
-    pub(super) unsafe fn raw_random_u32() -> u32 {
-        0
-    }
-    pub(super) unsafe fn host_abi_version() -> u32 {
-        engine_constants::wasm::WASM_ABI_VERSION
-    }
-    pub(super) unsafe fn host_room_id(_: *mut u8, _: i32) -> i32 {
-        0
-    }
-    pub(super) unsafe fn host_kick_player(_: i32) {}
-    pub(super) unsafe fn host_finish_match(_: i32) {}
-    pub(super) unsafe fn host_spatial_upsert(_: i32, _: f32, _: f32) {}
-    pub(super) unsafe fn host_spatial_remove(_: i32) {}
-    pub(super) unsafe fn host_spatial_query(_: f32, _: f32, _: f32, _: *mut i32, _: i32) -> i32 {
-        0
-    }
-    pub(super) unsafe fn host_spatial3d_upsert(_: i32, _: f32, _: f32, _: f32) {}
-    pub(super) unsafe fn host_spatial3d_remove(_: i32) {}
-    pub(super) unsafe fn host_spatial3d_query(
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: *mut i32,
-        _: i32,
-    ) -> i32 {
-        0
-    }
-    pub(super) unsafe fn host_physics_spawn_body(_: i32, _: i32, _: f32, _: f32, _: f32) -> i32 {
-        1
-    }
-    pub(super) unsafe fn host_physics_step(_: f32) {}
-    pub(super) unsafe fn host_physics3d_spawn_body(
-        _: i32,
-        _: i32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-    ) -> i32 {
-        1
-    }
-    pub(super) unsafe fn host_physics3d_step(_: f32) {}
-    pub(super) unsafe fn host_nav_init_grid(_: i32, _: i32) -> i32 {
-        0
-    }
-    pub(super) unsafe fn host_nav_set_blocked(_: i32, _: i32, _: i32) {}
-    pub(super) unsafe fn host_nav_find_path(_: i32, _: i32, _: i32, _: i32, _: *mut i32, _: i32) -> i32 {
-        0
-    }
-    pub(super) unsafe fn host_clock_ticks() -> i32 {
-        0
-    }
-    pub(super) unsafe fn host_clock_ms() -> f64 {
-        0.0
-    }
-    pub(super) unsafe fn host_set_metadata(_: *const u8, _: i32) {}
-    pub(super) unsafe fn host_set_private(_: i32) {}
-    pub(super) unsafe fn host_set_unlisted(_: i32) {}
-    pub(super) unsafe fn host_set_locked(_: i32) {}
-    pub(super) unsafe fn host_set_max_clients(_: i32) {}
-    pub(super) unsafe fn host_interest_set(_: i32, _: f32, _: f32) {}
-    pub(super) unsafe fn host_interest_observe(_: i32, _: f32, _: f32, _: f32) {}
-    pub(super) unsafe fn host_interest_budget(_: i32) {}
-    pub(super) unsafe fn host_view_add(_: i32, _: i32) {}
-    pub(super) unsafe fn host_view_remove(_: i32, _: i32) {}
-    pub(super) unsafe fn host_view_has(_: i32, _: i32) -> i32 {
-        0
-    }
-    pub(super) unsafe fn host_client_rtt(_: i32) -> f32 {
-        0.0
-    }
-    pub(super) unsafe fn host_client_jitter(_: i32) -> f32 {
-        0.0
-    }
-    pub(super) unsafe fn host_set_view_delay(_: i32, _: f32) {}
-    pub(super) unsafe fn host_rewind_record(_: i32, _: f32, _: f32, _: f32) {}
-    pub(super) unsafe fn host_rewind_sample(_: i32, _: f32, _: *mut f32) -> i32 {
-        0
-    }
-    pub(super) unsafe fn host_rewind_at_rtt(_: i32, _: i32, _: f32, _: *mut f32) -> i32 {
-        0
-    }
-    pub(super) unsafe fn host_rewind_remove(_: i32) {}
-    #[allow(clippy::too_many_arguments)]
-    pub(super) unsafe fn host_rewind_record_pose(
-        _: i32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-    ) {
-    }
-    pub(super) unsafe fn host_hitbox_sphere(_: i32, _: i32, _: f32, _: f32, _: f32, _: f32) {}
-    #[allow(clippy::too_many_arguments)]
-    pub(super) unsafe fn host_hitbox_box(
-        _: i32,
-        _: i32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-    ) {
-    }
-    #[allow(clippy::too_many_arguments)]
-    pub(super) unsafe fn host_hitbox_capsule(
-        _: i32,
-        _: i32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-    ) {
-    }
-    pub(super) unsafe fn host_hitbox_clear(_: i32) {}
-    #[allow(clippy::too_many_arguments)]
-    pub(super) unsafe fn host_rewind_sweep(
-        _: i32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: i32,
-        _: *mut u32,
-    ) -> i32 {
-        0
-    }
-    #[allow(clippy::too_many_arguments)]
-    pub(super) unsafe fn host_rewind_blast(
-        _: i32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: i32,
-        _: i32,
-        _: *mut u32,
-        _: i32,
-    ) -> i32 {
-        0
-    }
-    #[allow(clippy::too_many_arguments)]
-    pub(super) unsafe fn host_wall_box(
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-    ) {
-    }
-    pub(super) unsafe fn host_wall_sphere(_: f32, _: f32, _: f32, _: f32) {}
-    #[allow(clippy::too_many_arguments)]
-    pub(super) unsafe fn host_wall_capsule(
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-    ) {
-    }
-    pub(super) unsafe fn host_wall_clear() {}
-    #[allow(clippy::too_many_arguments)]
-    pub(super) unsafe fn host_rewind_raycast(
-        _: i32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: i32,
-        _: *mut u32,
-    ) -> i32 {
-        0
-    }
-    pub(super) unsafe fn host_register_schema(_: *const u8, _: i32) {}
-    pub(super) unsafe fn host_option(
-        _: i32,
-        _: i32,
-        _: *const u8,
-        _: i32,
-        _: *mut u8,
-        _: i32,
-    ) -> i32 {
-        -1
-    }
-    pub(super) unsafe fn host_webhook(_: i32, _: *const u8, _: i32, _: *const u8, _: i32) -> i32 {
-        0
-    }
-    pub(super) unsafe fn host_backend_emit(_: *const u8, _: i32, _: *const u8, _: i32) -> i32 {
-        -1
-    }
-    pub(super) unsafe fn host_backend_connected() -> i32 {
-        0
-    }
-    pub(super) unsafe fn host_allow_reconnection(_: i32, _: i32) {}
-    pub(super) unsafe fn host_physics_position(_: i32, _: *mut f32) -> i32 {
-        0
-    }
-    pub(super) unsafe fn host_physics3d_position(_: i32, _: *mut f32) -> i32 {
-        0
-    }
-    pub(super) unsafe fn host_physics_raycast(
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: *mut u8,
-    ) -> i32 {
-        0
-    }
-    #[allow(clippy::too_many_arguments)]
-    pub(super) unsafe fn host_physics3d_raycast(
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: f32,
-        _: *mut u8,
-    ) -> i32 {
-        0
-    }
-    pub(super) unsafe fn host_voice_set_position(_: i32, _: f32, _: f32, _: f32) {}
-    pub(super) unsafe fn host_voice_set_mute(_: i32, _: i32) {}
-    pub(super) unsafe fn host_voice_set_deafened(_: i32, _: i32) {}
-    pub(super) unsafe fn host_voice_set_peer_mute(_: i32, _: i32, _: i32) {}
-    pub(super) unsafe fn host_auth_error(_: i32, _: i32, _: *const u8, _: i32) {}
 }
 
 #[cfg(all(not(target_arch = "wasm32"), test))]
@@ -545,6 +352,7 @@ mod stubs {
         pub emitted_msgs_except: Vec<(i32, String, Vec<u8>)>,
         pub synced_states: Vec<(bool, Vec<u8>)>,
         pub synced_timed: Vec<(i32, u32, u32, bool, Vec<u8>)>,
+        pub state_stamp: bool,
         pub kicked: Vec<i32>,
         pub winners: Vec<i32>,
         pub schemas: Vec<String>,
@@ -592,6 +400,7 @@ mod stubs {
                 emitted_msgs_except: Vec::new(),
                 synced_states: Vec::new(),
                 synced_timed: Vec::new(),
+                state_stamp: true,
                 kicked: Vec::new(),
                 winners: Vec::new(),
                 schemas: Vec::new(),
@@ -666,6 +475,9 @@ mod stubs {
     pub(super) unsafe fn host_sync_state(rel: i32, ptr: *const u8, len: i32) {
         let bytes = unsafe { slice_bytes(ptr, len) };
         with_mock_host(|h| h.synced_states.push((rel != 0, bytes)));
+    }
+    pub(super) unsafe fn host_set_state_stamp(on: i32) {
+        with_mock_host(|h| h.state_stamp = on != 0);
     }
     pub(super) unsafe fn host_sync_timed(
         pid: i32,
@@ -754,8 +566,12 @@ mod stubs {
                 return 0;
             };
             let mut bytes = [0u8; 8];
-            bytes[0..4].copy_from_slice(&eid.to_le_bytes());
-            bytes[4..8].copy_from_slice(&toi.to_le_bytes());
+            {
+                use cyg_wire::bytes::BufMut as _;
+                let mut w: &mut [u8] = &mut bytes;
+                w.put_i32_le(eid);
+                w.put_f32_le(toi);
+            }
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_ptr, 8) };
             1
         })
@@ -792,8 +608,12 @@ mod stubs {
                 return 0;
             };
             let mut bytes = [0u8; 8];
-            bytes[0..4].copy_from_slice(&eid.to_le_bytes());
-            bytes[4..8].copy_from_slice(&toi.to_le_bytes());
+            {
+                use cyg_wire::bytes::BufMut as _;
+                let mut w: &mut [u8] = &mut bytes;
+                w.put_i32_le(eid);
+                w.put_f32_le(toi);
+            }
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_ptr, 8) };
             1
         })
@@ -1212,6 +1032,12 @@ pub fn sync_state(reliable: bool, data: &[u8]) {
     unsafe { host_sync_state(i32::from(reliable), data.as_ptr(), data.len() as i32) };
 }
 
+/// Turn the host's automatic `OP_TIME` stamp on state frames on or off.
+#[inline]
+pub fn set_state_stamp(on: bool) {
+    unsafe { host_set_state_stamp(i32::from(on)) };
+}
+
 #[inline]
 pub fn sync_timed(player_id: i32, s_now_ms: u32, input_seq: u32, reliable: bool, data: &[u8]) {
     unsafe {
@@ -1307,10 +1133,11 @@ pub fn physics_raycast(ox: f32, oy: f32, dx: f32, dy: f32, max_toi: f32) -> RayH
     if unsafe { host_physics_raycast(ox, oy, dx, dy, max_toi, out.as_mut_ptr()) } == 0 {
         return RayHit::default();
     }
+    let mut r = cyg_wire::Reader::new(&out);
     RayHit {
         hit: true,
-        entity_id: i32::from_le_bytes([out[0], out[1], out[2], out[3]]),
-        toi: f32::from_le_bytes([out[4], out[5], out[6], out[7]]),
+        entity_id: r.i32().unwrap_or_default(),
+        toi: r.f32().unwrap_or_default(),
     }
 }
 
@@ -1345,10 +1172,11 @@ pub fn physics3d_raycast(
     if unsafe { host_physics3d_raycast(ox, oy, oz, dx, dy, dz, max_toi, out.as_mut_ptr()) } == 0 {
         return RayHit::default();
     }
+    let mut r = cyg_wire::Reader::new(&out);
     RayHit {
         hit: true,
-        entity_id: i32::from_le_bytes([out[0], out[1], out[2], out[3]]),
-        toi: f32::from_le_bytes([out[4], out[5], out[6], out[7]]),
+        entity_id: r.i32().unwrap_or_default(),
+        toi: r.f32().unwrap_or_default(),
     }
 }
 

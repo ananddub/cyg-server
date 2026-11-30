@@ -4,6 +4,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, OnceLock};
 
 use engine_config::LimitsConfig;
+use smallvec::SmallVec;
 use tokio::sync::mpsc;
 
 use crate::types::{
@@ -156,13 +157,7 @@ impl SignalHub {
         if target == "server"
             && let Some(sink) = self.server_sink.get()
         {
-            let from = match &msg {
-                SignalMsg::Offer { from, .. }
-                | SignalMsg::Answer { from, .. }
-                | SignalMsg::Ice { from, .. } => Some(from.as_str()),
-                _ => None,
-            };
-            if let Some(sender) = from
+            if let Some((sender, _)) = msg.route().map(|(f, t)| (f.as_str(), t))
                 && sender != "server"
                 && !self.peers.contains_async(sender).await
             {
@@ -188,7 +183,7 @@ impl SignalHub {
 
     /// Broadcast a signaling message to all peers in `room`, optionally excluding `exclude`.
     pub async fn broadcast_room(&self, room: &str, exclude: Option<&str>, msg: &SignalMsg) {
-        let targets: Vec<PeerId> = match self.rooms.get_async(room).await {
+        let targets: SmallVec<[PeerId; 16]> = match self.rooms.get_async(room).await {
             Some(list) => list
                 .iter()
                 .filter(|id| exclude.is_none_or(|ex| id.as_str() != ex))

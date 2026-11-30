@@ -1,0 +1,5 @@
+error: `max` must be 1..=65535
+ --> tests/ui/world_max_too_big.rs:3:69
+  |
+3 | #[derive(PredictWorld)] struct W { #[predict_world(max = 65536)] v: Vec<u8> }
+  |                                                                     ^^^^^^^

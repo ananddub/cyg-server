@@ -2,14 +2,8 @@
 
 use std::time::Duration;
 
-/// Default authoritative room tick rate in Hz.
-pub const DEFAULT_TICK_RATE: u32 = 60;
-
 /// Default seat reservation time-to-live before expiration in milliseconds.
 pub const DEFAULT_SEAT_TTL_MS: u64 = 15_000;
-
-/// Default seat reservation TTL duration.
-pub const DEFAULT_SEAT_TTL: Duration = Duration::from_millis(DEFAULT_SEAT_TTL_MS);
 
 /// Number of lobby events preserved in the replay log for `?since=`.
 pub const LOBBY_HISTORY_SIZE: usize = 1024;
@@ -31,12 +25,6 @@ pub const MAX_TOKEN_LEN: usize = 8 * 1024;
 
 /// Tolerated clock leeway in seconds for JWT expiration validation.
 pub const AUTH_CLOCK_LEEWAY_SECS: u64 = 5;
-
-/// Default watchdog epoch check period in milliseconds.
-pub const DEFAULT_WATCHDOG_PERIOD_MS: u64 = 5;
-
-/// Default watchdog epoch check period duration.
-pub const DEFAULT_WATCHDOG_PERIOD: Duration = Duration::from_millis(DEFAULT_WATCHDOG_PERIOD_MS);
 
 // ─── Input Command Backlog Limits ────────────────────────────────────────────
 

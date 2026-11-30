@@ -1,0 +1,5 @@
+error: #[derive(PredictState)] only supports structs
+ --> tests/ui/state_enum.rs:3:25
+  |
+3 | #[derive(PredictState)] enum E { A }
+  |                         ^^^^^^^^^^^^

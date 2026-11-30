@@ -10,10 +10,10 @@ use engine_net::MioUdpTransport;
 use engine_server::GameHost;
 use engine_server::net::run_mio_udp_pump;
 use engine_webrtc_protocol::{FrameFlags, Opcode, decode_frame, encode_frame};
-use hdrhistogram::Histogram;
 
 use crate::cli::Args;
 use crate::report::LoadtestReport;
+use crate::util::*;
 
 pub fn run(args: Args) -> Result<()> {
     let mut _host_guard: Option<GameHost> = None;
@@ -55,32 +55,19 @@ pub fn run(args: Args) -> Result<()> {
     let total_bytes_tx = Arc::new(AtomicU64::new(0));
     let total_bytes_rx = Arc::new(AtomicU64::new(0));
 
-    let interval = if args.pps > 0 {
-        Duration::from_nanos(1_000_000_000 / args.pps)
-    } else {
-        Duration::from_millis(50)
-    };
+    let interval = tick_interval(args.pps);
 
-    let workers = args.clients.min(32).max(1);
-    let clients_per_worker = (args.clients + workers - 1) / workers;
+    let counts = worker_counts(args.clients);
     let start = Instant::now();
 
-    let mut handles = Vec::with_capacity(workers);
-    for w in 0..workers {
+    let mut handles = Vec::with_capacity(counts.len());
+    for count in counts {
         let stop = Arc::clone(&stop);
         let total_tx = Arc::clone(&total_tx);
         let total_rx = Arc::clone(&total_rx);
         let total_bytes_tx = Arc::clone(&total_bytes_tx);
         let total_bytes_rx = Arc::clone(&total_bytes_rx);
 
-        let count = if (w + 1) * clients_per_worker > args.clients {
-            args.clients.saturating_sub(w * clients_per_worker)
-        } else {
-            clients_per_worker
-        };
-        if count == 0 {
-            continue;
-        }
 
         handles.push(std::thread::spawn(move || {
             let mut sockets = Vec::with_capacity(count);
@@ -92,7 +79,7 @@ pub fn run(args: Args) -> Result<()> {
                 }
             }
 
-            let mut hist = Histogram::<u64>::new_with_bounds(1, 10_000_000, 2).unwrap();
+            let mut hist = new_hist();
             let mut scratch = BytesMut::with_capacity(256);
             let mut rx_buf = [0u8; 2048];
             let mut seq: u16 = 1;
@@ -171,7 +158,7 @@ pub fn run(args: Args) -> Result<()> {
     std::thread::sleep(Duration::from_secs(args.duration));
     stop.store(true, Ordering::Relaxed);
 
-    let mut merged = Histogram::<u64>::new_with_bounds(1, 10_000_000, 2).unwrap();
+    let mut merged = new_hist();
     for h in handles {
         if let Ok(hist) = h.join() {
             let _ = merged.add(hist);
@@ -185,18 +172,12 @@ pub fn run(args: Args) -> Result<()> {
     let elapsed = start.elapsed().as_secs_f64();
     let tx = total_tx.load(Ordering::Relaxed);
     let rx = total_rx.load(Ordering::Relaxed);
-    let tx_mb = total_bytes_tx.load(Ordering::Relaxed) as f64 / (1024.0 * 1024.0);
-    let rx_mb = total_bytes_rx.load(Ordering::Relaxed) as f64 / (1024.0 * 1024.0);
+    let tx_mb = bytes_to_mb(total_bytes_tx.load(Ordering::Relaxed));
+    let rx_mb = bytes_to_mb(total_bytes_rx.load(Ordering::Relaxed));
 
-    let (p50, p95, p99, max) = if merged.len() > 0 {
-        (
-            Some(merged.value_at_quantile(0.50) as f64 / 1000.0),
-            Some(merged.value_at_quantile(0.95) as f64 / 1000.0),
-            Some(merged.value_at_quantile(0.99) as f64 / 1000.0),
-            Some(merged.max() as f64 / 1000.0),
-        )
-    } else {
-        (None, None, None, None)
+    let (p50, p95, p99, max) = match latency_ms(&merged) {
+        Some((a, b, c, d)) => (Some(a), Some(b), Some(c), Some(d)),
+        None => (None, None, None, None),
     };
 
     let rep = LoadtestReport {
@@ -209,8 +190,8 @@ pub fn run(args: Args) -> Result<()> {
         duration_secs: elapsed,
         tx_packets: tx,
         rx_packets: rx,
-        tx_pps: tx as f64 / elapsed,
-        rx_pps: rx as f64 / elapsed,
+        tx_pps: per_sec(tx, elapsed),
+        rx_pps: per_sec(rx, elapsed),
         tx_mb,
         rx_mb,
         latency_p50_ms: p50,

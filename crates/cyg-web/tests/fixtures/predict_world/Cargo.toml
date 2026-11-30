@@ -1,0 +1,17 @@
+[package]
+name = "predict_world_fixture"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+cyg-shared-engine = { path = "../../../../cyg-shared-engine" }
+
+[profile.release]
+opt-level = "s"
+strip = true
+
+[workspace]

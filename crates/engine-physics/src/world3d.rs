@@ -5,9 +5,55 @@ use engine_core::{EntityId, Position3D};
 use glam::Vec3;
 use rapier3d::prelude as r3d;
 use rustc_hash::FxHashMap;
-use std::sync::mpsc;
+use std::sync::Mutex;
 
 use crate::types::{BodyKind, ColliderShape3D, CollisionPair, RayHit3D};
+
+/// Allocation-free collision event sink writing straight into the world's reusable buffer.
+struct CollisionCollector<'a> {
+    entities: &'a FxHashMap<r3d::ColliderHandle, u32>,
+    out: Mutex<&'a mut Vec<CollisionPair>>,
+}
+
+impl r3d::EventHandler for CollisionCollector<'_> {
+    fn handle_collision_event(
+        &self,
+        _bodies: &r3d::RigidBodySet,
+        _colliders: &r3d::ColliderSet,
+        event: r3d::CollisionEvent,
+        _contact_pair: Option<&r3d::ContactPair>,
+    ) {
+        let (c1, c2, started) = match event {
+            r3d::CollisionEvent::Started(c1, c2, _) => (c1, c2, true),
+            r3d::CollisionEvent::Stopped(c1, c2, _) => (c1, c2, false),
+        };
+        if let (Some(&a), Some(&b)) = (self.entities.get(&c1), self.entities.get(&c2)) {
+            self.out
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(CollisionPair { entity_a: a, entity_b: b, started });
+        }
+    }
+
+    fn handle_contact_force_event(
+        &self,
+        _dt: r3d::Real,
+        _bodies: &r3d::RigidBodySet,
+        _colliders: &r3d::ColliderSet,
+        _contact_pair: &r3d::ContactPair,
+        _total_force_magnitude: r3d::Real,
+    ) {
+    }
+
+    fn handle_soft_body_tear_event(
+        &self,
+        _soft_bodies: &r3d::SoftBodySet,
+        _event: &r3d::SoftBodyTearEvent,
+    ) {
+    }
+}
+
+const MAX_SUBSTEPS: u32 = 8;
 
 #[derive(Resource)]
 pub struct PhysicsWorld3D {
@@ -145,9 +191,11 @@ impl PhysicsWorld3D {
 
     pub fn step(&mut self) {
         let physics_hooks = ();
-        let (event_tx, event_rx) = mpsc::channel();
-        let collector =
-            r3d::ChannelEventCollector::new(event_tx, mpsc::channel().0, mpsc::channel().0);
+        self.collisions.clear();
+        let collector = CollisionCollector {
+            entities: &self.collider_entities,
+            out: Mutex::new(&mut self.collisions),
+        };
 
         self.physics_pipeline.step(
             self.gravity,
@@ -164,52 +212,34 @@ impl PhysicsWorld3D {
             &physics_hooks,
             &collector,
         );
-
-        self.collisions.clear();
-        while let Ok(ev) = event_rx.try_recv() {
-            match ev {
-                r3d::CollisionEvent::Started(c1, c2, _) => {
-                    if let (Some(&a), Some(&b)) = (
-                        self.collider_entities.get(&c1),
-                        self.collider_entities.get(&c2),
-                    ) {
-                        self.collisions.push(CollisionPair {
-                            entity_a: a,
-                            entity_b: b,
-                            started: true,
-                        });
-                    }
-                }
-                r3d::CollisionEvent::Stopped(c1, c2, _) => {
-                    if let (Some(&a), Some(&b)) = (
-                        self.collider_entities.get(&c1),
-                        self.collider_entities.get(&c2),
-                    ) {
-                        self.collisions.push(CollisionPair {
-                            entity_a: a,
-                            entity_b: b,
-                            started: false,
-                        });
-                    }
-                }
-            }
-        }
     }
 
     /// Fixed-timestep accumulator: steps physics `dt` chunks and returns number of sub-steps run.
     pub fn step_fixed(&mut self, accumulator: &mut f32, elapsed_secs: f32) -> u32 {
         let dt = self.integration_parameters.dt;
-        *accumulator += elapsed_secs.max(0.0);
+        if elapsed_secs.is_finite() {
+            *accumulator += elapsed_secs.max(0.0);
+        }
+        if !accumulator.is_finite() {
+            *accumulator = 0.0;
+        }
         let mut steps = 0;
-        while *accumulator >= dt && steps < 8 {
+        while *accumulator >= dt && steps < MAX_SUBSTEPS {
             self.step();
             *accumulator -= dt;
             steps += 1;
+        }
+        // Drop backlog beyond the sub-step cap so a stall cannot cause a spiral of death.
+        if *accumulator >= dt {
+            *accumulator = 0.0;
         }
         steps
     }
 
     pub fn raycast(&self, origin: Vec3, dir: Vec3, max_toi: f32, solid: bool) -> Option<RayHit3D> {
+        if !origin.is_finite() || !dir.is_finite() || !(max_toi > 0.0) {
+            return None;
+        }
         let d = dir.normalize_or_zero();
         if d == Vec3::ZERO {
             return None;

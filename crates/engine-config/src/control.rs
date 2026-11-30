@@ -18,12 +18,6 @@ pub struct QuotaScope {
 pub struct QuotaConfig {
     #[default = true]
     pub enabled: bool,
-    #[default = true]
-    pub exempt_console: bool,
-    #[default = 60]
-    pub player_rps: u32,
-    #[default = 120]
-    pub player_burst: u32,
     #[default(default_scopes())]
     pub scopes: BTreeMap<String, QuotaScope>,
     #[default(QuotaScope { cap: 60, period_secs: 60 })]
@@ -52,8 +46,6 @@ pub struct AgonesConfig {
     pub enabled: bool,
     #[default = 9358]
     pub http_port: u16,
-    #[default = 2000]
-    pub health_interval_ms: u64,
     #[default = "127.0.0.1"]
     pub host: String,
 }
@@ -68,10 +60,6 @@ pub struct SessionConfig {
     pub database_db: String,
     pub database_user: String,
     pub database_pass: String,
-    #[default = 64]
-    pub database_memtable_mib: u64,
-    #[default = 32]
-    pub database_cache_mib: u64,
     #[default = "defaultsigningkey"]
     pub signing_key: String,
     #[default = "defaultrefreshsigningkey"]
@@ -109,8 +97,6 @@ pub struct ControlConfig {
     pub rate_limit_rps: u32,
     #[default = 200]
     pub rate_limit_burst: u32,
-    #[default = 10]
-    pub auth_rate_limit_burst: u32,
     pub agones: AgonesConfig,
     pub quotas: QuotaConfig,
     pub session: SessionConfig,
@@ -120,6 +106,5 @@ impl ControlConfig {
     pub fn clamp(&mut self) {
         self.workers = self.workers.clamp(1, 128);
         self.seat_ttl_secs = self.seat_ttl_secs.clamp(5, 3600);
-        self.agones.health_interval_ms = self.agones.health_interval_ms.clamp(250, 60_000);
     }
 }

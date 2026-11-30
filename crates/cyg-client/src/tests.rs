@@ -405,4 +405,77 @@ mod turmoil_tests {
 
         sim.run().unwrap();
     }
+
+    #[test]
+    fn op_remove_clears_entity_smoothing_interp_predictor_and_readd_fires_change_new() {
+        use super::*;
+        use crate::changes::{CHANGE_GONE, CHANGE_NEW, NodeKind};
+        use crate::interpolation::FieldRule;
+        use engine_webrtc_protocol::state::kind::{F32 as KIND_F32, I32 as KIND_I32};
+
+        let mut c = ClientState::new();
+        c.track_changes();
+
+        // Register schema: field 0 = x (f32 = 2), field 1 = hand (i32 = 1)
+        let mut schema = vec![TAG_SCHEMA];
+        schema.extend_from_slice(b"0:2:x,1:1:hand");
+        c.feed_packet(&schema);
+
+        c.interpolate("x", FieldRule::default());
+        c.predict(7, vec![("x".into(), FieldRule::default())]);
+
+        // Initial upsert of entity 7
+        let mut upsert = vec![TAG_STATE, OP_UPSERT];
+        upsert.extend_from_slice(&7i32.to_le_bytes());
+        upsert.push(0);
+        upsert.push(KIND_F32);
+        upsert.extend_from_slice(&12.5f32.to_le_bytes());
+        upsert.push(OP_UPSERT);
+        upsert.extend_from_slice(&7i32.to_le_bytes());
+        upsert.push(1);
+        upsert.push(KIND_I32);
+        upsert.extend_from_slice(&42i32.to_le_bytes());
+        c.feed_packet(&upsert);
+        c.interp.push_snapshot(7, 100, 12.5, 0.0, 0.0);
+
+        assert_eq!(c.entity_ids().as_slice(), &[7]);
+        assert_eq!(c.get_f32(7, "x"), Some(12.5));
+        assert_eq!(c.get_i32(7, "hand"), Some(42));
+        assert!(c.prediction_server().is_some());
+        assert!(c.interp.sample(7, 100.0).is_some());
+        let _ = c.take_changes();
+        while c.pop_event().is_some() {}
+
+        // OP_REMOVE entity 7 -> clears entity, smooth, interp, predictor, emits CHANGE_GONE + 1 EntityRemoved
+        let mut rem = vec![TAG_STATE, OP_REMOVE];
+        rem.extend_from_slice(&7i32.to_le_bytes());
+        c.feed_packet(&rem);
+
+        assert!(c.entity_ids().is_empty());
+        assert_eq!(c.get_f32(7, "x"), None);
+        assert_eq!(c.get_i32(7, "hand"), None);
+        assert!(c.prediction_server().is_none());
+        assert!(c.interp.sample(7, 100.0).is_none());
+
+        let mut removed_events = 0;
+        while let Some(ev) = c.pop_event() {
+            if ev == ClientEvent::EntityRemoved(7) {
+                removed_events += 1;
+            }
+        }
+        assert_eq!(removed_events, 1);
+
+        let changes = c.take_changes().expect("expected CHANGE_GONE batch");
+        assert_eq!(changes[4], CHANGE_GONE);
+        assert_eq!(&changes[5..9], &7i32.to_le_bytes());
+
+        // Re-upsert entity 7 -> emits CHANGE_NEW (NodeKind::Entity) so onAdd fires
+        c.feed_packet(&upsert);
+        assert_eq!(c.entity_ids().as_slice(), &[7]);
+        assert_eq!(c.get_i32(7, "hand"), Some(42));
+        let readd_changes = c.take_changes().expect("expected CHANGE_NEW batch");
+        assert_eq!(readd_changes[4], CHANGE_NEW);
+        assert_eq!(&readd_changes[5..9], &7i32.to_le_bytes());
+        assert_eq!(readd_changes[9], NodeKind::Entity as u8);
+    }
 }

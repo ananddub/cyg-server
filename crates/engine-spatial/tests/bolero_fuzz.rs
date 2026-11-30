@@ -74,3 +74,20 @@ fn fuzz_spatial_2d_and_grid_never_panic() {
             let _ = kd.query_radius(*query, *radius);
         });
 }
+
+#[test]
+fn fuzz_grid_arbitrary_queries_never_panic_or_hang() {
+    bolero::check!()
+        .with_type::<(Vec<(u8, [f64; 2])>, [f64; 2], [f64; 2], f64, f64)>()
+        .for_each(|(ops, a, b, radius, cell)| {
+            let mut grid = GridIndex2D::new(*cell);
+            for &(id, pos) in ops.iter().take(48) {
+                if id % 7 == 0 { grid.remove(id as u32); } else { grid.upsert(id as u32, pos); }
+            }
+            let mut out = Vec::new();
+            grid.query_radius_into(*a, *radius, &mut out);
+            assert!(out.len() <= grid.len());
+            grid.query_aabb_into(*a, *b, &mut out);
+            assert!(out.len() <= grid.len());
+        });
+}

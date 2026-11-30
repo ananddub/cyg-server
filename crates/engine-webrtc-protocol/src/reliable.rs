@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use bytes::{Bytes, BytesMut};
+use cyg_wire::Reader;
 
 use crate::congestion::{AimdConfig, AimdController, CongestionReason, CongestionState};
 use crate::frames::{AckFrame, FrameHeader, Opcode, decode_frame, encode_frame, is_newer_seq};
@@ -56,7 +57,7 @@ pub fn decode_close(packet: &[u8]) -> Option<u16> {
     if hdr.opcode != Opcode::Leave as u8 {
         return None;
     }
-    Some(u16::from_le_bytes(body.get(..2)?.try_into().ok()?))
+    Reader::new(body).u16()
 }
 
 #[derive(Debug, Clone)]

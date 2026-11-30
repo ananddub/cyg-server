@@ -68,9 +68,7 @@ impl EntityValue {
 }
 
 pub(crate) fn write_str(out: &mut Vec<u8>, text: &str) {
-    let len = text.len().min(u16::MAX as usize);
-    out.put_u16_le(len as u16);
-    out.put_slice(&text.as_bytes()[..len]);
+    cyg_wire::WriteExt::put_str_u16(out, text);
 }
 
 #[derive(Debug, Clone, PartialEq)]

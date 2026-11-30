@@ -256,3 +256,36 @@ pub fn expand(input: TokenStream) -> TokenStream {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snake_case_handles_acronyms_and_digits() {
+        assert_eq!(to_snake_case("CamelCase"), "camel_case");
+        assert_eq!(to_snake_case("HTTPServer"), "http_server");
+        assert_eq!(to_snake_case("Foo2Bar"), "foo2_bar");
+        assert_eq!(to_snake_case("a"), "a");
+        assert_eq!(to_snake_case(""), "");
+    }
+
+    #[test]
+    fn event_name_validation() {
+        assert!(is_valid_event_name("a.b:c-d_e"));
+        assert!(is_valid_event_name(&"a".repeat(128)));
+        assert!(!is_valid_event_name(""));
+        assert!(!is_valid_event_name(&"a".repeat(129)));
+        assert!(!is_valid_event_name("room.x"));
+        assert!(!is_valid_event_name("backend.x"));
+        assert!(!is_valid_event_name("bad name"));
+    }
+
+    #[test]
+    fn option_detection() {
+        let t = |s: &str| is_option_ty(&s.parse().unwrap());
+        assert!(t("Option<u8>"));
+        assert!(t("std::option::Option<u8>"));
+        assert!(!t("Vec<u8>"));
+    }
+}

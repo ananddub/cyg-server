@@ -15,6 +15,8 @@ bitflags! {
         /// Replicate only to the owning client (e.g. hidden cards, private inventory).
         const OWNER_ONLY = 1 << 5;
         /// Replicate only when the entity is present in the client's `StateView`.
-        const VIEW       = 1 << 6;
+        const VIEW          = 1 << 6;
+        /// Whole entity is default-deny secret (`#[sync(view_entity)]`).
+        const ENTITY_SECRET = 1 << 7;
     }
 }

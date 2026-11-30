@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { Client, defineInput } from "./cyg.js";
+import { Client, defineInput, defineMessage } from "./cyg.js";
 import initCygWeb, { Client as WebClient } from "./pkg/cyg_web.js";
 
 const Input = defineInput({
@@ -31,6 +31,9 @@ const cygWebWasm = join(root, "sdk/client/web/pkg/cyg_web_bg.wasm");
 const predictManifest = join(root, "crates/cyg-web/tests/fixtures/predict_step/Cargo.toml");
 const predictTarget = join(tmpdir(), "cyg_predict_step_target");
 const predictWasm = join(predictTarget, "wasm32-unknown-unknown/release/predict_step_fixture.wasm");
+const worldManifest = join(root, "crates/cyg-web/tests/fixtures/predict_world/Cargo.toml");
+const worldTarget = join(tmpdir(), "cyg_predict_world_target");
+const worldWasm = join(worldTarget, "wasm32-unknown-unknown/release/predict_world_fixture.wasm");
 
 const missing = !existsSync(binary) ? "build the server first: cargo build -p cyg-server" : false;
 
@@ -485,20 +488,100 @@ describe("Game flow matrix: rust_guest + engine-server + cyg.js", { skip: missin
     await until("fifth is seated somewhere working", () => fifth.state.entities.size >= 1);
   });
 
-  test("PROBE onTimedState: the Rust guest never emits a TIME-stamped state", async () => {
+  test("onTimedState fires with server timestamps for Rust auto-synced state", async () => {
     const room = track(await new Client(base).create("game", { name: "timed" }));
     await until("hero", () => room.state.entities.size === 1);
-    let timed = 0;
-    let plain = 0;
-    room.onTimedState?.(() => timed++);
-    room.onStateChange(() => plain++);
-    for (let i = 0; i < 3; i++) {
+    const timed = [];
+    room.onTimedState((serverMs, inputSeq, payload) => timed.push({ serverMs, inputSeq, payload }));
+    for (let i = 0; i < 4; i++) {
       room.send("move"); // x += 5 each time
-      await new Promise((r) => setTimeout(r, 150));
+      await sleep(150);
     }
-    await until("plain state updates", () => plain > 0, 3000);
-    assert.ok(plain > 0, "state updates must arrive");
-    assert.equal(timed, 0, "OBSERVED: rust-guest state carries no TIME stamp; onTimedState never fires");
+    await until("timed state", () => timed.length >= 3, 3000);
+    // (serverMs, inputSeq, payload), in that order.
+    for (const t of timed) {
+      assert.equal(typeof t.serverMs, "number");
+      assert.equal(typeof t.inputSeq, "number");
+      assert.ok(t.payload instanceof Uint8Array && t.payload.length > 0, "payload is the state frame");
+    }
+    for (let i = 1; i < timed.length; i++) {
+      assert.ok(timed[i].serverMs >= timed[i - 1].serverMs, "server time never goes backwards");
+    }
+    assert.ok(timed.at(-1).serverMs > timed[0].serverMs, "server time advances across ticks");
+    const st = room.stateTime;
+    assert.ok(st, "stateTime is stamped");
+    assert.equal(st.serverTime, timed.at(-1).serverMs, "stateTime follows the newest stamp");
+    assert.ok(st.tick > 0);
+    await until("clock", () => room.serverTime !== undefined, 3000);
+    assert.ok(
+      Math.abs(room.serverTime - st.serverTime) < 3000,
+      `stamps share the clock of room.serverTime (${room.serverTime} vs ${st.serverTime})`,
+    );
+  });
+
+  test("interpolation follows the server's stamps, not arrival time", async () => {
+    const room = track(await new Client(base).create("game", { name: "interp" }));
+    await until("hero", () => room.state.entities.size === 1);
+    const [id] = room.state.entities.keys();
+    room.interpolate(["x"], { delay: 100, extrapolate: 0 });
+    await until("render clock", () => room.renderTime !== undefined, 3000);
+    const samples = [];
+    const stop = Date.now() + 1500;
+    let sent = 0;
+    while (Date.now() < stop) {
+      if (sent < 4 && Date.now() > stop - 1500 + sent * 250) {
+        room.send("move");
+        sent++;
+      }
+      const v = room.sample(id, "x");
+      if (v !== undefined) samples.push(v);
+      await sleep(15);
+    }
+    assert.ok(samples.length > 20);
+    for (let i = 1; i < samples.length; i++) {
+      assert.ok(
+        samples[i] >= samples[i - 1] - 1e-3,
+        `monotone while x only grows: ${samples.map((v) => v.toFixed(2)).join(" ")}`,
+      );
+    }
+    assert.ok(samples.at(-1) <= 20 + 1e-3 && samples[0] >= 0);
+    const between = samples.filter((v) => v > 0.01 && v < 19.99 && Math.abs(v % 5) > 0.01);
+    assert.ok(between.length > 0, "values are interpolated between the 5-unit steps");
+    assert.ok(room.stateTime, "interpolation ran on stamped state");
+  });
+
+  test("Vec<T> message fields round-trip through the Rust guest (cyg.js codec)", async () => {
+    const codec = defineMessage([
+      ["Damage", [["amount", "i32"]]],
+      ["Emote", [["text", "string"]]],
+      ["Ready", []],
+      ["Roster", [["ids", "vec:i32"], ["names", "vec:string"]]],
+    ]);
+    const room = track(await new Client(base).create("game", { name: "lists" }));
+    await until("hero", () => room.state.entities.size === 1);
+    const got = [];
+    room.onEnum(codec, (m) => got.push(m));
+    room.sendEnum(codec.Roster({ ids: [10, 20, 30], names: ["x", "yé", ""] }));
+    await until("reversed roster", () => got.some((m) => m.type === "Roster"));
+    assert.deepEqual(got.find((m) => m.type === "Roster"), {
+      type: "Roster", ids: [30, 20, 10], names: ["", "yé", "x"],
+    });
+    room.sendEnum(codec.Roster({ ids: [], names: [] }));
+    await until("empty roster", () => got.filter((m) => m.type === "Roster").length === 2);
+    // A count that lies is dropped by the server, which keeps serving.
+    room.sendEnum(new Uint8Array([3, 0xff, 0xff]));
+    room.sendEnum(codec.Ready());
+    await until("still alive", () => got.some((m) => m.type === "Ready"));
+  });
+
+  test("reliable and unreliable frames are both stamped", async () => {
+    const room = track(await new Client(base).create("game", { name: "both-kinds" })); // `hit` is reliable, `move` unreliable
+    await until("hero", () => room.state.entities.size === 1);
+    const stamps = [];
+    room.onTimedState((ms) => stamps.push(ms));
+    room.send("hit");
+    room.send("move");
+    await until("both stamped", () => stamps.length >= 2, 3000);
   });
 
   test("room.state is always defined, supports listen, and keeps Object.prototype clean", async () => {
@@ -544,9 +627,56 @@ describe("predictWasm over cyg_web (own server)", { skip: missing }, () => {
       ],
       { cwd: root, stdio: "inherit" }
     );
+    execFileSync(
+      "cargo",
+      [
+        "build", "--release", "--target", "wasm32-unknown-unknown",
+        "--manifest-path", worldManifest, "--target-dir", worldTarget,
+      ],
+      { cwd: root, stdio: "inherit" }
+    );
     await initCygWeb(readFileSync(cygWebWasm));
     const spawned = await spawnServer("");
     stack = spawned;
+  });
+
+  test("a world-aware step agrees with the server when the world matches, and is corrected when it does not", async () => {
+    const client = new WebClient(stack.base);
+    const room = await client.joinOrCreate("game", JSON.stringify({ name: "worldly" }));
+    const id = Number(room.sessionId);
+    await until("entity", () => room.state.entity(id));
+    const hero = room.state.entity(id);
+    await until("room.input schema synced", () => typeof room.input?.Move === "function");
+    const moveOne = room.input.Move(1.0, 0.0);
+    const bytes = new Uint8Array(readFileSync(worldWasm));
+
+    // The race has started and no car boosts: the same rule the server runs.
+    const contexts = [];
+    const open = await room.predictWasm(id, bytes, {
+      fields: ["x"],
+      world: (ctx) => (contexts.push(ctx), { server_time: 1000, go_at: 0, cars: [] }),
+    });
+    const seq = open.command(moveOne);
+    assert.equal(contexts[0].seq, seq, "the getter is told the command's number");
+    assert.equal(contexts[0].entity, id);
+    assert.ok(open.view()[0] > 0.05, "the world-aware step moved the prediction at once");
+    await until("server applied", () => hero.getF32("x") === seq, 4000);
+    await until("agrees", () => Math.abs(open.view()[0] - seq) < 0.35, 3000);
+    await until("world released after the ack", () => open.pendingWorlds === 0, 3000);
+
+    // The world says the race has not started, so the client predicts no move; the
+    // server moves anyway and its answer wins.
+    const gated = await room.predictWasm(id, bytes, {
+      fields: ["x"],
+      world: () => ({ server_time: 0, go_at: 1e12, cars: [] }),
+    });
+    const before = hero.getF32("x");
+    const seq2 = gated.command(moveOne);
+    assert.ok(Math.abs(gated.view(0)[0] - before) < 0.05, "gated: no predicted move");
+    await until("server moved", () => hero.getF32("x") === before + 1, 4000);
+    await until("prediction corrected to the server", () => Math.abs(gated.view()[0] - (before + 1)) < 0.35, 3000);
+    assert.ok(seq2 > seq);
+    room.leave();
   });
 
   test("predictWasm loads a shared Rust step module and predicts ahead of the server", async () => {

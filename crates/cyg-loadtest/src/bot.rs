@@ -14,6 +14,7 @@ use engine_server::net::run_mio_udp_pump;
 
 use crate::cli::Args;
 use crate::report::LoadtestReport;
+use crate::util::*;
 
 pub fn run(args: Args) -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -72,24 +73,11 @@ pub fn run(args: Args) -> Result<()> {
     let total_rx = Arc::new(AtomicU64::new(0));
     let stop = Arc::new(AtomicBool::new(false));
     let start = Instant::now();
-    let interval = if args.pps > 0 {
-        Duration::from_nanos(1_000_000_000 / args.pps)
-    } else {
-        Duration::from_millis(50)
-    };
+    let interval = tick_interval(args.pps);
 
-    let workers = args.clients.min(32).max(1);
-    let bots_per_worker = (args.clients + workers - 1) / workers;
-    let mut handles = Vec::with_capacity(workers);
-    for w in 0..workers {
-        let count = if (w + 1) * bots_per_worker > args.clients {
-            args.clients.saturating_sub(w * bots_per_worker)
-        } else {
-            bots_per_worker
-        };
-        if count == 0 {
-            continue;
-        }
+    let counts = worker_counts(args.clients);
+    let mut handles = Vec::with_capacity(counts.len());
+    for count in counts {
         let room = args.room.clone();
         let joined = Arc::clone(&joined);
         let errors = Arc::clone(&errors);
@@ -175,18 +163,14 @@ pub fn run(args: Args) -> Result<()> {
         clients_requested: args.clients,
         clients_connected: conn,
         errors: errs,
-        success_rate_pct: if args.clients > 0 {
-            (conn as f64 / args.clients as f64) * 100.0
-        } else {
-            100.0
-        },
+        success_rate_pct: success_rate_pct(conn, args.clients),
         duration_secs: elapsed,
         tx_packets: tx,
         rx_packets: rx,
-        tx_pps: tx as f64 / elapsed,
-        rx_pps: rx as f64 / elapsed,
-        tx_mb: (tx * 28) as f64 / (1024.0 * 1024.0),
-        rx_mb: (rx * 28) as f64 / (1024.0 * 1024.0),
+        tx_pps: per_sec(tx, elapsed),
+        rx_pps: per_sec(rx, elapsed),
+        tx_mb: bytes_to_mb(tx * EST_FRAME_BYTES),
+        rx_mb: bytes_to_mb(rx * EST_FRAME_BYTES),
         latency_p50_ms: None,
         latency_p95_ms: None,
         latency_p99_ms: None,

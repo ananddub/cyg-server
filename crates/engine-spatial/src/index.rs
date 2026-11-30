@@ -88,7 +88,7 @@ impl<const K: usize> SpatialIndex<K> {
     /// Zero-allocation visitor for all entities within `radius` of `center`.
     #[inline]
     pub fn for_each_within(&self, center: [f64; K], radius: f64, mut f: impl FnMut(u32, f64)) {
-        if radius < 0.0 {
+        if !(radius >= 0.0) || !center.iter().all(|v| v.is_finite()) {
             return;
         }
         if self.tree.size() != 0 {
@@ -127,12 +127,13 @@ impl<const K: usize> SpatialIndex<K> {
     /// Uses `kiddo`'s `nearest_n` KD-tree query and merges any overflow bucket entries.
     pub fn query_top_k_into(&self, query_pos: [f64; K], k: usize, out: &mut Vec<SpatialHit>) {
         out.clear();
-        if k == 0 {
+        if k == 0 || !query_pos.iter().all(|v| v.is_finite()) {
             return;
         }
         if self.tree.size() != 0
             && let Some(nz) = std::num::NonZeroUsize::new(k)
         {
+            out.reserve(k);
             for hit in self
                 .tree
                 .query(&query_pos)
@@ -151,8 +152,10 @@ impl<const K: usize> SpatialIndex<K> {
                 distance_sq,
             });
         }
-        out.sort_by(|a, b| a.distance_sq.total_cmp(&b.distance_sq));
-        out.truncate(k);
+        if !self.overflow.is_empty() {
+            out.sort_by(|a, b| a.distance_sq.total_cmp(&b.distance_sq));
+            out.truncate(k);
+        }
     }
 
     /// Collect the `k` nearest entities to `query_pos` (sorted closest-first).
@@ -164,6 +167,9 @@ impl<const K: usize> SpatialIndex<K> {
 
     /// Find the closest entity to `query_pos`.
     pub fn nearest(&self, query_pos: [f64; K]) -> Option<SpatialHit> {
+        if !query_pos.iter().all(|v| v.is_finite()) {
+            return None;
+        }
         let from_tree = (self.tree.size() != 0).then(|| {
             let hit = self
                 .tree

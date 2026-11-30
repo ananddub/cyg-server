@@ -29,15 +29,6 @@ pub struct StepContext {
     pub tick: u64,
 }
 
-pub trait Room {
-    fn on_create(&mut self);
-    fn on_join(&mut self, session_id: &SessionId);
-    fn on_tick(&mut self, ctx: StepContext);
-    fn on_input(&mut self, session_id: &SessionId, input: PlayerInput);
-    fn on_leave(&mut self, session_id: &SessionId);
-    fn on_dispose(&mut self);
-}
-
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

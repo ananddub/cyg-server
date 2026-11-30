@@ -1,4 +1,4 @@
-//! Configuration schemas, layered TOML/Env loaders, key rotation, and secret auditing.
+//! Configuration schemas, layered TOML/Env loaders, and secret auditing.
 
 pub mod auth;
 pub mod backend_ws;
@@ -7,7 +7,6 @@ pub mod game;
 pub mod lifecycle;
 pub mod limits;
 pub mod loader;
-pub mod maps;
 pub mod netcode;
 pub mod security;
 pub mod tls;
@@ -23,10 +22,9 @@ pub use game::{DEV_SEAT_SECRET, FeaturesConfig, GameConfig, RoomVariantDef, Runt
 pub use lifecycle::LifecycleConfig;
 pub use limits::LimitsConfig;
 pub use loader::{ConfigError, SharedConfig, load_config, parse_config, reload_shared, shared_config};
-pub use maps::{BootMaps, MapAsset, MapFormat};
 pub use netcode::{AoiConfig, NetcodeConfig, RollbackConfig};
 pub use security::{
-    CURRENT_KEY_ID, PREVIOUS_KEY_ID, Rotation, SecretIssue, audit_secrets, constant_time_eq,
+    SecretIssue, audit_secrets, constant_time_eq,
 };
 pub use tls::TlsConfig;
 pub use transports::{Lane, TransportsConfig};

@@ -1,11 +1,8 @@
-//! Key rotation helpers and boot-time secret strength auditing.
+//! Boot-time secret strength auditing.
 
-use serde::{Deserialize, Serialize};
-use smart_default::SmartDefault;
+use std::net::{IpAddr, SocketAddr};
 
 use crate::game::{DEV_SEAT_SECRET, GameConfig};
-
-pub use engine_constants::config::{CURRENT_KEY_ID, PREVIOUS_KEY_ID};
 
 /// Constant-time string comparison for server-issued secrets.
 pub fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -19,46 +16,48 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SmartDefault)]
-#[serde(default)]
-pub struct Rotation {
-    #[default(CURRENT_KEY_ID.to_string())]
-    pub signing_key_id: String,
-    #[default(PREVIOUS_KEY_ID.to_string())]
-    pub previous_signing_key_id: String,
-    pub previous_signing_key: String,
-    pub previous_refresh_signing_key: String,
-    pub previous_server_key: String,
-    pub previous_seat_secret: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretIssue {
     pub field: &'static str,
     pub reason: &'static str,
 }
 
+/// True for `localhost` or a loopback IP, with or without a port (`127.0.0.1:80`, `[::1]:80`).
+/// Anything unparsable is treated as public (fail closed).
+const MIN_SECRET_LEN: usize = 16;
+const WEAK_REASON: &str = "placeholder or shorter than 16 chars on non-loopback bind";
+
 fn is_loopback_bind(addr: &str) -> bool {
     let a = addr.trim();
-    a == "127.0.0.1" || a == "localhost" || a == "::1"
+    if a.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    if let Ok(sock) = a.parse::<SocketAddr>() {
+        return sock.ip().to_canonical().is_loopback();
+    }
+    let ip = a.trim_start_matches('[').trim_end_matches(']');
+    ip.parse::<IpAddr>().is_ok_and(|ip| ip.to_canonical().is_loopback())
 }
 
 fn is_loopback_ws_url(url: &str) -> bool {
     let Some(rest) = url.trim().strip_prefix("ws://") else {
         return false;
     };
-    let host_port = rest.split('/').next().unwrap_or("");
-    let host = if let Some(h) = host_port.strip_prefix('[') {
-        h.split(']').next().unwrap_or("")
-    } else {
-        host_port.split(':').next().unwrap_or("")
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // Reject userinfo tricks like `ws://127.0.0.1@evil.example/`.
+    if authority.contains('@') {
+        return false;
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(h) => h.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
     };
     is_loopback_bind(host)
 }
 
 fn is_weak_or_placeholder(secret: &str) -> bool {
     let s = secret.trim();
-    s.len() < 16
+    s.len() < MIN_SECRET_LEN
         || s == DEV_SEAT_SECRET
         || s == "defaultsigningkey"
         || s == "defaultrefreshsigningkey"
@@ -84,21 +83,21 @@ pub fn audit_secrets(cfg: &GameConfig) -> Vec<SecretIssue> {
     if !cfg.auth.jwt_secret.is_empty() && is_weak_or_placeholder(&cfg.auth.jwt_secret) {
         issues.push(SecretIssue {
             field: "auth.jwt_secret",
-            reason: "placeholder or shorter than 16 chars on non-loopback bind",
+            reason: WEAK_REASON,
         });
     }
 
     if !cfg.webhook.url.is_empty() && is_weak_or_placeholder(&cfg.webhook.secret) {
         issues.push(SecretIssue {
             field: "webhook.secret",
-            reason: "placeholder or shorter than 16 chars on non-loopback bind",
+            reason: WEAK_REASON,
         });
     }
 
     if cfg.backend_ws.enabled() && is_weak_or_placeholder(&cfg.backend_ws.secret) {
         issues.push(SecretIssue {
             field: "backend_ws.secret",
-            reason: "placeholder or shorter than 16 chars on non-loopback bind",
+            reason: WEAK_REASON,
         });
     }
 
@@ -116,7 +115,7 @@ pub fn audit_secrets(cfg: &GameConfig) -> Vec<SecretIssue> {
         if is_weak_or_placeholder(val) {
             issues.push(SecretIssue {
                 field,
-                reason: "placeholder or shorter than 16 chars on non-loopback bind",
+                reason: WEAK_REASON,
             });
         }
     }

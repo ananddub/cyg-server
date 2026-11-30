@@ -427,7 +427,7 @@ fn bench_state_tracker(c: &mut Criterion) {
         b.iter(|| {
             hp = hp.wrapping_add(1);
             tracker.state.hp = hp;
-            black_box(tracker.flush_with_view(&net, &view));
+            black_box(tracker.flush_with_view(&net, &mut view));
         });
     });
     group.bench_function("send_snapshot", |b| {

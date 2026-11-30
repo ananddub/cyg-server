@@ -9,6 +9,28 @@ use web_sys::{Headers, Request, RequestInit, Response};
 use crate::lobby::Lobby;
 use crate::room::Room;
 
+/// An `Error` as `cyg.js` raises it: `matchmake failed (status): body`, with `.status`.
+pub(crate) fn matchmake_error(status: u16, body: &str) -> JsValue {
+    let err = js_sys::Error::new(&format!("matchmake failed ({status}): {body}"));
+    let _ = crate::js::set(&err, "status", &JsValue::from_f64(f64::from(status)));
+    err.into()
+}
+
+/// WebSocket URL for a seat reservation `{ wsPort, wsPath, seatToken }`, as `cyg.js`'s `seatWsUrl`.
+#[wasm_bindgen(js_name = seatWsUrl)]
+pub fn seat_ws_url(base_ws_url: &str, seat: JsValue) -> Result<String, JsValue> {
+    let get = |k: &str| crate::js::get(&seat, k);
+    let port = crate::js::number(&seat, "wsPort");
+    let path = get("wsPath").as_string().unwrap_or_default();
+    let port = if port.is_finite() && (0.0..=65535.0).contains(&port) { port as u16 } else { 0 };
+    if seat.is_falsy() || (port == 0 && path.is_empty()) {
+        return Ok(base_ws_url.to_owned());
+    }
+    let token = get("seatToken").as_string().unwrap_or_default();
+    seat_url(base_ws_url, port, &path, &token)
+        .ok_or_else(|| JsValue::from_str(&format!("invalid seat reservation for {base_ws_url}")))
+}
+
 struct SeatReservation {
     room_id: String,
     port: u16,
@@ -27,20 +49,15 @@ impl SeatReservation {
             return Self::parse(&s);
         }
         let get_str = |k: &str| -> String {
-            js_sys::Reflect::get(obj, &k.into())
-                .ok()
-                .and_then(|v| v.as_string())
+            crate::js::get(obj, k).as_string()
                 .unwrap_or_default()
         };
         let room_id = get_str("roomId");
         if room_id.is_empty() {
             return Err(JsValue::from_str("missing roomId in reservation"));
         }
-        let port = js_sys::Reflect::get(obj, &"wsPort".into())
-            .ok()
-            .and_then(|v| v.as_f64())
-            .map(|n| n as u16)
-            .unwrap_or(0);
+        let port = crate::js::number(obj, "wsPort");
+        let port = if (0.0..=65535.0).contains(&port) { port as u16 } else { 0 };
         Ok(Self {
             room_id,
             port,
@@ -188,10 +205,12 @@ impl Client {
         .await?;
         let resp: Response = resp_val.dyn_into()?;
         if !resp.ok() {
-            return Err(JsValue::from_str(&format!(
-                "matchmaking failed with HTTP {}",
-                resp.status()
-            )));
+            let status = resp.status();
+            let body = match resp.text() {
+                Ok(p) => JsFuture::from(p).await.ok().and_then(|v| v.as_string()),
+                Err(_) => None,
+            };
+            return Err(matchmake_error(status, body.as_deref().unwrap_or("")));
         }
         let text_val = JsFuture::from(resp.text()?).await?;
         text_val

@@ -14,6 +14,8 @@ pub use telemetry::{TelemetrySummary, TickTelemetry};
 pub use threads::{ThreadState, ThreadSupervisor};
 
 #[cfg(test)]
+mod edge_tests;
+#[cfg(test)]
 mod review_tests;
 #[cfg(test)]
 mod tests;

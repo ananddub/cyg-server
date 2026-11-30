@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use bytes::{Bytes, BytesMut};
+use bytes::{BufMut, Bytes, BytesMut};
 use engine_bus::clock::mono_ns;
 use engine_bus::{Bus, FrameKind, InputMsg, MAX_INPUT_BYTES, OutFrame, PeerId, Via};
 use engine_manager::RoomRegistry;
@@ -125,12 +125,13 @@ fn push_decoded_input_inner(
                     } else {
                         body
                     };
-                    let mut pong = vec![tag::PONG];
-                    pong.extend_from_slice(echoed);
+                    let mut pong = Vec::with_capacity(9);
+                    pong.put_u8(tag::PONG);
+                    pong.put_slice(echoed);
                     // A client reads our clock from the answer to a nonce.
                     if echoed.len() == 4 {
                         let now_ms = (mono_ns() / 1_000_000) as u32;
-                        pong.extend_from_slice(&now_ms.to_le_bytes());
+                        pong.put_u32_le(now_ms);
                     }
                     bus.send_delta(OutFrame {
                         peer_id: entry.peer_id.clone(),

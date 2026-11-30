@@ -1,0 +1,5 @@
+error: #[derive(PredictState)] fields must have type `f32`
+ --> tests/ui/state_wrong_type.rs:3:39
+  |
+3 | #[derive(PredictState)] struct S { x: f64 }
+  |                                       ^^^

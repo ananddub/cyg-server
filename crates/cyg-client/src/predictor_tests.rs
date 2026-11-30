@@ -184,3 +184,25 @@ fn a_view_between_ticks_moves_from_the_last_prediction_to_the_new_one() {
     assert_eq!(view(&mut predictor, 0.0)[0], 500.0);
     assert_eq!(view(&mut predictor, 1.0)[0], 500.0);
 }
+
+#[test]
+fn flags_and_wide_numbers_are_predicted_as_numbers() {
+    // fields: 0 = x (f32), 1 = on (bool), 2 = hp (f64)
+    let mut client = ClientState::new();
+    let mut schema = vec![TAG_SCHEMA];
+    schema.extend_from_slice(b"0:2:x,1:3:on,2:8:hp");
+    client.feed_packet(&schema);
+    let mut packet = vec![TAG_STATE];
+    // OP_UPSERT, entity, field, kind, value ...
+    packet.extend_from_slice(&[OP_UPSERT, ENTITY as u8, 0, 0, 0, 0, 2]);
+    packet.extend_from_slice(&1.5f32.to_le_bytes());
+    packet.extend_from_slice(&[OP_UPSERT, ENTITY as u8, 0, 0, 0, 1, 3, 1]);
+    packet.extend_from_slice(&[OP_UPSERT, ENTITY as u8, 0, 0, 0, 2, 8]);
+    packet.extend_from_slice(&75.0f64.to_le_bytes());
+    client.feed_packet(&packet);
+    client.predict(
+        ENTITY,
+        ["x", "on", "hp"].map(|f| (SmolStr::new(f), FieldRule::default())).to_vec(),
+    );
+    assert_eq!(client.predicted(), Some(&[1.5, 1.0, 75.0][..]));
+}

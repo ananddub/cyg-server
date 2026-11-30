@@ -19,6 +19,7 @@ members = [
     "crates/engine-server",
     "crates/engine-sdk",
     "crates/engine-sdk-macros",
+    "crates/cyg",
     "crates/cyg-client",
     "crates/cyg-web",
     "crates/cyg-shared-engine",
@@ -27,6 +28,9 @@ members = [
     "crates/cyg-macro-support",
     "crates/cyg-loadtest",
     "crates/cyg-bench",
+    "examples/trash-panda/sim",
+    "examples/trash-panda/room",
+    "examples/trash-panda/predict",
 ]
 
 [workspace.package]

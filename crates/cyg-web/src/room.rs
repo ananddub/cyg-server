@@ -17,21 +17,34 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{BinaryType, CloseEvent, MessageEvent, WebSocket};
 
+use crate::link::{Link, RtcLink, RtcSetup, TransportMode};
+
 use crate::rules::{opt, parse_rules, rule_for, to_u64, vec3};
 use crate::msg::{EnumVariant, build_input_object, build_msg_object, decode_variant, parse_schema};
 use crate::state::{EntityView, Prediction, RoomState, StepTarget, WasmStep};
 use crate::{now_ms, now_u64};
+
+/// How long WebRTC may take to set up before `auto` falls back to the WebSocket.
+const RTC_SETUP_MS: i32 = 4000;
 
 pub(crate) struct RoomInner {
     pub room_id: String,
     pub session_id: String,
     pub target_ws_url: String,
     pub core: ClientState,
-    pub ws: Option<WebSocket>,
+    pub ws: Option<Link>,
+    /// WebRTC settings; `None` for a WebSocket-only room.
+    pub rtc: Option<RtcSetup>,
+    /// Bumped whenever the link is replaced or dropped, so a late async open is ignored.
+    pub conn_gen: u32,
+    /// Connections opened so far: a reconnect always uses the WebSocket.
+    pub opened: u32,
     pub left: bool,
     pub msg_handlers: FxHashMap<String, js_sys::Function>,
     pub enum_listeners: Rc<Vec<js_sys::Function>>,
     pub msg_schema: Rc<Vec<EnumVariant>>,
+    /// The server→client enum (`__server_schema`); `onEnum` decodes with it when present.
+    pub server_schema: Rc<Vec<EnumVariant>>,
     pub input_schema: Vec<EnumVariant>,
     pub input_obj: Option<JsValue>,
     pub any_event_listeners: Rc<Vec<js_sys::Function>>,
@@ -89,6 +102,17 @@ impl Room {
     #[wasm_bindgen(getter, js_name = reconnectionToken)]
     pub fn reconnection_token(&self) -> String {
         self.inner.borrow().target_ws_url.clone()
+    }
+
+    /// What carries this room right now: `"webrtc"`, `"ws"`, or `"none"` while connecting.
+    #[wasm_bindgen(getter)]
+    pub fn transport(&self) -> String {
+        match &self.inner.borrow().ws {
+            Some(link) if link.is_rtc() => "webrtc",
+            Some(_) => "ws",
+            None => "none",
+        }
+        .to_owned()
     }
 
     #[wasm_bindgen(getter, js_name = serverTime)]
@@ -550,7 +574,7 @@ impl Room {
         if !inner.core.session.hold(&frame)
             && let Some(ws) = &inner.ws
         {
-            let _ = ws.send_with_u8_array(&frame);
+            ws.send(&frame);
         }
     }
 
@@ -617,7 +641,7 @@ impl Room {
         if !inner.core.session.hold(&frame)
             && let Some(ws) = &inner.ws
         {
-            let _ = ws.send_with_u8_array(&frame);
+            ws.send(&frame);
         }
     }
 
@@ -628,7 +652,7 @@ impl Room {
         if !inner.core.session.hold(&frame)
             && let Some(ws) = &inner.ws
         {
-            let _ = ws.send_with_u8_array(&frame);
+            ws.send(&frame);
         }
     }
 
@@ -640,10 +664,10 @@ impl Room {
         }
         let frame = inner.core.command(data)?;
         let ws = inner.ws.as_ref()?;
-        if ws.ready_state() != WebSocket::OPEN {
+        if !ws.is_open() {
             return None;
         }
-        let _ = ws.send_with_u8_array(&frame);
+        ws.send(&frame);
         Some(inner.core.last_command())
     }
 
@@ -654,7 +678,7 @@ impl Room {
         inner.pings.insert(nonce, (now_ms(), cb));
         let frame = inner.core.encode_ping(nonce);
         if let Some(ws) = &inner.ws {
-            let _ = ws.send_with_u8_array(&frame);
+            ws.send(&frame);
         }
     }
 
@@ -669,7 +693,7 @@ impl Room {
             if consented {
                 let frame = inner.core.encode_leave();
                 if let Some(ws) = &inner.ws {
-                    let _ = ws.send_with_u8_array(&frame);
+                    ws.send(&frame);
                 }
             }
             clear_timer(&mut inner);
@@ -693,13 +717,18 @@ impl Room {
 }
 
 impl Room {
-    pub(crate) async fn connect(room_id: String, ws_url: String) -> Result<Self, JsValue> {
-        Self::connect_with(room_id, ws_url, |_| {}).await
+    pub(crate) async fn connect(
+        room_id: String,
+        ws_url: String,
+        rtc: Option<RtcSetup>,
+    ) -> Result<Self, JsValue> {
+        Self::connect_with(room_id, ws_url, rtc, |_| {}).await
     }
 
     pub(crate) async fn connect_with(
         room_id: String,
         ws_url: String,
+        rtc: Option<RtcSetup>,
         setup: impl FnOnce(&Self),
     ) -> Result<Self, JsValue> {
         let mut core = ClientState::default();
@@ -712,10 +741,14 @@ impl Room {
             target_ws_url: ws_url,
             core,
             ws: None,
+            rtc,
+            conn_gen: 0,
+            opened: 0,
             left: false,
             msg_handlers: FxHashMap::default(),
             enum_listeners: Rc::new(Vec::new()),
             msg_schema: Rc::new(Vec::new()),
+            server_schema: Rc::new(Vec::new()),
             input_schema: Vec::new(),
             input_obj: None,
             any_event_listeners: Rc::new(Vec::new()),
@@ -748,10 +781,90 @@ impl Room {
         Self::open_socket(&inner);
         Self::run_session(&inner);
         JsFuture::from(promise).await?;
+        Self::start_clock_timer(&inner);
         Ok(room)
     }
 
+    /// Open the connection: WebRTC data channels first when asked for (first attempt only),
+    /// otherwise, or if they cannot be set up in `auto` mode, the game WebSocket.
     fn open_socket(inner: &Rc<RefCell<RoomInner>>) {
+        let rtc = {
+            let mut b = inner.borrow_mut();
+            b.conn_gen = b.conn_gen.wrapping_add(1);
+            b.opened += 1;
+            let first = b.opened == 1;
+            b.rtc
+                .clone()
+                .filter(|r| first && r.mode != TransportMode::Ws && !r.seat_token.is_empty())
+                // No RTCPeerConnection (Node): straight to the WebSocket, no async detour.
+                .filter(|r| RtcLink::supported() || r.mode == TransportMode::WebRtc)
+        };
+        match rtc {
+            Some(setup) => Self::open_rtc(inner, setup),
+            None => Self::open_ws(inner),
+        }
+    }
+
+    fn open_rtc(inner: &Rc<RefCell<RoomInner>>, setup: RtcSetup) {
+        let (generation, room_id) = {
+            let b = inner.borrow();
+            (b.conn_gen, b.room_id.clone())
+        };
+        let weak = Rc::downgrade(inner);
+        wasm_bindgen_futures::spawn_local(async move {
+            let on_packet: Rc<dyn Fn(Vec<u8>)> = {
+                let weak = weak.clone();
+                Rc::new(move |bytes| {
+                    if let Some(cell) = weak.upgrade()
+                        && cell.borrow().conn_gen == generation
+                    {
+                        Self::handle_datagram(&cell, &bytes);
+                    }
+                })
+            };
+            let on_close: Rc<dyn Fn()> = {
+                let weak = weak.clone();
+                Rc::new(move || {
+                    let Some(cell) = weak.upgrade() else { return };
+                    if cell.borrow().conn_gen != generation {
+                        return;
+                    }
+                    cell.borrow_mut().core.session.closed(1006, now_u64());
+                    Self::run_session(&cell);
+                })
+            };
+            let result = RtcLink::open(&setup, &room_id, RTC_SETUP_MS, on_packet, on_close).await;
+            let Some(cell) = weak.upgrade() else { return };
+            if cell.borrow().conn_gen != generation {
+                return; // abandoned or replaced meanwhile; dropping the link closes it
+            }
+            match result {
+                Ok(link) => {
+                    let mut b = cell.borrow_mut();
+                    let join = b.core.encode_join(&setup.seat_token);
+                    link.send(&join);
+                    b.ws = Some(Link::Rtc(link));
+                }
+                Err(err) if setup.mode == TransportMode::Auto => {
+                    web_sys::console::warn_1(&JsValue::from_str(&format!(
+                        "cyg-web: WebRTC unavailable ({}); using WebSocket",
+                        err.as_string().unwrap_or_else(|| format!("{err:?}"))
+                    )));
+                    Self::open_ws(&cell);
+                }
+                Err(err) => {
+                    web_sys::console::error_1(&JsValue::from_str(&format!(
+                        "cyg-web: WebRTC connect failed: {}",
+                        err.as_string().unwrap_or_else(|| format!("{err:?}"))
+                    )));
+                    cell.borrow_mut().core.session.closed(1006, now_u64());
+                    Self::run_session(&cell);
+                }
+            }
+        });
+    }
+
+    fn open_ws(inner: &Rc<RefCell<RoomInner>>) {
         let url = inner.borrow().target_ws_url.clone();
         let ws = match WebSocket::new(&url) {
             Ok(ws) => ws,
@@ -811,7 +924,7 @@ impl Room {
         borrow._closures.push(onmessage.into_js_value());
         borrow._closures.push(onclose.into_js_value());
         borrow._closures.push(onerror.into_js_value());
-        borrow.ws = Some(ws);
+        borrow.ws = Some(Link::Ws(ws));
     }
 
     fn handle_packet(inner: &Rc<RefCell<RoomInner>>, bytes: &[u8]) {
@@ -820,6 +933,20 @@ impl Room {
             b.core.set_time(now_ms());
             b.core.feed_packet(bytes);
         }
+        Self::drain_events(inner);
+    }
+
+    /// A framed datagram off a WebRTC data channel (fragments reassembled by the core).
+    fn handle_datagram(inner: &Rc<RefCell<RoomInner>>, bytes: &[u8]) {
+        {
+            let mut b = inner.borrow_mut();
+            b.core.set_time(now_ms());
+            b.core.feed_datagram(bytes, now_u64());
+        }
+        Self::drain_events(inner);
+    }
+
+    fn drain_events(inner: &Rc<RefCell<RoomInner>>) {
         loop {
             let ev = inner.borrow_mut().core.pop_event();
             let Some(ev) = ev else { break };
@@ -842,6 +969,12 @@ impl Room {
                     let hit = inner.borrow_mut().pings.remove(&nonce);
                     if let Some((sent, cb)) = hit {
                         let _ = cb.call1(&JsValue::NULL, &JsValue::from_f64(now_ms() - sent));
+                    }
+                }
+                ClientEvent::CommandAck { number, tick } => {
+                    let cbs = Rc::clone(&inner.borrow().ack_listeners);
+                    for cb in cbs.iter() {
+                        let _ = cb.call2(&JsValue::NULL, &JsValue::from(number), &JsValue::from(tick));
                     }
                 }
                 ClientEvent::Timed {
@@ -871,6 +1004,13 @@ impl Room {
                         }
                         continue;
                     }
+                    if kind == "__server_schema" {
+                        let text = String::from_utf8_lossy(&payload);
+                        if let Some(variants) = parse_schema(&text) {
+                            inner.borrow_mut().server_schema = Rc::new(variants);
+                        }
+                        continue;
+                    }
                     if kind == "__input_schema" {
                         let text = String::from_utf8_lossy(&payload);
                         if let Some(variants) = parse_schema(&text) {
@@ -886,7 +1026,11 @@ impl Room {
                             (
                                 b.msg_handlers.get("__bin").cloned(),
                                 Rc::clone(&b.enum_listeners),
-                                Rc::clone(&b.msg_schema),
+                                if b.server_schema.is_empty() {
+                                    Rc::clone(&b.msg_schema)
+                                } else {
+                                    Rc::clone(&b.server_schema)
+                                },
                             )
                         };
                         if !enum_cbs.is_empty()
@@ -933,7 +1077,56 @@ impl Room {
                 _ => {}
             }
         }
+        Self::pump_clock(inner);
         Self::run_session(inner);
+    }
+
+    /// Send a clock ping when one is due, so `serverTime` / `renderTime` work with no setup.
+    fn pump_clock(inner: &Rc<RefCell<RoomInner>>) {
+        let mut b = inner.borrow_mut();
+        if b.left || b.session_id.is_empty() {
+            return;
+        }
+        if let Some(frame) = b.core.clock_ping(now_ms())
+            && let Some(ws) = &b.ws
+            && ws.is_open()
+        {
+            ws.send(&frame);
+        }
+    }
+
+    /// Keep the clock pinging while the room is open, even when no packet arrives to drive it
+    /// (the timer is `unref`ed under Node, so it never keeps a process alive).
+    fn start_clock_timer(inner: &Rc<RefCell<RoomInner>>) {
+        let weak = Rc::downgrade(inner);
+        let handle = Rc::new(RefCell::new(JsValue::UNDEFINED));
+        let handle2 = Rc::clone(&handle);
+        let global = js_sys::global();
+        let cb = Closure::<dyn FnMut()>::new(move || {
+            let alive = weak.upgrade().filter(|c| !c.borrow().left);
+            let Some(cell) = alive else {
+                let g = js_sys::global();
+                if let Ok(f) = js_sys::Reflect::get(&g, &"clearInterval".into())
+                    && let Ok(f) = f.dyn_into::<js_sys::Function>()
+                {
+                    let _ = f.call1(&g, &handle2.borrow());
+                }
+                return;
+            };
+            Self::pump_clock(&cell);
+        });
+        if let Ok(f) = js_sys::Reflect::get(&global, &"setInterval".into())
+            && let Ok(f) = f.dyn_into::<js_sys::Function>()
+            && let Ok(h) = f.call2(&global, cb.as_ref().unchecked_ref(), &JsValue::from(200))
+        {
+            if let Ok(unref) = js_sys::Reflect::get(&h, &"unref".into())
+                && let Ok(unref) = unref.dyn_into::<js_sys::Function>()
+            {
+                let _ = unref.call0(&h);
+            }
+            *handle.borrow_mut() = h;
+        }
+        cb.forget();
     }
 
     /// Apply only the fields/entities that actually changed (`O(changes)`).
@@ -1035,28 +1228,28 @@ impl Room {
             match action {
                 Action::Open => Self::open_socket(inner),
                 Action::Abandon => {
-                    if let Some(ws) = inner.borrow_mut().ws.take() {
-                        let _ = ws.close();
+                    let mut b = inner.borrow_mut();
+                    b.conn_gen = b.conn_gen.wrapping_add(1);
+                    if let Some(ws) = b.ws.take() {
+                        ws.close(None);
                     }
                 }
                 Action::Close { consented } => {
-                    if let Some(ws) = inner.borrow_mut().ws.take() {
-                        if consented {
-                            let _ = ws.close_with_code(1000);
-                        } else {
-                            let _ = ws.close();
-                        }
+                    let mut b = inner.borrow_mut();
+                    b.conn_gen = b.conn_gen.wrapping_add(1);
+                    if let Some(ws) = b.ws.take() {
+                        ws.close(consented.then_some(1000));
                     }
                 }
                 Action::Ping => {
                     let frame = inner.borrow_mut().core.encode_ping(0);
                     if let Some(ws) = &inner.borrow().ws {
-                        let _ = ws.send_with_u8_array(&frame);
+                        ws.send(&frame);
                     }
                 }
                 Action::Send(frame) => {
                     if let Some(ws) = &inner.borrow().ws {
-                        let _ = ws.send_with_u8_array(&frame);
+                        ws.send(&frame);
                     }
                 }
                 Action::Joined => {
@@ -1124,6 +1317,7 @@ impl Room {
                     return;
                 };
                 cell.borrow_mut().core.session_tick(now_u64());
+                Self::pump_clock(&cell);
                 Self::run_session(&cell);
             });
             let global = js_sys::global();

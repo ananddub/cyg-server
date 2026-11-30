@@ -163,6 +163,11 @@ impl ClientState {
             let value = match self.get_field(predictor.entity, name) {
                 Some(EntityValue::F32(v)) => *v,
                 Some(EntityValue::I32(v)) => *v as f32,
+                // flags and wide numbers predict as plain numbers too (`1.0` / `0.0` for a bool)
+                Some(EntityValue::Bool(v)) => f32::from(u8::from(*v)),
+                Some(EntityValue::F64(v)) => *v as f32,
+                Some(EntityValue::I64(v)) => *v as f32,
+                Some(EntityValue::U64(v)) => *v as f32,
                 _ => return,
             };
             values.push(value);
@@ -385,6 +390,11 @@ impl ClientState {
             let value = match self.get_field(b.entity_id, &b.field) {
                 Some(EntityValue::F32(v)) => *v,
                 Some(EntityValue::I32(v)) => *v as f32,
+                // flags and wide numbers predict as plain numbers too (`1.0` / `0.0` for a bool)
+                Some(EntityValue::Bool(v)) => f32::from(u8::from(*v)),
+                Some(EntityValue::F64(v)) => *v as f32,
+                Some(EntityValue::I64(v)) => *v as f32,
+                Some(EntityValue::U64(v)) => *v as f32,
                 _ => return,
             };
             values.push(value);

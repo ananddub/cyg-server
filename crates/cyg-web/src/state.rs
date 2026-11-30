@@ -5,7 +5,6 @@ use std::rc::Rc;
 
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
-use web_sys::WebSocket;
 
 use cyg_client::{Collection, EntityValue};
 
@@ -523,7 +522,7 @@ impl Prediction {
             let open = inner
                 .ws
                 .as_ref()
-                .is_some_and(|ws| ws.ready_state() == WebSocket::OPEN);
+                .is_some_and(|ws| ws.is_open());
             if !open {
                 return Ok(None);
             }
@@ -532,7 +531,7 @@ impl Prediction {
                 return Ok(None);
             };
             if let Some(ws) = inner.ws.as_ref() {
-                let _ = ws.send_with_u8_array(&frame);
+                ws.send(&frame);
             }
             inner.core.last_command()
         };

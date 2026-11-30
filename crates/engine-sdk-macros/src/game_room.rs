@@ -10,6 +10,7 @@ struct RoomMetaAttr {
     sort_by: Vec<String>,
     max_clients: Option<u32>,
     msg_ty: Option<TokenTree>,
+    server_msg_ty: Option<TokenTree>,
     input_ty: Option<TokenTree>,
     backend_ty: Option<TokenTree>,
     manual_sync: bool,
@@ -95,6 +96,9 @@ fn parse_attr(attr: TokenStream) -> Result<RoomMetaAttr, TokenStream> {
             "msg" => {
                 meta.msg_ty = Some(val.clone());
             }
+            "server_msg" => {
+                meta.server_msg_ty = Some(val.clone());
+            }
             "input" => {
                 meta.input_ty = Some(val.clone());
             }
@@ -104,7 +108,7 @@ fn parse_attr(attr: TokenStream) -> Result<RoomMetaAttr, TokenStream> {
             other => {
                 return Err(Error::new_at_tokens(
                     key,
-                    format!("unknown #[game_room] option `{other}` (expected filter_by, sort_by, max_clients, msg, input, backend, manual_sync)"),
+                    format!("unknown #[game_room] option `{other}` (expected filter_by, sort_by, max_clients, msg, server_msg, input, backend, manual_sync)"),
                 )
                 .to_compile_error());
             }
@@ -179,6 +183,17 @@ pub fn expand(attr_tokens: TokenStream, item_tokens: TokenStream) -> TokenStream
             client.send_raw(
                 "__bin_schema",
                 <#msg_ty as engine_sdk::CygMessage>::schema_json().as_bytes(),
+            );
+        }
+    } else {
+        quote! {}
+    };
+
+    let join_server_schema_send = if let Some(server_ty) = &meta.server_msg_ty {
+        quote! {
+            client.send_raw(
+                "__server_schema",
+                <#server_ty as engine_sdk::CygMessage>::schema_json().as_bytes(),
             );
         }
     } else {
@@ -384,6 +399,7 @@ pub fn expand(attr_tokens: TokenStream, item_tokens: TokenStream) -> TokenStream
                 .unwrap_or_default();
             __cyg_with_room(|r| {
                 #join_schema_send
+                #join_server_schema_send
                 #join_input_schema_send
                 if let Some(p) = <#ty as engine_sdk::GameRoom>::plugins(r) {
                     p.dispatch_join(&engine_sdk::RoomContext, client);
@@ -500,5 +516,19 @@ pub fn expand(attr_tokens: TokenStream, item_tokens: TokenStream) -> TokenStream
                 <#ty as engine_sdk::GameRoom>::on_dispose(r, &engine_sdk::RoomContext);
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_msg_is_its_own_option() {
+        let attr: TokenStream = quote! { msg = ClientMsg, server_msg = ServerMsg, input = Cmd };
+        let meta = parse_attr(attr).ok().expect("parses");
+        assert_eq!(meta.msg_ty.unwrap().to_string(), "ClientMsg");
+        assert_eq!(meta.server_msg_ty.unwrap().to_string(), "ServerMsg");
+        assert_eq!(meta.input_ty.unwrap().to_string(), "Cmd");
     }
 }

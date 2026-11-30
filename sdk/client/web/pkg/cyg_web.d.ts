@@ -14,6 +14,16 @@ export class Client {
     constructor(base_url: string);
     reconnect(reconnection_token: string): Promise<Room>;
     setAuthToken(token?: string | null): void;
+    /**
+     * STUN/TURN URLs for WebRTC (none by default: host candidates only).
+     */
+    setIceServers(urls: string[]): void;
+    /**
+     * `"auto"` (default: WebRTC data channels, falling back to the WebSocket), `"webrtc"` (no
+     * fallback) or `"ws"`. A reconnect after a drop always uses the WebSocket.
+     */
+    setTransport(mode: string): void;
+    readonly transport: string;
 }
 
 /**
@@ -227,6 +237,10 @@ export class Room {
      * The server's ticks a second, once seated.
      */
     readonly tickRate: number | undefined;
+    /**
+     * What carries this room right now: `"webrtc"`, `"ws"`, or `"none"` while connecting.
+     */
+    readonly transport: string;
 }
 
 export class RoomState {
@@ -274,6 +288,9 @@ export interface InitOutput {
     readonly client_new: (a: number, b: number) => number;
     readonly client_reconnect: (a: number, b: number, c: number) => any;
     readonly client_setAuthToken: (a: number, b: number, c: number) => void;
+    readonly client_setIceServers: (a: number, b: number, c: number) => void;
+    readonly client_setTransport: (a: number, b: number, c: number, d: number) => void;
+    readonly client_transport: (a: number, b: number) => void;
     readonly collectionview_entries: (a: number) => any;
     readonly collectionview_get: (a: number, b: any) => any;
     readonly collectionview_has: (a: number, b: any) => number;
@@ -359,6 +376,7 @@ export interface InitOutput {
     readonly room_tickPredictedEvents: (a: number) => void;
     readonly room_tickRate: (a: number) => number;
     readonly room_tickSpawns: (a: number, b: number) => void;
+    readonly room_transport: (a: number, b: number) => void;
     readonly roomstate_collection: (a: number, b: number) => number;
     readonly roomstate_entity: (a: number, b: number) => number;
     readonly roomstate_entityCount: (a: number) => number;
@@ -460,14 +478,15 @@ export interface InitOutput {
     readonly cyg_client_session_tick: (a: number, b: number) => void;
     readonly cyg_client_take_changes: (a: number, b: number, c: number) => number;
     readonly cyg_client_track_changes: (a: number) => void;
-    readonly __wasm_bindgen_func_elem_473: (a: number, b: number, c: any, d: any, e: any) => any;
-    readonly __wasm_bindgen_func_elem_1571: (a: number, b: number, c: number, d: any) => void;
-    readonly __wasm_bindgen_func_elem_1573: (a: number, b: number, c: any, d: any) => void;
-    readonly __wasm_bindgen_func_elem_471: (a: number, b: number, c: any) => any;
-    readonly __wasm_bindgen_func_elem_472: (a: number, b: number, c: any) => void;
-    readonly __wasm_bindgen_func_elem_472_108: (a: number, b: number, c: any) => void;
-    readonly __wasm_bindgen_func_elem_472_109: (a: number, b: number, c: any) => void;
-    readonly __wasm_bindgen_func_elem_470: (a: number, b: number) => void;
+    readonly __wasm_bindgen_func_elem_579: (a: number, b: number, c: any, d: any, e: any) => any;
+    readonly __wasm_bindgen_func_elem_1839: (a: number, b: number, c: number, d: any) => void;
+    readonly __wasm_bindgen_func_elem_1841: (a: number, b: number, c: any, d: any) => void;
+    readonly __wasm_bindgen_func_elem_577: (a: number, b: number, c: any) => any;
+    readonly __wasm_bindgen_func_elem_578: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_578_112: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_578_113: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_578_114: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_576: (a: number, b: number) => void;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_export: (a: number, b: number) => number;
     readonly __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;
@@ -475,8 +494,9 @@ export interface InitOutput {
     readonly __wbindgen_export4: (a: number) => void;
     readonly __wbindgen_export5: () => number;
     readonly __wbindgen_export6: (a: number, b: number) => void;
+    readonly __wbindgen_export7: (a: number, b: number) => void;
     readonly __wbindgen_add_to_stack_pointer: (a: number) => number;
-    readonly __wbindgen_export7: (a: number) => void;
+    readonly __wbindgen_export8: (a: number) => void;
     readonly __wbindgen_start: () => void;
 }
 

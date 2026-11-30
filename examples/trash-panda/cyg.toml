@@ -1,0 +1,27 @@
+# Trash Panda Royale on cyg-server (no Colyseus anywhere).
+#   cargo build -p trash-panda-room --target wasm32-unknown-unknown --release
+#   cyg-server --config examples/trash-panda/cyg.toml --wasm target/wasm32-unknown-unknown/release/trash_panda_room.wasm
+# (the binary loads the room only from `--wasm`; `wasm_module` below documents where it lives)
+name = "trash-panda"
+tick_rate = 30                  # the original's fixed step (`TICK_RATE`)
+patch_rate = 30                 # one state patch per simulation step (~33 ms)
+max_clients = 16
+wasm_module = "../../target/wasm32-unknown-unknown/release/trash_panda_room.wasm"
+wasm_max_memory_mb = 64         # the baked town (≈200 KB of JSON) + spatial hashes live in guest memory
+
+[features]
+rewind = true                   # lag-compensated hitscan: 600 ms of position history (`MAX_REWIND_MS`)
+
+[rooms.town]
+max_clients = 16
+tick_rate = 30
+
+# `cyg dev --dir examples/trash-panda` / `cyg build --dir examples/trash-panda`: room/, predict/ and
+# client/ are discovered; the TypeScript definitions below go to client/src/cyg.generated.d.ts.
+[cli]
+dts_types = [
+  "trash_panda_room::msg::ServerMsg",
+  "trash_panda_room::msg::ClientMsg",
+  "trash_panda_room::state::RoundSt",
+  "trash_panda_room::state::RosterSt",
+]

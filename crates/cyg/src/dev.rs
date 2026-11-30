@@ -1,0 +1,130 @@
+//! `cyg dev`: build, serve, watch. Backend only: it never starts a client dev server.
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+
+use crate::cli::DevArgs;
+use crate::config::Project;
+use crate::{dts, server, watch};
+
+/// A child process that is killed when dropped.
+struct Proc {
+    name: &'static str,
+    child: Child,
+}
+
+impl Proc {
+    fn stop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for Proc {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Arguments handed to `cyg-server` (pure; unit-tested).
+pub fn server_args(config: &Path, wasm: &Path, port: Option<u16>, web_port: u16) -> Vec<String> {
+    let mut v = vec![
+        "--config".into(),
+        config.display().to_string(),
+        "--wasm".into(),
+        wasm.display().to_string(),
+        "--web-port".into(),
+        web_port.to_string(),
+    ];
+    if let Some(p) = port {
+        v.push("--port".into());
+        v.push(p.to_string());
+    }
+    v
+}
+
+/// What the client sees as its server.
+pub fn server_url(web_port: u16) -> String {
+    format!("http://localhost:{web_port}")
+}
+
+fn spawn_server(bin: &Path, p: &Project, room: &Path, port: Option<u16>, web_port: u16) -> Result<Proc> {
+    let child = Command::new(bin)
+        .args(server_args(&p.config_path, room, port, web_port))
+        .current_dir(&p.root)
+        .spawn()
+        .with_context(|| format!("starting {}", bin.display()))?;
+    Ok(Proc { name: "cyg-server", child })
+}
+
+/// Rebuild everything the sources feed: wasms, predict copy, generated types.
+fn rebuild(p: &Project) -> Result<PathBuf> {
+    let (room, predict) = crate::builder::build_wasms(p)?;
+    if let Some(pw) = &predict {
+        crate::builder::publish_predict(p, pw)?;
+    }
+    if let Err(e) = dts::generate(p) {
+        eprintln!("cyg: warning: type generation failed: {e:#}");
+    }
+    Ok(room)
+}
+
+pub fn run(a: &DevArgs) -> Result<()> {
+    let p = Project::discover(&a.dir)?;
+    let web_port = a.web_port.unwrap_or_else(|| p.web_port());
+    let mut room = rebuild(&p)?;
+    let bin = server::locate()?;
+    let mut srv = spawn_server(&bin, &p, &room, a.port, web_port)?;
+
+    println!("\n  {}  ->  {}", p.name, server_url(web_port));
+    println!("  watching {} for changes, Ctrl-C to quit\n", p.root.display());
+
+    let roots = [p.root.clone()];
+    let mut snap = watch::scan(&roots);
+    loop {
+        std::thread::sleep(Duration::from_millis(400));
+        if let Some(status) = srv.child.try_wait()? {
+            bail!("{} exited ({status})", srv.name);
+        }
+        let now = watch::scan(&roots);
+        let changed = watch::changed(&snap, &now);
+        if changed.is_empty() {
+            continue;
+        }
+        // let an editor finish writing, then take the newest picture
+        std::thread::sleep(Duration::from_millis(150));
+        snap = watch::scan(&roots);
+        let first = changed[0].strip_prefix(&p.root).unwrap_or(&changed[0]);
+        eprintln!("cyg: {} changed ({} file(s)); rebuilding", first.display(), changed.len());
+        match rebuild(&p) {
+            Ok(new_room) => {
+                room = new_room;
+                srv.stop();
+                srv = spawn_server(&bin, &p, &room, a.port, web_port)?;
+                eprintln!("cyg: reloaded");
+            }
+            Err(e) => eprintln!("cyg: build failed, keeping the running server: {e:#}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_args_wire_config_wasm_and_ports() {
+        let a = server_args(Path::new("/p/cyg.toml"), Path::new("/t/room.wasm"), None, 3100);
+        assert_eq!(a, ["--config", "/p/cyg.toml", "--wasm", "/t/room.wasm", "--web-port", "3100"]);
+        let a = server_args(Path::new("c"), Path::new("w"), Some(9000), 1);
+        assert_eq!(&a[a.len() - 2..], ["--port", "9000"]);
+    }
+
+    #[test]
+    fn server_url_uses_the_web_port() {
+        assert_eq!(server_url(3100), "http://localhost:3100");
+    }
+}

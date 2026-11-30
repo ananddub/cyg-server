@@ -2,6 +2,7 @@
 
 mod client;
 mod js;
+mod link;
 mod lobby;
 mod msg;
 mod room;

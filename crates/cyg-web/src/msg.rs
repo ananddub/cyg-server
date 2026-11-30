@@ -162,7 +162,7 @@ pub(crate) fn build_msg_object(inner: &Rc<RefCell<RoomInner>>) -> JsValue {
             if !b.core.session.hold(&frame)
                 && let Some(ws) = &b.ws
             {
-                let _ = ws.send_with_u8_array(&frame);
+                ws.send(&frame);
             }
         });
         let _ = crate::js::set(&obj, &v.name, cb.as_ref());

@@ -6,6 +6,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Headers, Request, RequestInit, Response};
 
+use crate::link::{RtcSetup, TransportMode};
 use crate::lobby::Lobby;
 use crate::room::Room;
 
@@ -71,6 +72,8 @@ impl SeatReservation {
 pub struct Client {
     base_url: String,
     auth_token: Option<String>,
+    transport: TransportMode,
+    ice_servers: Vec<String>,
 }
 
 #[wasm_bindgen]
@@ -80,7 +83,34 @@ impl Client {
         Self {
             base_url: base_url.trim_end_matches('/').to_owned(),
             auth_token: None,
+            transport: TransportMode::Auto,
+            ice_servers: Vec::new(),
         }
+    }
+
+    /// `"auto"` (default: WebRTC data channels, falling back to the WebSocket), `"webrtc"` (no
+    /// fallback) or `"ws"`. A reconnect after a drop always uses the WebSocket.
+    #[wasm_bindgen(js_name = setTransport)]
+    pub fn set_transport(&mut self, mode: &str) -> Result<(), JsValue> {
+        self.transport = TransportMode::parse(mode)
+            .ok_or_else(|| JsValue::from_str("transport must be \"auto\", \"webrtc\" or \"ws\""))?;
+        Ok(())
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn transport(&self) -> String {
+        match self.transport {
+            TransportMode::Auto => "auto",
+            TransportMode::WebRtc => "webrtc",
+            TransportMode::Ws => "ws",
+        }
+        .to_owned()
+    }
+
+    /// STUN/TURN URLs for WebRTC (none by default: host candidates only).
+    #[wasm_bindgen(js_name = setIceServers)]
+    pub fn set_ice_servers(&mut self, urls: Vec<String>) {
+        self.ice_servers = urls;
     }
 
     #[wasm_bindgen(js_name = setAuthToken)]
@@ -127,7 +157,8 @@ impl Client {
         let res = SeatReservation::from_js(&reservation)?;
         let ws_url = seat_url(&self.ws_base(), res.port, &res.path, &res.seat_token)
             .ok_or_else(|| JsValue::from_str("could not build seat WebSocket URL"))?;
-        Room::connect(res.room_id, ws_url).await
+        let rtc = self.rtc_setup(&res.seat_token);
+        Room::connect(res.room_id, ws_url, rtc).await
     }
 
     #[wasm_bindgen(js_name = getAvailableRooms)]
@@ -153,18 +184,27 @@ impl Client {
         let name = room_name
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "lobby".to_owned());
-        let (room_id, ws_url) = self.reserve_seat("joinOrCreate", &name, options_json).await?;
+        let (room_id, ws_url, _) = self.reserve_seat("joinOrCreate", &name, options_json).await?;
         Lobby::connect(room_id, ws_url).await
     }
 
     pub async fn reconnect(&self, reconnection_token: String) -> Result<Room, JsValue> {
         let room_id = reconnect_room_id(&reconnection_token)
             .ok_or_else(|| JsValue::from_str("invalid reconnection token"))?;
-        Room::connect(room_id, reconnection_token).await
+        Room::connect(room_id, reconnection_token, None).await
     }
 }
 
 impl Client {
+    fn rtc_setup(&self, seat_token: &str) -> Option<RtcSetup> {
+        (self.transport != TransportMode::Ws && !seat_token.is_empty()).then(|| RtcSetup {
+            mode: self.transport,
+            signal_base: self.ws_base(),
+            seat_token: seat_token.to_owned(),
+            ice_servers: self.ice_servers.clone(),
+        })
+    }
+
     fn ws_base(&self) -> String {
         if let Some(rest) = self.base_url.strip_prefix("https://") {
             format!("wss://{rest}")
@@ -223,7 +263,7 @@ impl Client {
         method: &str,
         name: &str,
         options_json: Option<String>,
-    ) -> Result<(String, String), JsValue> {
+    ) -> Result<(String, String, String), JsValue> {
         let path = matchmake_path(method, name)
             .ok_or_else(|| JsValue::from_str("invalid room name"))?;
         let url = format!("{}{}", self.base_url, path);
@@ -233,7 +273,7 @@ impl Client {
         let res = SeatReservation::parse(&text)?;
         let ws_url = seat_url(&self.ws_base(), res.port, &res.path, &res.seat_token)
             .ok_or_else(|| JsValue::from_str("could not build seat WebSocket URL"))?;
-        Ok((res.room_id, ws_url))
+        Ok((res.room_id, ws_url, res.seat_token))
     }
 
     async fn matchmake(
@@ -242,7 +282,8 @@ impl Client {
         name: &str,
         options_json: Option<String>,
     ) -> Result<Room, JsValue> {
-        let (room_id, ws_url) = self.reserve_seat(method, name, options_json).await?;
-        Room::connect(room_id, ws_url).await
+        let (room_id, ws_url, token) = self.reserve_seat(method, name, options_json).await?;
+        let rtc = self.rtc_setup(&token);
+        Room::connect(room_id, ws_url, rtc).await
     }
 }

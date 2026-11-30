@@ -1,0 +1,223 @@
+//! End-to-end: the real `cyg` binary scaffolds, builds and (ignored, slow) serves projects.
+//!
+//! Cargo output is shared in `<repo>/target/cyg-test` so the wasm builds of the engine crates
+//! are paid once. Client builds need an installed `node_modules`; the trash-panda client's is
+//! symlinked into scaffolds (client assertions are skipped when it is absent).
+
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().to_path_buf()
+}
+
+fn cyg() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_cyg"));
+    c.env("CARGO_TARGET_DIR", repo().join("target/cyg-test"));
+    c
+}
+
+fn ok(out: Output, what: &str) -> Output {
+    assert!(
+        out.status.success(),
+        "{what} failed ({}):\n{}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+fn link_node_modules(project: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        let nm = repo().join("examples/trash-panda/client/node_modules");
+        if nm.is_dir() {
+            std::os::unix::fs::symlink(nm, project.join("client/node_modules")).unwrap();
+            return true;
+        }
+    }
+    let _ = project;
+    false
+}
+
+fn scaffold(dir: &Path, name: &str, template: &str) -> PathBuf {
+    ok(cyg().args(["new", name, "--template", template, "--dir"]).arg(dir).output().unwrap(), "cyg new");
+    dir.join(name)
+}
+
+fn assert_wasm(p: &Path) {
+    let b = std::fs::read(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    assert_eq!(&b[..4], b"\0asm", "{} is not wasm", p.display());
+}
+
+#[test]
+fn help_and_version_work() {
+    let out = ok(cyg().arg("--help").output().unwrap(), "--help");
+    let text = String::from_utf8_lossy(&out.stdout);
+    for cmd in ["new", "dev", "build"] {
+        assert!(text.contains(cmd), "help lists {cmd}: {text}");
+    }
+    ok(cyg().arg("--version").output().unwrap(), "--version");
+    assert!(!cyg().arg("bogus").output().unwrap().status.success());
+}
+
+#[test]
+fn new_rejects_bad_names_and_existing_dirs() {
+    let t = tempfile::tempdir().unwrap();
+    let bad = cyg().args(["new", "Bad Name", "--dir"]).arg(t.path()).output().unwrap();
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("invalid project name"));
+    scaffold(t.path(), "ok", "basic");
+    let again = cyg().args(["new", "ok", "--dir"]).arg(t.path()).output().unwrap();
+    assert!(!again.status.success());
+    assert!(String::from_utf8_lossy(&again.stderr).contains("not empty"));
+}
+
+#[test]
+fn build_outside_a_project_explains_itself() {
+    let t = tempfile::tempdir().unwrap();
+    let out = cyg().args(["build", "--dir"]).arg(t.path()).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no cyg.toml found"));
+}
+
+#[test]
+fn basic_scaffold_builds_wasm_types_and_client() {
+    let t = tempfile::tempdir().unwrap();
+    let p = scaffold(t.path(), "arena", "basic");
+    assert!(p.join("client/src/vendor/cyg-web/cyg_web.js").is_file());
+    let client = link_node_modules(&p);
+    if !client {
+        // no npm packages available: still prove the wasm + types half
+        std::fs::remove_dir_all(p.join("client")).unwrap();
+    }
+    // run from a nested directory: config discovery walks up
+    let out = t.path().join("out");
+    ok(cyg().args(["build", "--dir"]).arg(p.join("room/src")).arg("--out").arg(&out).output().unwrap(), "cyg build");
+
+    assert_wasm(&out.join("room.wasm"));
+    assert!(!out.join("predict.wasm").exists(), "basic has no predict wasm");
+    let cfg: toml::Value = toml::from_str(&std::fs::read_to_string(out.join("cyg.toml")).unwrap()).unwrap();
+    assert_eq!(cfg["wasm_module"].as_str(), Some("room.wasm"));
+    assert!(cfg.get("cli").is_none(), "[cli] is dev-time only");
+    if client {
+        assert!(out.join("client/index.html").is_file());
+        let dts = std::fs::read_to_string(p.join("client/src/cyg.generated.d.ts")).unwrap();
+        assert!(dts.contains("export interface World { players: number; ticks: number; }"), "{dts}");
+    }
+}
+
+#[test]
+fn predict_scaffold_builds_both_wasms_and_publishes_predict_to_the_client() {
+    let t = tempfile::tempdir().unwrap();
+    let p = scaffold(t.path(), "duel", "predict");
+    let client = link_node_modules(&p);
+    let out = t.path().join("dist-out");
+    ok(cyg().args(["build", "--dir"]).arg(&p).arg("--out").arg(&out).output().unwrap(), "cyg build");
+    assert_wasm(&out.join("room.wasm"));
+    assert_wasm(&out.join("predict.wasm"));
+    assert_wasm(&p.join("client/public/duel_predict.wasm"));
+    if client {
+        assert!(out.join("client/duel_predict.wasm").is_file(), "public/ files ship with the bundle");
+    }
+    // a second build is idempotent
+    ok(cyg().args(["build", "--dir"]).arg(&p).arg("--out").arg(&out).output().unwrap(), "cyg build again");
+}
+
+#[test]
+fn trash_panda_is_discovered_without_configuration() {
+    let p = cyg::config::Project::discover(&repo().join("examples/trash-panda/room/src")).unwrap();
+    assert_eq!(p.name, "trash-panda");
+    assert_eq!(p.room.package, "trash-panda-room");
+    assert_eq!(p.predict.as_ref().unwrap().wasm_file_name(), "trash_panda_predict.wasm");
+    assert!(p.client.as_ref().unwrap().join("package.json").is_file());
+    assert_eq!(p.web_port(), 3000);
+    assert!(p.dts_out().unwrap().ends_with("examples/trash-panda/client/src/cyg.generated.d.ts"));
+}
+
+/// Full `cyg build --dir examples/trash-panda` (rebuilds the example's client bundle in place).
+#[test]
+#[ignore = "slow: builds trash-panda wasm + its client bundle"]
+fn trash_panda_builds() {
+    let t = tempfile::tempdir().unwrap();
+    ok(
+        cyg().args(["build", "--dir"]).arg(repo().join("examples/trash-panda")).arg("--out").arg(t.path()).output().unwrap(),
+        "cyg build trash-panda",
+    );
+    assert_wasm(&t.path().join("room.wasm"));
+    assert_wasm(&t.path().join("predict.wasm"));
+    assert!(t.path().join("client/index.html").is_file());
+    assert!(t.path().join("client/trash_panda_predict.wasm").is_file());
+    let dts = std::fs::read_to_string(repo().join("examples/trash-panda/client/src/cyg.generated.d.ts")).unwrap();
+    assert!(dts.contains("export type ServerMsg") && dts.contains("export interface RoundSt"));
+}
+
+#[cfg(unix)]
+fn wait_port(port: u16, limit: Duration) -> bool {
+    let end = Instant::now() + limit;
+    while Instant::now() < end {
+        if TcpStream::connect(("localhost", port)).is_ok() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    false
+}
+
+#[cfg(unix)]
+/// Kills the whole process group (cyg, cyg-server) so nothing outlives the test.
+struct Kill(std::process::Child);
+#[cfg(unix)]
+impl Drop for Kill {
+    fn drop(&mut self) {
+        let pgid = self.0.id();
+        let _ = Command::new("kill").args(["-TERM", "--", &format!("-{pgid}")]).status();
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// `cyg dev` brings up only the game server (no client dev server), then rebuilds on a source edit.
+#[cfg(unix)]
+#[test]
+#[ignore = "slow: builds cyg-server, binds fixed ports 18280/13280"]
+fn dev_serves_server_and_reloads() {
+    let t = tempfile::tempdir().unwrap();
+    let p = scaffold(t.path(), "live", "basic");
+    let log = std::fs::File::create(t.path().join("dev.log")).unwrap();
+    use std::os::unix::process::CommandExt;
+    let child = cyg()
+        .process_group(0)
+        .args(["dev", "--port", "18280", "--web-port", "13280", "--dir"])
+        .arg(&p)
+        .stdout(log.try_clone().unwrap())
+        .stderr(log)
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _guard = Kill(child);
+    let log_text = || std::fs::read_to_string(t.path().join("dev.log")).unwrap_or_default();
+    assert!(wait_port(13280, Duration::from_secs(300)), "server never listened:\n{}", log_text());
+    assert!(log_text().contains("http://localhost:13280"), "prints the server URL:\n{}", log_text());
+    assert!(!log_text().to_lowercase().contains("npm"), "dev must not touch npm:\n{}", log_text());
+
+    let lib = p.join("room/src/lib.rs");
+    let src = std::fs::read_to_string(&lib).unwrap();
+    std::fs::write(&lib, format!("{src}\n// edited\n")).unwrap();
+    let end = Instant::now() + Duration::from_secs(120);
+    while !log_text().contains("cyg: reloaded") && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    assert!(log_text().contains("cyg: reloaded"), "no hot reload:\n{}", log_text());
+    // a broken edit keeps the old server and reports the failure
+    std::fs::write(&lib, format!("{src}\nfn broken( {{\n")).unwrap();
+    let end = Instant::now() + Duration::from_secs(120);
+    while !log_text().contains("build failed") && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    assert!(log_text().contains("build failed, keeping the running server"), "{}", log_text());
+    assert!(wait_port(13280, Duration::from_secs(5)), "server must survive a failed rebuild");
+}

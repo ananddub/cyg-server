@@ -403,10 +403,9 @@ describe("Vec<T> messages", () => {
     conn.send(wire.message("__bin_schema", new TextEncoder().encode(JSON.stringify(spec))));
     await until("schema", () => typeof room.msg?.Scores === "function");
     room.msg.Scores(value);
-    await until("frame", () => conn.received.length > 0);
-    const frame = conn.received.at(-1);
-    const hex = Buffer.from(frame).toString("hex");
-    assert.ok(hex.includes(Buffer.from(GOLDEN).toString("hex")), "the bin payload is in the frame");
+    // (cyg-web also pings the clock by itself now, so the message is not necessarily the last frame)
+    const golden = Buffer.from(GOLDEN).toString("hex");
+    await until("frame", () => conn.received.some((f) => Buffer.from(f).toString("hex").includes(golden)));
   });
 });
 
@@ -605,5 +604,83 @@ describe("remaining cyg.js parity", () => {
     const first = webSeatWsUrl(base, seat);
     for (let i = 0; i < 50; i++) assert.equal(webSeatWsUrl(base, seat), first);
     assert.throws(() => webSeatWsUrl("not a url", { wsPort: 1 }), /invalid seat reservation/);
+  });
+});
+
+describe("cyg-web works out of the box (Phase 4 fixes)", () => {
+  const clockPings = (conn) => conn.received.filter((f) => f[0] === 10);
+
+  test("the clock pings by itself: serverTime / renderTime need no manual estimation", async () => {
+    const { room, conn } = await connect();
+    assert.equal(room.serverTime, undefined, "not before the first answer");
+    assert.equal(room.renderTime, undefined);
+    await until("clock pings", () => clockPings(conn).length >= 1);
+    // The server answers the newest ping: its clock reads one hour.
+    const ping = clockPings(conn).at(-1);
+    const nonce = [...ping.subarray(8, 12)];
+    const pong = new Uint8Array(9);
+    pong.set([6, ...nonce]);
+    new DataView(pong.buffer).setUint32(5, 3_600_000, true);
+    conn.send(pong);
+    await until("serverTime", () => room.serverTime !== undefined);
+    assert.ok(Math.abs(room.serverTime - 3_600_000) < 500, `serverTime ${room.serverTime}`);
+    assert.ok(room.clockRoundTrip >= 0);
+    const before = room.serverTime;
+    await sleep(40);
+    assert.ok(room.serverTime > before, "advances in real time");
+    // renderTime follows the clock once state arrives with interpolation set up
+    room.interpolate(["x"], { delay: 100 });
+    assert.ok(room.renderTime === undefined || room.renderTime < room.serverTime, "render time lags the server's");
+  });
+
+  test("the burst of clock pings keeps going when no packet arrives", async () => {
+    const { room, conn } = await connect();
+    await until("a few pings with no traffic", () => clockPings(conn).length >= 3, 3000);
+    void room;
+  });
+
+  test("onCommandAck fires for every acknowledged command, with (number, tick)", async () => {
+    const { room, conn } = await connect();
+    const acks = [];
+    room.onCommandAck((number, tick) => acks.push([number, tick]));
+    const a = room.sendCommand(new Uint8Array([1]));
+    const b = room.sendCommand(new Uint8Array([2]));
+    assert.deepEqual([a, b], [1, 2]);
+    conn.send(wire.ack(1, 10));
+    conn.send(wire.ack(2, 11));
+    await until("both acks", () => acks.length === 2);
+    assert.deepEqual(acks, [[1, 10], [2, 11]]);
+    assert.deepEqual(room.lastCommandAck, { number: 2, tick: 11 });
+    // a stale or impossible ack is ignored, not reported
+    conn.send(wire.ack(1, 12));
+    conn.send(wire.ack(99, 13));
+    await sleep(60);
+    assert.equal(acks.length, 2);
+    // several listeners all hear it
+    const second = [];
+    room.onCommandAck((n) => second.push(n));
+    room.sendCommand(new Uint8Array([3]));
+    conn.send(wire.ack(3, 14));
+    await until("third ack", () => acks.length === 3 && second.length === 1);
+  });
+
+  test("onEnum decodes the server's own enum (`__server_schema`), room.msg writes the incoming one", async () => {
+    const incoming = [["Honk", []], ["Spectate", [["target", "i32"]]]];
+    const outgoing = [["Feed", [["text", "string"]]], ["Round", [["event", "u8"], ["number", "u16"]]], ["Honk", [["id", "i32"]]]];
+    const { room, conn } = await connect();
+    const got = [];
+    room.onEnum((m) => got.push(m));
+    conn.send(wire.message("__bin_schema", new TextEncoder().encode(JSON.stringify(incoming))));
+    conn.send(wire.message("__server_schema", new TextEncoder().encode(JSON.stringify(outgoing))));
+    await until("schemas", () => typeof room.msg?.Spectate === "function");
+    // `Round` is variant 1 of the server's enum; as the room's own `ClientMsg` it would be `Spectate`
+    conn.send(wire.message("__bin", new Uint8Array([1, 3, 7, 0])));
+    conn.send(wire.message("__bin", new Uint8Array([0, 2, 0x68, 0x69])));
+    await until("both decoded", () => got.length === 2);
+    assert.deepEqual(got, [{ type: "Round", event: 3, number: 7 }, { type: "Feed", text: "hi" }]);
+    // the outgoing builder is still the incoming enum
+    assert.equal(typeof room.msg.Honk, "function");
+    room.msg.Spectate({ target: 5 });
+    await until("spectate frame", () => conn.received.some((f) => Buffer.from(f).toString("hex").includes("0105000000")));
   });
 });

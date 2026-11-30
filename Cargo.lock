@@ -1530,6 +1530,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cyg"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "cyg-bench"
 version = "0.1.0"
 dependencies = [
@@ -5760,6 +5772,40 @@ checksum = "ab27f167b093214c68413a2e0bcd318f0591af475597405ff68138ba0a433379"
 dependencies = [
  "cc",
  "windows-targets",
+]
+
+[[package]]
+name = "trash-panda-predict"
+version = "0.1.0"
+dependencies = [
+ "cyg-shared-engine",
+ "trash-panda-sim",
+]
+
+[[package]]
+name = "trash-panda-room"
+version = "0.1.0"
+dependencies = [
+ "engine-config",
+ "engine-sdk",
+ "engine-wasm",
+ "proptest",
+ "serde_json",
+ "smallvec",
+ "trash-panda-sim",
+]
+
+[[package]]
+name = "trash-panda-sim"
+version = "0.1.0"
+dependencies = [
+ "bolero",
+ "cyg-shared-engine",
+ "dhat",
+ "engine-sdk",
+ "serde",
+ "serde_json",
+ "smallvec",
 ]
 
 [[package]]

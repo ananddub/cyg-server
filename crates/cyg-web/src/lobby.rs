@@ -36,7 +36,7 @@ impl Lobby {
             _closures: Vec::new(),
         }));
 
-        let room = Room::connect_with(room_id, ws_url, |room| {
+        let room = Room::connect_with(room_id, ws_url, None, |room| {
             Self::attach(room, &inner);
         })
         .await?;

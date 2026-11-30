@@ -1,0 +1,13 @@
+[package]
+name = "trash-panda-predict"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Trash Panda Royale browser prediction wasm: the shared sim step behind room.predictWasm"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cyg-shared-engine = { path = "../../../crates/cyg-shared-engine" }
+trash-panda-sim = { path = "../sim" }

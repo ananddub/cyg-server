@@ -17,3 +17,6 @@ smol_str = { workspace = true, features = ["serde"] }
 bolero.workspace = true
 dhat.workspace = true
 proptest.workspace = true
+
+[lints]
+workspace = true

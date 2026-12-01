@@ -21,3 +21,6 @@ cyg-client = { path = "../cyg-client" }
 engine-config = { path = "../engine-config" }
 engine-net = { path = "../engine-net" }
 engine-server = { path = "../engine-server" }
+
+[lints]
+workspace = true

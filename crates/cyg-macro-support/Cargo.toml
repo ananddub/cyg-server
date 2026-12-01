@@ -10,3 +10,6 @@ cyg-wire = { path = "../cyg-wire" }
 proc-macro2.workspace = true
 quote.workspace = true
 serde_json.workspace = true
+
+[lints]
+workspace = true

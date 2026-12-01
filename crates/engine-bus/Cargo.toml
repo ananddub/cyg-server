@@ -22,3 +22,6 @@ dhat.workspace = true
 loom = "0.7"
 serde_json.workspace = true
 shuttle = "0.8"
+
+[lints]
+workspace = true

@@ -61,4 +61,9 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 shuttle = "0.8"
 tungstenite = "0.29"
 turmoil = "0.6"
+rand = { version = "0.8", features = ["small_rng"] }
+tokio = { version = "1", features = ["io-util", "sync", "time", "macros", "rt"] }
 wat = "1"
+
+[lints]
+workspace = true

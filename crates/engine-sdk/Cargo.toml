@@ -23,3 +23,6 @@ bolero.workspace = true
 cyg-client = { path = "../cyg-client" }
 dhat.workspace = true
 proptest.workspace = true
+
+[lints]
+workspace = true

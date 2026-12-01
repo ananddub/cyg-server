@@ -28,7 +28,12 @@ tracing = "0.1"
 wasmtime = "50.0.0"
 
 [dev-dependencies]
+bolero.workspace = true
+proptest.workspace = true
 engine-sdk = { path = "../engine-sdk" }
 cyg-client = { path = "../cyg-client" }
 shuttle = "0.8"
 wat = "1"
+
+[lints]
+workspace = true

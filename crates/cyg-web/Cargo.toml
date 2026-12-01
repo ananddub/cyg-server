@@ -41,3 +41,6 @@ web-sys = { version = "0.3", features = [
     "WebSocket",
     "Window",
 ] }
+
+[lints]
+workspace = true

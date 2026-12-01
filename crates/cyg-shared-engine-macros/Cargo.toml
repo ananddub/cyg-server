@@ -17,3 +17,6 @@ venial.workspace = true
 [dev-dependencies]
 cyg-shared-engine = { path = "../cyg-shared-engine" }
 trybuild = "1"
+
+[lints]
+workspace = true

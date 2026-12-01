@@ -27,3 +27,6 @@ proptest.workspace = true
 rcgen = "0.14"
 turmoil = "0.6"
 tokio = { version = "1", features = ["rt", "macros", "time"] }
+
+[lints]
+workspace = true

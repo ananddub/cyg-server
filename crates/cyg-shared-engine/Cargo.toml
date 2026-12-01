@@ -18,3 +18,6 @@ serde_json.workspace = true
 proptest.workspace = true
 bolero.workspace = true
 dhat.workspace = true
+
+[lints]
+workspace = true

@@ -24,3 +24,6 @@ spin_sleep = "1"
 [dev-dependencies]
 bolero.workspace = true
 dhat.workspace = true
+
+[lints]
+workspace = true

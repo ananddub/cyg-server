@@ -28,3 +28,6 @@ secure = ["dep:ring"]
 bolero.workspace = true
 dhat.workspace = true
 proptest.workspace = true
+
+[lints]
+workspace = true

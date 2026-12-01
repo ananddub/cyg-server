@@ -19,3 +19,6 @@ toml = "0.8"
 [dev-dependencies]
 bolero.workspace = true
 figment = { version = "0.10", features = ["toml", "env", "test"] }
+
+[lints]
+workspace = true

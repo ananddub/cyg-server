@@ -46,3 +46,6 @@ bolero.workspace = true
 proptest.workspace = true
 tokio = { version = "1", features = ["rt", "macros", "time"] }
 turmoil = "0.6"
+
+[lints]
+workspace = true

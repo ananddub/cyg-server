@@ -109,3 +109,6 @@ harness = false
 [[bench]]
 name = "hotpaths"
 harness = false
+
+[lints]
+workspace = true

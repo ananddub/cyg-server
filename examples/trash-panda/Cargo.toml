@@ -1,0 +1,34 @@
+[package]
+name = "trash-panda"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Trash Panda Royale as ONE game crate: shared sim, synced state and the `town` room. `cyg build` compiles it to a single game.wasm and slices the browser prediction half out of it."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+# Route the `dbg_*` client messages (teleport, set hp, jump the round...) to their handlers. The
+# handlers themselves always exist (tests drive them); only the wire entry points are gated.
+dev = []
+
+[dependencies]
+engine-sdk = { path = "../../crates/engine-sdk" }
+cyg-shared-engine = { path = "../../crates/cyg-shared-engine" }
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+smallvec.workspace = true
+
+[dev-dependencies]
+cyg-client = { path = "../../crates/cyg-client" }
+smol_str.workspace = true
+bolero.workspace = true
+dhat.workspace = true
+engine-config = { path = "../../crates/engine-config" }
+engine-wasm = { path = "../../crates/engine-wasm" }
+proptest.workspace = true
+
+[lints]
+workspace = true

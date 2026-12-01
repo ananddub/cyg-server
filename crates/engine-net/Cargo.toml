@@ -29,3 +29,6 @@ proptest.workspace = true
 shuttle = "0.8"
 tokio = { version = "1", features = ["rt", "macros", "time", "io-util"] }
 turmoil = "0.6"
+
+[lints]
+workspace = true

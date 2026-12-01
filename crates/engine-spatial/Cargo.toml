@@ -16,3 +16,6 @@ smallvec.workspace = true
 bolero.workspace = true
 dhat.workspace = true
 proptest.workspace = true
+
+[lints]
+workspace = true

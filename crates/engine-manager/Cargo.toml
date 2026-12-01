@@ -24,3 +24,6 @@ tracing = "0.1"
 bolero.workspace = true
 loom = "0.7"
 shuttle = "0.8"
+
+[lints]
+workspace = true

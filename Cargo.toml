@@ -28,15 +28,20 @@ members = [
     "crates/cyg-macro-support",
     "crates/cyg-loadtest",
     "crates/cyg-bench",
-    "examples/trash-panda/sim",
-    "examples/trash-panda/room",
-    "examples/trash-panda/predict",
+    "examples/trash-panda",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = "warn"
 
 [workspace.dependencies]
 anyhow = "1"
@@ -66,6 +71,9 @@ name = "cyg-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
 anyhow.workspace = true

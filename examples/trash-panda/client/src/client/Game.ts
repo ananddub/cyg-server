@@ -1,8 +1,9 @@
 import { EID, NetRoom, type Transport } from "../net/CygNet.ts";
-import { compilePredict, EMPTY_WORLD, encodeWorld, PREDICT_FIELDS, PREDICT_GAME_FIELDS, PREDICT_RULES, RaccoonStepper, type WorldSnapshot } from "../net/PredictWasm.ts";
+import { compilePredict, EMPTY_WORLD, encodeWorld, RaccoonStepper, type WorldSnapshot } from "../net/PredictWasm.ts";
 import { stepEvents } from "../net/stepEvents.ts";
 import { EventChannel, Predict, type Reconciler, type Spawns, type SpawnHandle } from "../net/Predict.ts";
 import type { InputHandle } from "../net/CygNet.ts";
+import { HOLE_EVENTS, opt, ROUND_EVENTS, sid } from "../net/wire.ts";
 import { Container3D, DirectionalLight, Mesh3D, Vector3, View3D } from "@pixi/3d";
 import { BloomEffect, TiltShiftEffect } from "@pixi/3d/extras";
 import { Point, UPDATE_PRIORITY, type Application, type GlProgram, type Ticker } from "pixi.js";
@@ -460,6 +461,8 @@ export class Game {
   private flapAt = 0;
 
   constructor(private app: Application) {
+    sfx.onChange(() => this.hud.setMuted(sfx.muted));
+    this.hud.setMuted(sfx.muted);
     const sky = { skyColor: 0xbfe0ff, groundColor: 0x9fc77a, intensity: 0.7 };
     this.tilt = new TiltShiftEffect({ focalDepth: 30, focalNear: 7, focalFar: 16, maxBlur: TOP_TILT_BLUR * app.renderer.resolution });
     const bloom = new BloomEffect({ threshold: 1.1, intensity: 0.55, radius: 0.55 });
@@ -706,7 +709,8 @@ export class Game {
     this.predict = new Predict(room, { delay: INTERP_DELAY_MS });
 
     // A second Predict: what the shared step collides against and local hit checks aim at.
-    this.phys = new Predict(room, { delay: INTERP_DELAY_MS, name: "phys" });
+    // (no output springs: the server's rewind reconstructs the plain interpolation, and the step collides against that)
+    this.phys = new Predict(room, { delay: INTERP_DELAY_MS, name: "phys", smooth: false });
     // Other raccoons' stink bombs, on the same 100 ms-behind timeline as the raccoon who threw
     // them, so they leave its paw as its arm comes over. (Here, not on `predict`: there the
     // spawn store below reckons the same fields for our own.)
@@ -732,7 +736,7 @@ export class Game {
       onConfirm: () => { this.stats.confirmed++; },
       onReject: (h) => { this.stats.rejected++; this.damageNumbers(h.nums, -1); },
     });
-    room.onMessage("hit", (m: { t: number }) => this.hits.confirm(m.t));
+    room.onMessage("Hit", (m) => this.hits.confirm(m.t));
 
     // Crates vanish the instant our predicted step grabs one; the server's `active=false` settles it.
     this.pickupEvents = this.predict.defineEvent<string>({
@@ -830,7 +834,7 @@ export class Game {
     // Our own entity: predicted with the SAME step the server runs. No `snap`: it is
     // compared against the largest correction of ANY field (ammo, timers, velocities),
     // so it would pop ordinary corrections; respawns call `reset()` instead.
-    const wasmUrl = `${import.meta.env.BASE_URL ?? "/"}trash_panda_predict.wasm`;
+    const wasmUrl = `${import.meta.env.BASE_URL ?? "/"}game.predict.wasm`;
     const module = await compilePredict(await (await fetch(wasmUrl)).arrayBuffer());
     this.stepper = await RaccoonStepper.create(module);
     this.noInput = room.encodeFrame(newPlayerInput());
@@ -838,9 +842,14 @@ export class Game {
       input: this.input,
       wasm: module,
       entityId: (this.self as any)[EID],
-      fields: PREDICT_GAME_FIELDS as unknown as (keyof Player & string)[],
-      wireFields: PREDICT_FIELDS,
-      rules: PREDICT_RULES,
+      // the module names its own fields and facings (`#[derive(PredictState)]` on `PlayerMotion`); only the
+      // drawn pose is the game's: our raccoon, and the roof-local frame while riding a car
+      pose: {
+        channels: ["x", "y", "z", "yaw", "lx", "ly", "lz", "lyaw"],
+        angles: ["yaw", "lyaw"],
+        local: ["lx", "ly", "lz", "lyaw"],
+        frame: ["mode", "veh"],
+      },
       // the world each command is stepped in, frozen with it and replayed unchanged on every rollback
       world: (ctx) => (this.lastWorld = this.worldSnapshot(ctx.serverTime)),
       onStep: ({ prev, next, cmd, tick, reckonTime, predict }) => {
@@ -848,6 +857,14 @@ export class Game {
         const e = stepEvents(prev as PlayerSim, next as PlayerSim, cmd, w.pickups, w.hp_full === 1);
         const notes: StepNotes = { picked: e.picked >= 0 ? String(e.picked) : "", hole: e.hole, poop: e.poop };
         this.onLocalStep(e.ev, next as PlayerSim, cmd, { tick, reckonTime, predict }, notes, prev.mode, prev.veh);
+        // a car's one-way contacts, which the 27 fields can't tell: the step run again by hand names the lamp
+        // posts it knocked over and the townsfolk it ran over, so the next frozen world leaves them out (as
+        // the server's does once they are gone) instead of hitting the same one again; replays never re-fire
+        if (prev.mode === Mode.Driving) {
+          const o = this.stepper.outcome(prev, this.room.encodeFrame(cmd), w);
+          for (const k of o.knocked) predict(this.poleKnocks, k);
+          for (const h of o.runOver) predict(this.runOvers, { ...h, key: String(h.key), t: reckonTime });
+        }
         // a stink bomb let go of: a predicted event keyed by this input (replays never re-fire it)
         if (e.thrown) predict(this.throws, { tick, launch: { ...e.thrown }, power: prev.charge / GRENADE_CHARGE_STEPS });
       },
@@ -862,7 +879,7 @@ export class Game {
 
   /**
    * What the predicted step reads about the world, frozen for one command (`predict::World` in
-   * `trash-panda-sim`): the room clock, the cars as the server rewinds them (the physics view), the
+   * `trash-panda` (src/sim)): the room clock, the cars as the server rewinds them (the physics view), the
    * loot we can still grab, and the few dynamic facts the static town doesn't hold: bins with a lid
    * off or someone in them, lamp posts down, manholes open, the flood. Only what is near is sent.
    */
@@ -902,19 +919,34 @@ export class Game {
     for (const [sid, pe] of this.players) {
       if (sid !== this.room.sessionId && pe.active && pe.p.mode === Mode.Hidden) blocked.add(pe.p.veh);
     }
+    // lamp posts down: the server's, and the ones our own car just knocked over (not yet settled)
     const poles: number[] = [];
-    for (const k of this.room.state.poles.keys()) { const i = Number(k); if (near(CITY.poles[i].x, CITY.poles[i].z, 30) && poles.length < 64) poles.push(i); }
+    for (let i = 0; i < CITY.poles.length && poles.length < 64; i++) {
+      if (near(CITY.poles[i].x, CITY.poles[i].z, 30) && (this.room.state.poles.has(String(i)) || this.poleKnocks.has(i))) poles.push(i);
+    }
     const holes: number[] = [];
     for (const k of this.room.state.manholes.keys()) { const i = Number(k); if (holes.length < 16) holes.push(i); }
+    // townsfolk a car can hit: on their feet or lying KO, reckoned to the input's time (where the server
+    // rewinds them to); not one our own car already sent flying, whatever the server still says
+    const npcs: WorldSnapshot["npcs"] = [];
+    for (const [key, ne] of this.npcs) {
+      const n = ne.npc;
+      if (!ne.active || ne.flight || (n.state > NpcState.Flee && n.state !== NpcState.KO) || !near(n.x, n.z, 30)) continue;
+      const p = this.predict.readAt(n, NPC_XYZ, serverTime, this.npcRead);
+      if (npcs.length < 16) npcs.push({ key: Number(key), x: p.x, y: p.y, z: p.z });
+    }
     return {
       server_time: serverTime,
       hp_full: me.hp >= PLAYER_MAX_HP ? 1 : 0,
       flooded: sewerFlooded(this.room.state.round) ? 1 : 0,
+      // the server freezes inputs that arrive before GO: predict the same, or the countdown rubber-bands every step
+      frozen: this.room.state.round.goAt > 0 && serverTime < this.room.state.round.goAt ? 1 : 0,
       cars: cars.slice(0, 16),
       pickups: pickups.slice(0, 32),
       blocked_bins: [...blocked].filter((i) => i >= 0 && i < 65536).slice(0, 16),
       poles_down: poles,
       open_manholes: holes,
+      npcs,
     };
   }
 
@@ -1170,8 +1202,9 @@ export class Game {
     // its pellets are traced here, the same pattern the server traced, against the town and
     // everyone as we see them (what they hit is the server's say, and arrives as state)
     const shotDir = { yaw: 0, pitch: 0 }, shotPel = newPellet();
-    room.onMessage("shot", (m: [string, number, number, number, number, number, number]) => {
-      const [s, w, cx, cy, cz, qy, qp] = m;
+    room.onMessage("Shot", (m) => {
+      const { weapon: w, ox: cx, oy: cy, oz: cz, yaw: qy, pitch: qp } = m;
+      const s = sid(m.s);
       const x = cx / 100, y = cy / 100, z = cz / 100, yaw = qy / AIM_Q, pitch = qp / AIM_Q;
       const pe = this.players.get(s);
       let mx = x, my = y, mz = z;
@@ -1190,18 +1223,20 @@ export class Game {
       this.fx.muzzle(mx, my, mz, Math.sin(yaw), Math.cos(yaw), w);
       sfx.shot(w, x, z);
     });
-    room.onMessage("punch", (m: { s: string }) => {
-      const pe = this.players.get(m.s);
+    room.onMessage("Punch", (m) => {
+      const pe = this.players.get(sid(m.s));
       if (pe) { pe.view.punch(); sfx.punch(pe.p.x, pe.p.z); }
     });
-    room.onMessage("boom", (m: { x: number; y: number; z: number; r: number; c?: number }) => {
+    room.onMessage("Boom", (m) => {
       // a car going up is a fireball; a stink bomb is a big green cloud
-      if (m.c) { this.fx.explosion(m.x, m.y, m.z, m.r); sfx.boom(m.x, m.z); }
+      if (m.car) { this.fx.explosion(m.x, m.y, m.z, m.r); sfx.boom(m.x, m.z); }
       else { this.fx.stink(m.x, m.y, m.z, m.r); sfx.stinkBoom(m.x, m.z); }
       const d = Math.hypot(m.x - this.rig.focus.x, m.z - this.rig.focus.z);
       this.shake(Math.max(0, 1 - d / 45) * 0.9);
     });
-    room.onMessage("splat", (m: { x: number; y: number; z: number; s?: string; n?: string; c?: number; t?: number; l?: number[] }) => {
+    room.onMessage("Splat", (w) => {
+      // (-1: none)
+      const m = { ...w, n: w.n >= 0 ? String(w.n) : undefined, s: w.s >= 0 ? String(w.s) : undefined, c: opt(w.c) };
       // our own car's: the bang went off when our step predicted it
       if (m.n && this.runOvers.confirm(m.n) > 0) return;
       // anyone else's car: they take off, with the bang, as that car (drawn a moment in the past
@@ -1224,44 +1259,47 @@ export class Game {
       if (m.s) this.players.get(m.s)?.view.event("flatten");
       if (m.n) this.npcs.get(m.n)?.view.event("flatten");
     });
-    room.onMessage("crash", (m: { x: number; z: number; big: number }) => {
+    room.onMessage("Crash", (m) => {
       this.fx.impact(m.x, 0.8, m.z, m.big ? 30 : 12);
       sfx.crash(m.x, m.z, !!m.big);
     });
-    room.onMessage("honk", (m: { id: number }) => {
+    room.onMessage("Honk", (m) => {
       const e = this.cars.get(m.id);
       if (e) { sfx.honk(e.pose.x, e.pose.z, e.car.kind === CAR_GARBAGE); e.view.honk(); }
     });
-    room.onMessage("kill", (m: { k: string; ks?: string; v: string; vs?: string; w: string; c?: number }) => {
-      const icon = { icon: causeIcon(m.w, m.c) };
-      const how = KILL_VERBS[m.w] ?? "got wrecked";
-      this.hud.addFeed(m.k ? [m.k, icon, m.v] : [icon, `${m.v} ${how}`]);
-      if (m.vs === room.sessionId) this.killerName = m.k;
+    room.onMessage("Kill", (m) => {
+      const icon = { icon: causeIcon(m.weapon, opt(m.car)) };
+      const how = KILL_VERBS[m.weapon] ?? "got wrecked";
+      this.hud.addFeed(m.killer ? [m.killer, icon, m.victim] : [icon, `${m.victim} ${how}`]);
+      if (sid(m.vs) === room.sessionId) this.killerName = m.killer;
     });
     // someone is out of the round, finishing `p`-th with `n` left
-    room.onMessage("out", (m: { s: string; p: number; n: number }) => {
-      if (m.s === room.sessionId) {
-        this.myPlace = m.p;
+    room.onMessage("Out", (m) => {
+      if (sid(m.s) === room.sessionId) {
+        this.myPlace = m.place;
         this.outAt = performance.now();
         sfx.sadTrombone();
       } else {
-        const name = room.state.roster.get(m.s)?.name ?? "someone";
-        this.hud.addFeed([{ icon: "tombstone" }, `${name} is out · #${m.p} · ${m.n} left`]);
+        const name = room.state.roster.get(sid(m.s))?.name ?? "someone";
+        this.hud.addFeed([{ icon: "tombstone" }, `${name} is out · #${m.place} · ${m.alive} left`]);
       }
     });
-    room.onMessage("round", (m: { e: string; s?: string; n?: string }) => {
-      if (m.e === "countdown") sfx.nextTune(); // every round gets the other tune
-      if (m.e === "victory") {
-        if (m.s) this.champion = m.s;
+    room.onMessage("Round", (m) => {
+      const event = ROUND_EVENTS[m.event];
+      const winner = sid(m.winner);
+      if (event === "countdown") sfx.nextTune(); // every round gets the other tune
+      if (event === "victory") {
+        if (winner) this.champion = winner;
         sfx.fanfare();
-        const pe = m.s ? this.players.get(m.s) : undefined;
+        const pe = winner ? this.players.get(winner) : undefined;
         const at = pe?.drawn ?? this.lastDrawn;
         this.fx.confettiCannon(at.x, at.y, at.z);
         for (let k = 0; k < 4; k++) this.fx.poof(at.x + (Math.random() - 0.5) * 3, at.y + 0.5, at.z + (Math.random() - 0.5) * 3);
         if (pe) { pe.view.event("taunt"); sfx.chitter(at.x, at.z); }
       }
     });
-    room.onMessage("taunt", (m: { s: string; c?: number; m?: number }) => {
+    room.onMessage("Taunt", (w) => {
+      const m = { s: sid(w.s), c: opt(w.can), m: opt(w.manhole) };
       // from inside a trash can: the can rattles and chitters
       if (m.c !== undefined && CITY.bins[m.c]) {
         const b = CITY.bins[m.c];
@@ -1286,7 +1324,8 @@ export class Game {
     });
     // a trash can was hit (`b`: by whom): its lid flies off (that's the synced state's job), and
     // whoever hid in it (`s`) pops out
-    room.onMessage("bin", (m: { c: number; s: string; b: string; x: number; z: number }) => {
+    room.onMessage("Bin", (w) => {
+      const m = { ...w, s: sid(w.s), b: sid(w.b) };
       const b = CITY.bins[m.c];
       if (!b) return;
       // our own shot or slap already clanged it
@@ -1304,12 +1343,13 @@ export class Game {
       if (at) this.hud.popup([{ icon: "bin" }, mine ? "FOUND YOU!" : "FOUND!"], at.x, at.y, 0xff5d8f);
     });
     // someone hopped out of a can (`y`: which way)
-    room.onMessage("unhide", (m: { s: string; c: number; y: number }) => {
+    room.onMessage("Unhide", (m) => {
       if (CITY.bins[m.c]) this.bins.hop(m.c, m.y);
     });
     // a manhole: someone went down it (`in`), climbed out (`out`: the lid's flight is the state's),
     // scurried under it, or is down there out of breath (`cough`: coming up soon)
-    room.onMessage("manhole", (m: { m: number; s?: string; e: string }) => {
+    room.onMessage("Manhole", (w) => {
+      const m = { m: w.m, e: HOLE_EVENTS[w.e] ?? "rattle" };
       const h = MANHOLES[m.m];
       if (!h) return;
       if (m.e === "in") { this.sewer.slide(m.m); sfx.sewerIn(h.x, h.z); }
@@ -1318,8 +1358,9 @@ export class Game {
       else { this.sewer.rattle(m.m); sfx.manholeRattle(h.x, h.z); }
     });
     // a gull let go of a dropping: we fall it ourselves, from where it was let go of
-    room.onMessage("poop", (m: [string, number, number, number, number, number, number]) => {
-      const [s, x, y, z, vx, vy, vz] = m;
+    room.onMessage("Poop", (m) => {
+      const { x, y, z, vx, vy, vz } = m;
+      const s = sid(m.s);
       const pe = this.players.get(s);
       pe?.gull?.event("poop");
       // it falls the server's very path (so it lands where it does for everyone), drawn easing out
@@ -1330,7 +1371,8 @@ export class Game {
       sfx.plop(x / 100, z / 100);
     });
     // a dropping got someone (`h`: it counts; or it slid off a fresh one)
-    room.onMessage("pooped", (m: { v: string; b: string; x: number; y: number; z: number; h: number }) => {
+    room.onMessage("Pooped", (w) => {
+      const m = { ...w, v: sid(w.v), b: sid(w.b) };
       this.drops.hit(m.b, m.x, m.y, m.z);
       this.drops.stick(m.v);
       this.fx.goo(m.x, m.y, m.z);
@@ -1348,7 +1390,8 @@ export class Game {
       }
     });
     // a gull shooed (`b`: by whom): feathers everywhere
-    room.onMessage("shoo", (m: { s: string; b: string }) => {
+    room.onMessage("Shoo", (w) => {
+      const m = { s: sid(w.s), b: sid(w.b) };
       const pe = this.players.get(m.s);
       const d = pe?.drawn;
       if (!d) return;
@@ -1360,7 +1403,8 @@ export class Game {
       if (m.b === room.sessionId) sfx.hitMarker();
     });
     // someone out of the round hatched as a gull (out of their tombstone)
-    room.onMessage("gull", (m: { s: string; x: number; y: number; z: number }) => {
+    room.onMessage("Gull", (w) => {
+      const m = { ...w, s: sid(w.s) };
       this.fx.featherBurst(m.x, m.y, m.z, 18);
       this.fx.poof(m.x, Math.max(0, m.y - 1.2), m.z);
       sfx.squawk(m.x, m.z, 2);
@@ -1372,22 +1416,22 @@ export class Game {
       }
     });
     // Garbage Day: the truck beeping as it lines up (the rest is `state.garbage`)
-    room.onMessage("garbage", (m: { e: string }) => {
-      if (m.e === "beep") {
+    room.onMessage("Garbage", (m) => {
+      if (m.e === 0) { // (0: the truck beeps)
         const e = this.cars.get(room.state.garbage.truck);
         if (e?.active) sfx.hydraulics(e.pose.x, e.pose.z);
       }
     });
     // we tried a can someone already hides in / someone tried ours
-    room.onMessage("taken", (m: { c: number }) => this.knockKnock(m.c, "occupied!"));
-    room.onMessage("knock", (m: { c: number }) => this.knockKnock(m.c, "knock knock!"));
-    room.onMessage("ko", (m: { x: number; z: number; pts: number }) => {
+    room.onMessage("Taken", (m) => this.knockKnock(m.c, "occupied!"));
+    room.onMessage("Knock", (m) => this.knockKnock(m.c, "knock knock!"));
+    room.onMessage("Ko", (m) => {
       sfx.coin();
       const s = this.view3d.worldToScreen(this.tmp.set(m.x, 1.6, m.z), this.screen);
       if (s) this.hud.popup([{ icon: "star" }, `+${m.pts}`], s.x, s.y);
     });
-    room.onMessage("feed", (m: { text: string; i?: string }) => {
-      const icon = (ICON_NAMES as readonly string[]).includes(m.i ?? "") ? (m.i as IconName) : null;
+    room.onMessage("Feed", (m) => {
+      const icon = (ICON_NAMES as readonly string[]).includes(m.icon) ? (m.icon as IconName) : null;
       this.hud.addFeed(icon ? [{ icon }, m.text] : [m.text]);
     });
 
@@ -1676,7 +1720,6 @@ export class Game {
 
   /** A key went down, or a pad button that isn't a step's business ("PadL3", "PadLT"…). */
   private onKey(code: string) {
-    if (code === "KeyM") { sfx.toggleMute(); this.hud.setMuted(sfx.muted); }
     if (code === "KeyB") sfx.nextTune();
     if (code === "KeyN") this.hud.showNet = !this.hud.showNet;
     if (code === "F1") this.hud.showHelp = !this.hud.showHelp;
@@ -1694,13 +1737,13 @@ export class Game {
       if (me && me.status !== PlayerStatus.Playing && r.phase === RoundPhase.Live && now > this.toggleAt) {
         this.toggleAt = now + 1500;
         this.wantsWatch = !this.wantsWatch;
-        this.room.send("gull", { on: !this.wantsWatch });
+        this.room.msg.Gull({ on: !this.wantsWatch });
         sfx.squawk(undefined, undefined, 1);
       }
     }
     // L3: a honk in a car, a taunt on foot (and so is B)
     if ((code === "KeyH" || code === "PadL3") && this.me?.state.mode === Mode.Driving) {
-      this.room.send("honk");
+      this.room.msg.Honk();
       sfx.honk();
     }
     // T: taunt (a butt-wiggle and a chitter; the server tells whoever is near)
@@ -1709,7 +1752,7 @@ export class Game {
       const now = performance.now();
       if (mode !== Mode.Dead && mode !== Mode.Knocked && mode !== Mode.Driving && now > this.tauntAt) {
         this.tauntAt = now + TAUNT_MS;
-        this.room.send("taunt");
+        this.room.msg.Taunt();
         const pe = this.players.get(this.room.sessionId);
         if (mode === Mode.Gull) { if (pe) this.gullTaunt(pe); }
         else {
@@ -1790,7 +1833,7 @@ export class Game {
     }
     if (this.watching && this.watching !== this.sentWatching) {
       this.sentWatching = this.watching;
-      this.room.send("spectate", { s: this.watching });
+      this.room.msg.Spectate({ target: this.watching ? Number(this.watching) : -1 });
     }
   }
 
@@ -2033,11 +2076,9 @@ export class Game {
 
   /** One step of a body that isn't ours (nobody's input, the bare town) by the Rust step in wasm, at server time `time`. Returns its mode. */
   private stepBody(s: PlayerSim, time: number): number {
-    const vals = new Float32Array(PREDICT_GAME_FIELDS.length);
-    const f: any = s;
-    PREDICT_GAME_FIELDS.forEach((k, i) => { vals[i] = f[k] === true ? 1 : f[k] === false ? 0 : f[k]; });
+    const vals = this.stepper.pack(s);
     this.stepper.step(vals, this.noInput, encodeWorld({ ...BARE_WORLD, server_time: time }));
-    PREDICT_GAME_FIELDS.forEach((k, i) => { f[k] = k === "grounded" ? vals[i] !== 0 : vals[i]; });
+    this.stepper.unpack(vals, s);
     return s.mode;
   }
 
@@ -2072,6 +2113,11 @@ export class Game {
       this.killerName = "";
     }
 
+    // one render time per frame: every pose read of it (own, remote, train) samples this instant
+    const frameRender = this.room.clock.renderNow();
+    this.predict.setFrameTime(frameRender);
+    this.phys.setFrameTime(frameRender);
+
     // 1. advance the clock: how many fixed steps are due this frame
     const n = this.predict.tick(now);
     this.phys.tick(now);
@@ -2095,7 +2141,7 @@ export class Game {
 
     // 3. read & render
     const clock = this.room.clock;
-    this.renderNow = clock.renderNow();
+    this.renderNow = frameRender;
     // one timeline: discrete state (`tl.at`) and sampled pose both read the clock's render time
     this.remoteTime = this.renderNow;
 

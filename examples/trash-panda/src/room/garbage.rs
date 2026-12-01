@@ -10,21 +10,21 @@
 
 use std::collections::BTreeMap;
 
-use trash_panda_sim::consts::*;
-use trash_panda_sim::geom::{line_at, make_line, Line, LinePoint, P2};
-use trash_panda_sim::layout::EDGE_SPOKE;
-use trash_panda_sim::lanes::{join_lines, offset_line, trim};
-use trash_panda_sim::rng::{mulberry32, Mulberry32};
-use trash_panda_sim::sim::{collide_car_static, wrap_angle, CoastPose, SeenCar, CRATE_ID};
-use trash_panda_sim::town::{circle_obb, Pen, Town};
-use trash_panda_sim::train::{train_car_pose, CarPose, TRAIN_SLOTS};
+use crate::sim::consts::*;
+use crate::sim::geom::{line_at, make_line, Line, LinePoint, P2};
+use crate::sim::layout::EDGE_SPOKE;
+use crate::sim::lanes::{join_lines, offset_line, trim};
+use crate::sim::rng::{mulberry32, Mulberry32};
+use crate::sim::step::{collide_car_static, wrap_angle, CoastPose, SeenCar, CRATE_ID};
+use crate::sim::town::{circle_obb, Pen, Town};
+use crate::sim::train::{train_car_pose, CarPose, TRAIN_SLOTS};
 
-use crate::game::TownRoom;
-use crate::ids::*;
-use crate::model::LOOSE_KEY0;
-use crate::msg::{icon, ServerMsg};
-use crate::poles::PoleView;
-use crate::traffic::nearest_on;
+use crate::room::game::TownRoom;
+use crate::state::ids::*;
+use crate::state::model::LOOSE_KEY0;
+use crate::room::msg::{icon, ServerMsg};
+use crate::room::poles::PoleView;
+use crate::room::traffic::nearest_on;
 
 /// The truck comes in from, and goes off at, this far inside the map's edge (m).
 const EDGE_IN: f64 = 5.0;
@@ -252,12 +252,12 @@ impl TownRoom {
     /// Whoever drives the truck or rides its roof is put off it (it's going somewhere they can't follow).
     fn garbage_evict(&mut self, car: i32) {
         for p in self.players.values_mut() {
-            if (p.sim.mode == mode::DRIVING || p.sim.mode == mode::ROOF) && p.sim.veh == car {
-                p.sim.mode = mode::FOOT;
-                p.sim.veh = -1;
-                p.sim.vy = 0.0;
-                p.sim.grounded = false;
-                p.sim.y = p.sim.y.max(0.0);
+            if (p.motion.mode == mode::DRIVING || p.motion.mode == mode::ROOF) && p.motion.veh == car {
+                p.motion.mode = mode::FOOT;
+                p.motion.veh = -1;
+                p.motion.vy = 0.0;
+                p.motion.grounded = false;
+                p.motion.y = p.motion.y.max(0.0);
                 p.life = p.life.wrapping_add(1);
             }
         }
@@ -389,7 +389,7 @@ impl TownRoom {
             if self.garbage.drive.is_some() {
                 if self.garbage_drive_on(ti, dt) {
                     let id = self.cars[ti].id;
-                    let ridden = self.players.values().any(|q| q.sim.mode == mode::ROOF && q.sim.veh == id);
+                    let ridden = self.players.values().any(|q| q.motion.mode == mode::ROOF && q.motion.veh == id);
                     if !ridden {
                         self.garbage_park();
                     }
@@ -409,7 +409,7 @@ impl TownRoom {
 
     /// Nobody in the round within sight of (x, z).
     fn garbage_unseen(&self, x: f64, z: f64) -> bool {
-        !self.players.iter().any(|(sid, q)| q.sim.mode != mode::DEAD && self.is_playing(*sid) && (q.sim.x - x).powi(2) + (q.sim.z - z).powi(2) < 70.0 * 70.0)
+        !self.players.iter().any(|(sid, q)| q.motion.mode != mode::DEAD && self.is_playing(*sid) && (q.motion.x - x).powi(2) + (q.motion.z - z).powi(2) < 70.0 * 70.0)
     }
 
     // ------------------------------------------------------------------ the plan
@@ -692,14 +692,14 @@ impl TownRoom {
             a > t.half_l - 0.5 && a < t.half_l + 6.0 && l.abs() < t.half_w + 0.6
         };
         for p in self.players.values() {
-            let m = p.sim.mode;
-            if m == mode::DEAD || m == mode::GULL || m == mode::SEWER || p.sim.y > 2.5 {
+            let m = p.motion.mode;
+            if m == mode::DEAD || m == mode::GULL || m == mode::SEWER || p.motion.y > 2.5 {
                 continue;
             }
-            if (m == mode::DRIVING || m == mode::ROOF) && p.sim.veh == car.id {
+            if (m == mode::DRIVING || m == mode::ROOF) && p.motion.veh == car.id {
                 continue;
             }
-            if ahead(p.sim.x, p.sim.z) {
+            if ahead(p.motion.x, p.motion.z) {
                 return true;
             }
         }

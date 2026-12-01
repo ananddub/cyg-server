@@ -1,7 +1,7 @@
 //! Hitscan, shared by the server's verdict and the shooter's own prediction (port of `hitscan.ts`).
 
-use crate::consts::{GULL_R, WEAPONS};
-use crate::town::{ray_circle, ray_cylinder, ray_obb, ray_prism, Obb, Town};
+use crate::sim::consts::{GULL_R, WEAPONS};
+use crate::sim::town::{ray_circle, ray_cylinder, ray_obb, ray_prism, Obb, Town};
 
 /// Something a shot can hit: an upright cylinder (players, townsfolk) or, with `hw`/`hl`, a car's box.
 #[derive(Debug, Clone, Copy, Default)]
@@ -59,7 +59,7 @@ impl Default for Pellet {
 }
 
 /// The weapon's definition (an out-of-range index reads as the fists).
-pub fn weapon_def(weapon: i32) -> &'static crate::consts::WeaponDef {
+pub fn weapon_def(weapon: i32) -> &'static crate::sim::consts::WeaponDef {
     usize::try_from(weapon).ok().and_then(|i| WEAPONS.get(i)).unwrap_or(&WEAPONS[0])
 }
 

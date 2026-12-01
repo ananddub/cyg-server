@@ -13,8 +13,11 @@ const here = dirname(fileURLToPath(import.meta.url));
 export const root = pjoin(here, "../../../..");
 export const exampleDir = pjoin(root, "examples/trash-panda");
 export const server_bin = process.env.CYG_SERVER_BIN || pjoin(root, "target/debug/cyg-server");
-export const prodWasm = pjoin(root, "target/wasm32-unknown-unknown/release/trash_panda_room.wasm");
-export const predictWasmPath = pjoin(root, "target/wasm32-unknown-unknown/release/trash_panda_predict.wasm");
+// `cyg build` of the single crate: one game.wasm (the room) and game.predict.wasm (its sliced prediction half)
+export const outDir = pjoin(tmpdir(), "trash_panda_cyg_build");
+export const prodWasm = pjoin(outDir, "game.wasm");
+export const predictWasmPath = pjoin(outDir, "game.predict.wasm");
+export const cygBin = process.env.CYG_BIN || pjoin(root, "target/debug/cyg");
 export const cygWebWasm = pjoin(root, "sdk/client/web/pkg/cyg_web_bg.wasm");
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -54,16 +57,17 @@ export function build({ dev = false } = {}) {
   delete env.RUSTFLAGS;
   delete env.CARGO_ENCODED_RUSTFLAGS;
   if (!existsSync(server_bin)) execFileSync("cargo", ["build", "-p", "cyg-server"], { cwd: root, stdio: "inherit", env });
-  execFileSync("cargo", ["build", "-p", "trash-panda-room", "-p", "trash-panda-predict", "--target", "wasm32-unknown-unknown", "--release"], { cwd: root, stdio: "inherit", env });
+  execFileSync("cargo", ["build", "-p", "cyg"], { cwd: root, stdio: "inherit", env });
+  execFileSync(cygBin, ["build", "--dir", exampleDir, "--no-client", "--out", outDir], { cwd: root, stdio: "inherit", env });
   if (!dev) return { wasm: prodWasm };
   // the `dev` feature adds the dbg_* messages (teleport, force a round phase, drop into a sewer)
-  const target = pjoin(tmpdir(), "trash_panda_room_e2e_dev");
+  const target = pjoin(tmpdir(), "trash_panda_e2e_dev");
   execFileSync(
     "cargo",
-    ["build", "--release", "--target", "wasm32-unknown-unknown", "--manifest-path", pjoin(exampleDir, "room/Cargo.toml"), "--features", "dev", "--target-dir", target],
+    ["build", "--release", "--target", "wasm32-unknown-unknown", "--manifest-path", pjoin(exampleDir, "Cargo.toml"), "--features", "dev", "--target-dir", target],
     { cwd: root, stdio: "inherit", env },
   );
-  return { wasm: pjoin(target, "wasm32-unknown-unknown/release/trash_panda_room.wasm") };
+  return { wasm: pjoin(target, "wasm32-unknown-unknown/release/trash_panda.wasm") };
 }
 
 /**
@@ -116,9 +120,9 @@ export async function join(base, name, look = 0) {
   return NetRoom.connect(base, { name, look });
 }
 
-export const city = JSON.parse(readFileSync(pjoin(exampleDir, "sim/data/city.json"), "utf8"));
-export const golden = JSON.parse(readFileSync(pjoin(exampleDir, "sim/data/golden-world.json"), "utf8"));
-/** `trash_panda_predict.wasm`: the Rust step the browser predicts with (built by `build()`). */
+export const city = JSON.parse(readFileSync(pjoin(exampleDir, "src/sim/data/city.json"), "utf8"));
+export const golden = JSON.parse(readFileSync(pjoin(exampleDir, "src/sim/data/golden-world.json"), "utf8"));
+/** `game.predict.wasm`: the Rust step the browser predicts with (built by `build()`). */
 export const predictWasm = () => new Uint8Array(readFileSync(predictWasmPath));
 export const Mode = { Foot: 0, Driving: 1, Roof: 2, Train: 3, Knocked: 4, Dead: 5, Hidden: 6, Wall: 7, Sewer: 8, Gull: 9 };
 export const Phase = { Warmup: 0, Countdown: 1, Live: 2, Victory: 3 };

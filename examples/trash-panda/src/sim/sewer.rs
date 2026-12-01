@@ -1,11 +1,11 @@
 //! The sewer: manholes in the middle of the town's streets and the pipes under them (port of `sewer.ts`).
 
-use crate::consts::round_phase;
-use crate::geom::{line_at_raw, LinePoint};
-use crate::layout::EDGE_SPOKE;
-use crate::town::{RoadEdge, Town};
-use crate::train::track_distance;
-use crate::zone::ZONE_STAGES;
+use crate::sim::consts::round_phase;
+use crate::sim::geom::{line_at_raw, LinePoint};
+use crate::sim::layout::EDGE_SPOKE;
+use crate::sim::town::{RoadEdge, Town};
+use crate::sim::train::track_distance;
+use crate::sim::zone::ZONE_STAGES;
 
 /// A manhole: where its cover is, which street's pipe it's on and how far along it (`s`).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -68,8 +68,8 @@ pub fn build_sewer(town: &Town) -> Sewer {
                     continue;
                 }
                 e.line_at(s, &mut pt);
-                let x = crate::consts::js_round(pt.x * 100.0) / 100.0;
-                let z = crate::consts::js_round(pt.z * 100.0) / 100.0;
+                let x = crate::sim::consts::js_round(pt.x * 100.0) / 100.0;
+                let z = crate::sim::consts::js_round(pt.z * 100.0) / 100.0;
                 let near = |qx: f64, qz: f64, d: f64| (qx - x).powi(2) + (qz - z).powi(2) < d * d;
                 let clear = town.room_at(x, z, 0.0, 0.7)
                     && track_distance(x, z).abs() >= 9.0

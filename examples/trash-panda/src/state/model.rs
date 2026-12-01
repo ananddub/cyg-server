@@ -3,9 +3,9 @@
 
 use std::collections::VecDeque;
 
-use trash_panda_sim::sim::{GrenadeLike, InputLike, Player};
+use crate::sim::step::{GrenadeLike, InputLike, PlayerMotion};
 
-use crate::ids::NOBODY;
+use crate::state::ids::NOBODY;
 
 /// One buffered input frame.
 #[derive(Debug, Clone, Copy)]
@@ -21,8 +21,8 @@ pub struct Queued {
 
 /// A raccoon: the shared step's 27 fields plus what only the server owns.
 #[derive(Debug, Clone)]
-pub struct PlayerRt {
-    pub sim: Player,
+pub struct Player {
+    pub motion: PlayerMotion,
     pub hp: i32,
     pub life: u16,
     pub aim: f64,
@@ -32,6 +32,8 @@ pub struct PlayerRt {
     pub aoi: i32,
     pub inputs: VecDeque<Queued>,
     pub last_number: u32,
+    /// The last input's reckon stamp (see `train::smooth_stamp`).
+    pub last_stamp: Option<f64>,
     /// Room ms this raccoon respawns at (outside a round).
     pub respawn_at: Option<f64>,
     pub taunt_at: f64,
@@ -39,11 +41,11 @@ pub struct PlayerRt {
     pub lights: i32,
 }
 
-impl PlayerRt {
+impl Player {
     pub fn new(name: String, look: u32) -> Self {
-        PlayerRt {
-            sim: Player { veh: -1, ..Default::default() },
-            hp: trash_panda_sim::consts::PLAYER_MAX_HP as i32,
+        Player {
+            motion: PlayerMotion { veh: -1, ..Default::default() },
+            hp: crate::sim::consts::PLAYER_MAX_HP as i32,
             life: 0,
             aim: 0.0,
             name,
@@ -51,6 +53,7 @@ impl PlayerRt {
             aoi: NOBODY,
             inputs: VecDeque::new(),
             last_number: 0,
+            last_stamp: None,
             respawn_at: None,
             taunt_at: 0.0,
             lights: 0,

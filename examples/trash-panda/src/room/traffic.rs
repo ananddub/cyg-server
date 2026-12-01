@@ -3,16 +3,16 @@
 
 use std::rc::Rc;
 
-use trash_panda_sim::consts::*;
-use trash_panda_sim::geom::{line_at, Line, LinePoint};
-use trash_panda_sim::lanes::connector;
-use trash_panda_sim::sim::{coast_car, collide_car_static, wrap_angle, CoastPose, CoastSpin};
+use crate::sim::consts::*;
+use crate::sim::geom::{line_at, Line, LinePoint};
+use crate::sim::lanes::connector;
+use crate::sim::step::{coast_car, collide_car_static, wrap_angle, CoastPose, CoastSpin};
 
-use crate::game::TownRoom;
-use crate::ids::*;
-use crate::model::Ai;
-use crate::msg::ServerMsg;
-use crate::poles::PoleView;
+use crate::room::game::TownRoom;
+use crate::state::ids::*;
+use crate::state::model::Ai;
+use crate::room::msg::ServerMsg;
+use crate::room::poles::PoleView;
 
 /// Arc length along `l` of the point nearest (x, z), looking between arc lengths `s0` and `s1`.
 pub fn nearest_on(l: &Line, x: f64, z: f64, s0: f64, s1: f64) -> f64 {
@@ -314,12 +314,12 @@ impl TownRoom {
     }
 
     pub fn has_riders(&self, id: i32) -> bool {
-        self.players.values().any(|p| (p.sim.mode == mode::ROOF || p.sim.mode == mode::DRIVING) && p.sim.veh == id)
+        self.players.values().any(|p| (p.motion.mode == mode::ROOF || p.motion.mode == mode::DRIVING) && p.motion.veh == id)
     }
 
     /// No player still in the game near (x, z) (spectators' parked bodies don't count).
     pub fn far_from_players(&self, x: f64, z: f64, d: f64) -> bool {
-        !self.players.iter().any(|(sid, p)| p.sim.mode != mode::DEAD && self.is_playing(*sid) && (p.sim.x - x).powi(2) + (p.sim.z - z).powi(2) < d * d)
+        !self.players.iter().any(|(sid, p)| p.motion.mode != mode::DEAD && self.is_playing(*sid) && (p.motion.x - x).powi(2) + (p.motion.z - z).powi(2) < d * d)
     }
 
     fn respawn_wreck(&mut self, k: usize) {
@@ -454,14 +454,14 @@ impl TownRoom {
             a > near && a < far && l.abs() < 1.7
         };
         for p in self.players.values() {
-            if !test(p.sim.x, p.sim.z) {
+            if !test(p.motion.x, p.motion.z) {
                 continue;
             }
-            let m = p.sim.mode;
-            if m == mode::DEAD || m == mode::GULL || m == mode::SEWER || p.sim.y > 2.5 {
+            let m = p.motion.mode;
+            if m == mode::DEAD || m == mode::GULL || m == mode::SEWER || p.motion.y > 2.5 {
                 continue;
             }
-            if m == mode::DRIVING && p.sim.veh == car.id {
+            if m == mode::DRIVING && p.motion.veh == car.id {
                 continue;
             }
             return Some(true);

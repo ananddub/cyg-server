@@ -1,4 +1,105 @@
-/* CYG showcase — playable netcode arena (Canvas2D, Web Audio), copy buttons, code viewer. */
+/* Living background: drifting particles + constellation threads that bend around the pointer. */
+(() => {
+  'use strict';
+  const cv = document.getElementById('bgCanvas');
+  const ctx = cv && cv.getContext('2d');
+  if (!ctx) return;
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const ACC = '200,255,61', ORG = '255,107,61';
+  let w = 0, h = 0, dpr = 1, P = [], last = performance.now(), t = 0, visible = true;
+  const ptr = { x: -9999, y: -9999, tx: -9999, ty: -9999, vx: 0, vy: 0, on: 0, a: 0 };
+  const LINK = 150, PR = 190;
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    w = innerWidth; h = innerHeight;
+    cv.width = w * dpr; cv.height = h * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const n = Math.min(130, Math.round(w * h / 11000));
+    while (P.length < n) P.push(spawn());
+    P.length = n;
+  }
+  function spawn() {
+    const z = Math.random();                       // depth: 0 far, 1 near
+    return { x: Math.random() * w, y: Math.random() * h, ox: 0, oy: 0, z, r: 0.7 + z * 1.7, s: 0.4 + Math.random() * 0.9, ph: Math.random() * 6.283, hot: Math.random() < 0.12 };
+  }
+  addEventListener('resize', resize);
+  addEventListener('pointermove', (e) => { ptr.tx = e.clientX; ptr.ty = e.clientY; ptr.on = 1; if (ptr.x < -999) { ptr.x = ptr.tx; ptr.y = ptr.ty; } }, { passive: true });
+  document.addEventListener('pointerleave', () => { ptr.on = 0; });
+  document.addEventListener('visibilitychange', () => { visible = !document.hidden; last = performance.now(); if (visible) requestAnimationFrame(frame); });
+
+  function frame(now) {
+    if (!visible) return;
+    const dt = Math.min((now - last) / 1000, 0.05); last = now; t += dt;
+    // smooth the pointer; track its velocity so quick sweeps push harder
+    const nx = ptr.x + (ptr.tx - ptr.x) * (1 - Math.exp(-dt * 9)), ny = ptr.y + (ptr.ty - ptr.y) * (1 - Math.exp(-dt * 9));
+    ptr.vx += ((nx - ptr.x) / Math.max(dt, 1e-3) - ptr.vx) * 0.15; ptr.vy += ((ny - ptr.y) / Math.max(dt, 1e-3) - ptr.vy) * 0.15;
+    ptr.x = nx; ptr.y = ny; ptr.a += (ptr.on - ptr.a) * (1 - Math.exp(-dt * 4));
+    const speed = Math.min(Math.hypot(ptr.vx, ptr.vy) / 1200, 1);
+    const sy = scrollY * 0.12;
+
+    ctx.clearRect(0, 0, w, h);
+    // drifting nebula: slow luminous blobs give the field depth
+    ctx.globalCompositeOperation = 'lighter';
+    for (let k = 0; k < 4; k++) {
+      const bx = w * (0.5 + 0.42 * Math.sin(t * 0.07 + k * 1.9)) + (ptr.x - w / 2) * 0.03 * (k + 1), by = h * (0.5 + 0.4 * Math.cos(t * 0.05 + k * 2.7)), br = Math.max(w, h) * (0.32 + 0.06 * k);
+      const ng = ctx.createRadialGradient(bx, by, 0, bx, by, br), c = ['255,255,255', '200,200,200', '255,255,255', '150,150,150'][k];
+      ng.addColorStop(0, `rgba(${c},${k === 2 ? 0.05 : 0.11})`); ng.addColorStop(1, `rgba(${c},0)`); ctx.fillStyle = ng; ctx.fillRect(0, 0, w, h);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+    const g = ctx.createRadialGradient(ptr.x, ptr.y, 0, ptr.x, ptr.y, 420);
+    if (ptr.a > 0.01) { g.addColorStop(0, `rgba(${ACC},${0.07 * ptr.a})`); g.addColorStop(1, `rgba(${ACC},0)`); ctx.fillStyle = g; ctx.fillRect(0, 0, w, h); }
+
+    const n = P.length, px = new Float32Array(n), py = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const p = P[i];
+      // procedural flow field (two layered sines) so motion never repeats visibly
+      const ang = Math.sin(p.x * 0.0031 + t * 0.21) * 2.2 + Math.cos(p.y * 0.0027 - t * 0.17) * 2.2 + p.ph;
+      p.x += Math.cos(ang) * p.s * (8 + 14 * p.z) * dt;
+      p.y += Math.sin(ang) * p.s * (8 + 14 * p.z) * dt;
+      if (p.x < -20) p.x = w + 20; else if (p.x > w + 20) p.x = -20;
+      if (p.y < -20) p.y = h + 20; else if (p.y > h + 20) p.y = -20;
+      // pointer: gentle swirl + repel, springs back
+      const dx = p.x - ptr.x, dy = p.y - ptr.y, d2 = dx * dx + dy * dy;
+      let fx = 0, fy = 0;
+      if (ptr.a > 0.01 && d2 < PR * PR) {
+        const d = Math.sqrt(d2) || 1, k = (1 - d / PR) ** 2 * ptr.a;
+        fx = (dx / d) * k * (46 + 90 * speed) + (-dy / d) * k * 22; fy = (dy / d) * k * (46 + 90 * speed) + (dx / d) * k * 22;
+      }
+      p.ox += (fx - p.ox) * (1 - Math.exp(-dt * 5)); p.oy += (fy - p.oy) * (1 - Math.exp(-dt * 5));
+      px[i] = p.x + p.ox + (ptr.a * (ptr.x - w / 2)) * -0.012 * p.z;
+      py[i] = ((p.y + p.oy - sy * p.z) % (h + 40) + h + 40) % (h + 40) - 20;
+    }
+    // constellation threads
+    ctx.lineWidth = 1;
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      const dx = px[i] - px[j]; if (dx > LINK || dx < -LINK) continue;
+      const dy = py[i] - py[j]; const d2 = dx * dx + dy * dy; if (d2 > LINK * LINK) continue;
+      let a = (1 - Math.sqrt(d2) / LINK) * 0.22;
+      const mx = (px[i] + px[j]) / 2 - ptr.x, my = (py[i] + py[j]) / 2 - ptr.y;
+      const near = ptr.a * Math.max(0, 1 - Math.hypot(mx, my) / 260);
+      a += near * 0.3;
+      ctx.strokeStyle = `rgba(${near > 0.2 ? ACC : '170,170,170'},${a * 1.4})`;
+      ctx.beginPath(); ctx.moveTo(px[i], py[i]); ctx.lineTo(px[j], py[j]); ctx.stroke();
+    }
+    // threads from cursor to nearest nodes
+    if (ptr.a > 0.05) for (let i = 0; i < n; i++) {
+      const d = Math.hypot(px[i] - ptr.x, py[i] - ptr.y); if (d > 170) continue;
+      ctx.strokeStyle = `rgba(${ACC},${(1 - d / 170) * 0.5 * ptr.a})`; ctx.beginPath(); ctx.moveTo(ptr.x, ptr.y); ctx.lineTo(px[i], py[i]); ctx.stroke();
+    }
+    for (let i = 0; i < n; i++) {
+      const p = P[i], tw = 0.55 + 0.45 * Math.sin(t * 1.4 + p.ph * 3);
+      const d = Math.hypot(px[i] - ptr.x, py[i] - ptr.y), lit = ptr.a * Math.max(0, 1 - d / 200);
+      ctx.fillStyle = p.hot ? `rgba(${ORG},${0.5 + 0.4 * tw})` : lit > 0.05 ? `rgba(${ACC},${0.5 + lit * 0.5})` : `rgba(220,220,220,${(0.25 + 0.5 * p.z) * tw})`;
+      ctx.beginPath(); ctx.arc(px[i], py[i], p.r * (1 + lit * 0.9), 0, 6.283); ctx.fill();
+    }
+    if (!reduce || t < 0.2) requestAnimationFrame(frame);
+  }
+  resize();
+  requestAnimationFrame(frame);
+})();
+
+/* CYG showcase - code viewer, interactive experiment cards, hero arena. */
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
@@ -21,105 +122,69 @@
     if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); }
   }), { threshold: 0.15 });
   document.querySelectorAll('.reveal').forEach((el) => io.observe(el));
-  const cmp = $('cmp');
-  new IntersectionObserver((es, o) => es.forEach((e) => { if (e.isIntersecting) { cmp.classList.add('in'); o.disconnect(); } }), { threshold: 0.2 }).observe(cmp);
-
   /* ───────────── code viewer ───────────── */
   const RUST = `use cyg::prelude::*;
 
 #[cyg::state]
-pub struct World {
-    pub players: Map<Player>,
-}
+pub struct World { pub players: Map<Player> }
 
 #[cyg::entity]
-pub struct Player {
-    pub x: f32,
-    pub y: f32,
-    pub score: u32,
+pub struct Player { pub pos: Vec2, pub score: u32 }
+
+#[derive(CygInput)]
+pub enum Input {
+    Move { dir: Vec2 },
+    Jump,
+    Fire { aim: Vec2 },
 }
 
-#[cyg::message]
-pub struct Input { pub dx: f32, pub dy: f32 }
-
-#[cyg::message]
-pub struct Shoot { pub angle: f32 }
-
-#[cyg::room]
+#[cyg::room(input = Input)]
 impl Game {
-    #[on_join]
-    fn join(&mut self, client: Client) {
-        self.state.players.insert(client.id(), Player::spawn());
-    }
-
-    #[on_message]
-    fn input(&mut self, client: Client, m: Input) {
-        let p = &mut self.state.players[client];
-        p.x += m.dx * SPEED * DT;
-        p.y += m.dy * SPEED * DT;
-    }
-
-    #[on_message]
-    fn shoot(&mut self, client: Client, m: Shoot) {
-        self.rewind(client); // lag-compensated hit test
-        if let Some(hit) = self.raycast(client, m.angle) {
-            self.state.players[client].score += 1;
-            self.state.players.remove(hit);
+    #[on_step]
+    fn step(&mut self, p: &mut Player, input: &Input, dt: f32) {
+        match input {
+            Input::Move { dir } => p.pos += dir * SPEED * dt,
+            Input::Jump => p.jump(),
+            Input::Fire { aim } => self.spawn_bullet(p.pos, *aim),
         }
     }
-
-    #[on_step]
-    fn step(&mut self, dt: f32) { /* physics, spawns, timers */ }
 }`;
   const TS = `import { connect } from "cyg";
 
 const room = await connect("game");
 
-room.predict((state, input) => {
-  const p = state.players[room.id];
-  p.x += input.dx * SPEED * DT;
-  p.y += input.dy * SPEED * DT;
+// Same step, compiled to WASM: instant here, reconciled on ack.
+room.predict((player, input, dt) => {
+  switch (input.type) {
+    case "Move": player.pos.addScaled(input.dir, SPEED * dt); break;
+    case "Jump": player.jump(); break;
+  }
 });
 
 room.state.players.onAdd((p, id) => sprites.spawn(id, p));
 room.state.players.onRemove((_, id) => sprites.kill(id));
 
-addEventListener("keydown", () => room.input({ dx: axis.x, dy: axis.y }));
-
-room.onFrame((alpha) => {
-  for (const [id, p] of room.state.players) sprites.get(id).lerpTo(p, alpha);
-});`;
-  const NOTES = {
-    rs: [
-      ['#[cyg::state]', 'Typed room state; schema + delta codec generated.'],
-      ['#[cyg::entity]', 'Replicated entity type with per-field sync.'],
-      ['#[cyg::message]', 'Binary-encoded client → server messages.'],
-      ['#[on_message]', 'Dispatched by type — no string switches.'],
-      ['self.rewind(client)', 'Lag compensation in a single call.'],
-      ['#[on_step]', 'Fixed-tick hook inside the Wasmtime guest.'],
-    ],
-    ts: [
-      ['connect()', 'Handles transport, WASM load and handshake.'],
-      ['room.predict()', 'Runs your reducer in browser WASM, reconciles automatically.'],
-      ['room.input()', 'Sequenced, redundant, unreliable-channel sends.'],
-      ['room.onFrame()', 'Sub-tick alpha for render interpolation.'],
-      ['players.onAdd()', 'Typed collection events from the schema.'],
-    ],
-  };
-  const HL = { rs: /#\[cyg::|#\[on_|rewind/, ts: /connect\(|\.predict\(|\.input\(|onFrame|onAdd/ };
+addEventListener("pointerdown", (e) =>
+  room.input({ type: "Fire", aim: aimAt(e) }));`;
+  /* walkthrough steps: tab + 1-based inclusive line ranges to spotlight */
+  const STEPS = [
+    { lang: 'rs', r: [[3, 7]] },
+    { lang: 'rs', r: [[9, 14], [18, 25]] },
+    { lang: 'ts', r: [[5, 11]] },
+  ];
   const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   function highlight(src, lang) {
     const kw = lang === 'rs'
-      ? 'use|pub|struct|impl|fn|let|mut|if|some|in|for|self|const|mod'
-      : 'import|from|const|let|await|for|of|new|return|async|function';
+      ? 'use|pub|struct|enum|impl|fn|let|mut|if|match|in|for|self|const|mod'
+      : 'import|from|const|let|await|for|of|new|return|async|function|switch|case|break';
     const re = new RegExp([
-      '(\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/)',                       // 1 comment
-      '("(?:[^"\\\\]|\\\\.)*"|`(?:[^`\\\\]|\\\\.)*`)',                // 2 string
-      '(#\\[[^\\]]*\\])',                                              // 3 attribute
-      '\\b(' + kw + ')\\b',                                            // 4 keyword
-      '\\b([A-Z][A-Za-z0-9_]*|f32|u32|u64|i32)\\b',                    // 5 type
-      '\\b(\\d+(?:\\.\\d+)?)\\b',                                      // 6 number
-      '\\b([a-z_][A-Za-z0-9_]*)(?=\\()',                               // 7 call
+      '(\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/)',
+      '("(?:[^"\\\\]|\\\\.)*"|`(?:[^`\\\\]|\\\\.)*`)',
+      '(#\\[[^\\]]*\\])',
+      '\\b(' + kw + ')\\b',
+      '\\b([A-Z][A-Za-z0-9_]*|f32|u32|u64|i32)\\b',
+      '\\b(\\d+(?:\\.\\d+)?)\\b',
+      '\\b([a-z_][A-Za-z0-9_]*)(?=\\()',
     ].join('|'), 'g');
     return src.split('\n').map((line) => {
       let out = '', last = 0, m;
@@ -133,560 +198,433 @@ room.onFrame((alpha) => {
       return out + esc(line.slice(last));
     });
   }
-  const view = $('codeView').firstElementChild;
-  function show(lang) {
+  const view = $('codeView').firstElementChild; let curSrc = RUST, curLang = 'rs', curStep = 0;
+  const cards = [...document.querySelectorAll('#csCards .cs-card')];
+  function show(lang, step) {
     const src = lang === 'rs' ? RUST : TS;
     const rows = highlight(src, lang);
-    view.innerHTML = rows.map((h, i) => `<span class="ln${HL[lang].test(src.split('\n')[i]) ? ' hl' : ''}">${h || ' '}</span>`).join('');
+    const ranges = (step >= 0 && STEPS[step].lang === lang) ? STEPS[step].r : null;
+    view.classList.toggle('spot', !!ranges);
+    view.innerHTML = rows.map((h, i) => {
+      const n = i + 1, on = ranges && ranges.some(([a, b]) => n >= a && n <= b);
+      return `<span class="ln${on ? ' hl' : ''}">${h || ' '}</span>`;
+    }).join('');
     $('lines').textContent = `${rows.length} lines`;
     $('tabRs').setAttribute('aria-selected', lang === 'rs');
     $('tabTs').setAttribute('aria-selected', lang === 'ts');
-    $('noteList').innerHTML = NOTES[lang].map(([a, b]) => `<li><code>${esc(a)}</code><br>${esc(b)}</li>`).join('');
+    curSrc = src; curLang = lang;
+    const first = view.querySelector('.ln.hl');
+    if (first) view.scrollTop = Math.max(0, first.offsetTop - 40);
   }
-  $('tabRs').onclick = () => show('rs');
-  $('tabTs').onclick = () => show('ts');
-  show('rs');
+  function pick(step) {
+    curStep = step;
+    cards.forEach((c, i) => c.setAttribute('aria-pressed', i === step));
+    show(STEPS[step].lang, step);
+  }
+  cards.forEach((c, i) => {
+    c.onclick = () => pick(i);
+    c.onmouseenter = () => { if (curStep !== i) pick(i); };
+    c.onfocus = () => { if (curStep !== i) pick(i); };
+  });
+  $('tabRs').onclick = () => show('rs', curStep);
+  $('tabTs').onclick = () => show('ts', curStep);
+  pick(0);
+  $('codeCopy').onclick = async (e) => {
+    const b = e.currentTarget;
+    try { await navigator.clipboard.writeText(curSrc); } catch { const t = document.createElement('textarea'); t.value = curSrc; document.body.appendChild(t); t.select(); try { document.execCommand('copy'); } catch {} t.remove(); }
+    b.classList.add('done'); b.querySelector('span').textContent = 'Copied!'; clearTimeout(b._t); b._t = setTimeout(() => { b.classList.remove('done'); b.querySelector('span').textContent = 'Copy'; }, 1600);
+  };
 
 
-  /* ═════════════ arena game + dual-view netcode visualizer ═════════════
-     One authoritative "server" simulation (60 Hz) with a history ring buffer.
-     The "client" only ever sees delayed, lossy 20 Hz snapshots, predicts its own
-     player instantly, and sends shots upstream. When a shot packet arrives the
-     server REWINDS enemy positions to the moment the client was looking at and
-     re-runs the hitscan there — that is lag compensation. */
-  const W = 800, H = 480, TICK = 1000 / 60, TAU = Math.PI * 2;
+
+  /* shared helpers (used by the experiment cards below) */
+  const TAU = Math.PI * 2;
   const rand = (a, b) => a + Math.random() * (b - a);
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
   const lerp = (a, b, t) => a + (b - a) * t;
-  const COL = { me: '#67e8f9', hit: '#fb7185', gold: '#fbbf24', ok: '#5fd0a0', rew: '#22d3ee' };
-  const DRONE = ['#fb7185', '#fbbf24', '#a78bfa', '#34d399', '#f472b6', '#60a5fa'];
-  const N_ENEMY = 6, ER = 20, SERVER_ER = 23, DMG = 25, CRIT_DMG = 50, RESPAWN = 3000, FREEZE = 170, EVT_LIFE = 1500;
 
-  const panes = $('panes');
-  const vw = { c: { cv: $('cvC'), pane: $('paneC') }, s: { cv: $('cvS'), pane: $('paneS') } };
-  for (const v of [vw.c, vw.s]) { v.ctx = v.cv.getContext('2d'); v.w = 800; v.h = 480; v.k = 1; }
+  /* ═════════════ interactive comparison cards ═════════════ */
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const seen = new Map(); // element → visible?
+  const vis = new IntersectionObserver((es) => es.forEach((e) => seen.set(e.target, e.isIntersecting)), { rootMargin: '80px' });
+  const watch = (el) => { seen.set(el, false); vis.observe(el); return () => seen.get(el) && !document.hidden; };
+  function tween(from, to, ms, fn) {
+    if (reduced) return fn(to);
+    const t0 = performance.now();
+    (function s(n) { const k = Math.min((n - t0) / ms, 1), e = 1 - Math.pow(1 - k, 3); fn(from + (to - from) * e); if (k < 1) requestAnimationFrame(s); })(t0);
+  }
+  function segGroup(root, onPick) {
+    root.querySelectorAll('button').forEach((b) => (b.onclick = () => { root.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', x === b)); onPick(b); }));
+  }
+  function fitCanvas(cv) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2), r = cv.getBoundingClientRect(), w = Math.round(r.width * dpr), h = Math.round(r.height * dpr);
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+    return { ctx: cv.getContext('2d'), w: r.width, h: r.height, dpr };
+  }
 
-  /* ───────────── audio: pure Web Audio, zero files ───────────── */
-  const audio = { ctx: null, master: null, noise: null, muted: false, step: 0, lastT: {} };
-  function ensureAudio() {
-    if (!audio.ctx) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return false;
-      try {
-        const ctx = (audio.ctx = new AC());
-        audio.master = ctx.createGain(); audio.master.gain.value = 0.5;
-        const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -14; comp.ratio.value = 6;
-        audio.master.connect(comp); comp.connect(ctx.destination);
-        const len = ctx.sampleRate * 1.5, buf = ctx.createBuffer(1, len, ctx.sampleRate), d = buf.getChannelData(0);
-        for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
-        audio.noise = buf;
-      } catch { audio.ctx = null; return false; }
+  /* ── 01 payload shrinker ── */
+  (() => {
+    const rows = [...document.querySelectorAll('#plRows .pl-row')], range = $('plRange');
+    const size = { json: (n) => 142 * n, schema: (n) => 48 * n, cyg: (n) => 4 + 7 * n };
+    let base = 'json', n = 1;
+    const shown = { json: 142, schema: 48, cyg: 11 }, saveShown = { v: 92 };
+    function cells(replay) {
+      const unit = Math.max(1, Math.ceil(size.json(n) / 142));
+      $('plUnit').textContent = unit === 1 ? '1 byte' : `${unit} bytes`;
+      rows.forEach((r) => {
+        const k = r.dataset.k, cnt = Math.max(1, Math.ceil(size[k](n) / unit)), host = r.querySelector('.pl-cells'), have = host.children.length;
+        if (replay) host.textContent = '';
+        const cur = host.children.length;
+        if (cnt > cur) { const f = document.createDocumentFragment(); for (let i = cur; i < cnt; i++) { const c = document.createElement('i'); if (!reduced) c.style.animationDelay = `${Math.min(i, 150) * 4}ms`; f.appendChild(c); } host.appendChild(f); }
+        else while (host.children.length > cnt) host.lastChild.remove();
+        tween(shown[k], size[k](n), 450, (v) => { r.querySelector('.pl-v span').textContent = Math.round(v).toLocaleString(); }); shown[k] = size[k](n);
+      });
+      const sv = Math.round((1 - size.cyg(n) / size[base](n)) * 100);
+      tween(saveShown.v, sv, 450, (v) => ($('plSave').textContent = `${Math.round(v)}%`)); saveShown.v = sv;
+      $('plVs').textContent = base === 'json' ? 'than JSON' : 'than Colyseus Schema';
     }
-    if (audio.ctx.state === 'suspended') audio.ctx.resume();
-    return true;
-  }
-  function live(name, gap) { // per-sfx throttle in wall-clock ms
-    if (!audio.ctx || audio.muted) return false;
-    const n = performance.now();
-    if (n - (audio.lastT[name] || 0) < gap) return false;
-    audio.lastT[name] = n; return true;
-  }
-  function tone(type, f0, f1, dur, vol, delay = 0) {
-    const c = audio.ctx, t = c.currentTime + delay, o = c.createOscillator(), g = c.createGain();
-    o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(f1, 1), t + dur);
-    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.006);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    o.connect(g); g.connect(audio.master); o.start(t); o.stop(t + dur + 0.02);
-  }
-  function noiseBurst(dur, vol, f0, f1, type = 'lowpass', delay = 0) {
-    const c = audio.ctx, t = c.currentTime + delay, s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
-    s.buffer = audio.noise; f.type = type; f.frequency.setValueAtTime(f0, t); f.frequency.exponentialRampToValueAtTime(Math.max(f1, 20), t + dur);
-    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    s.connect(f); f.connect(g); g.connect(audio.master); s.start(t, Math.random() * 0.5); s.stop(t + dur + 0.02);
-  }
-  const sfx = {
-    laser() { if (!live('laser', 40)) return; tone('sawtooth', 1700, 150, 0.17, 0.2); tone('square', 880, 110, 0.12, 0.07); },
-    hit(crit) {
-      if (!live('hit', 30)) return;
-      tone('sine', 240, 55, 0.14, 0.5); noiseBurst(0.06, 0.3, 4000, 1200, 'highpass');
-      if (crit) { tone('triangle', 880, 1760, 0.2, 0.22); tone('triangle', 1320, 2640, 0.2, 0.12, 0.05); }
-    },
-    explode() {
-      if (!live('boom', 60)) return;
-      noiseBurst(0.75, 0.8, 2200, 50); tone('sine', 95, 26, 0.7, 0.75); tone('sawtooth', 220, 38, 0.45, 0.16);
-    },
-    step() { if (!live('step', 120)) return; audio.step ^= 1; tone('triangle', audio.step ? 120 : 96, 62, 0.08, 0.1); },
-    ack() { if (!live('ack', 50)) return; tone('sine', 1500, 1500, 0.04, 0.05); },
-    spike() { if (!live('spike', 400)) return; tone('sawtooth', 90, 45, 0.5, 0.18); noiseBurst(0.3, 0.25, 600, 80); },
-  };
-  const muteBtn = $('mute');
-  const ICON_ON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/></svg>';
-  const ICON_OFF = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/></svg>';
-  function paintMute() {
-    muteBtn.innerHTML = (audio.muted ? ICON_OFF : ICON_ON) + `<span>${audio.muted ? 'Muted' : 'Sound on'}</span>`;
-    muteBtn.setAttribute('aria-pressed', audio.muted); muteBtn.setAttribute('aria-label', audio.muted ? 'Unmute sound' : 'Mute sound');
-  }
-  muteBtn.onclick = () => { ensureAudio(); audio.muted = !audio.muted; paintMute(); if (!audio.muted) sfx.ack(); };
-  paintMute();
+    range.oninput = () => { n = +range.value; $('plN').textContent = n; cells(false); };
+    segGroup($('plBase'), (b) => { base = b.dataset.b; cells(false); rows.forEach((r) => r.classList.toggle('ref', r.dataset.k === base)); });
+    rows.forEach((r) => (r.onclick = () => { if (r.dataset.k !== 'cyg') { base = r.dataset.k; $('plBase').querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', x.dataset.b === base)); rows.forEach((q) => q.classList.toggle('ref', q.dataset.k === base)); cells(false); } }));
+    rows[0].classList.add('ref');
+    const o = new IntersectionObserver((es, ob) => { if (es[0].isIntersecting) { cells(true); ob.disconnect(); } }, { threshold: 0.3 }); o.observe($('cPayload'));
+    cells(true);
+  })();
 
-  /* ───────────── state ───────────── */
-  const S = {
-    simT: 0, tickN: 0, rtt: 80, loss: 0.05, spikeUntil: 0, mode: 'split', hover: false,
-    player: { x: 400, y: 300, vx: 0, vy: 0, aim: -Math.PI / 4, kick: 0 }, trail: [],
-    mouse: { x: 640, y: 160 }, keys: new Set(), firing: false, touch: null, lastFire: -1e9, lastStep: 0,
-    sp: { x: 400, y: 300, tx: 400, ty: 300, t: -1 },       // player as the SERVER knows it
-    viewT: 0, lost: 0, shots: 0, pHits: 0, sHits: 0, kills: 0, lastRewind: 0, fired: false, fps: 60,
-  };
-  const fxC = { parts: [], rings: [], floats: [], bolts: [], shake: 0, muzzle: null };
-  const fxS = { parts: [], rings: [], floats: [], shake: 0 };
-  const effRtt = () => S.rtt + (S.simT < S.spikeUntil ? 300 : 0);
-  const oneWay = () => effRtt() / 2 + rand(0, 3 + effRtt() * 0.05);
-
-  const E = Array.from({ length: N_ENEMY }, (_, i) => ({
-    i, x: rand(80, W - 80), y: rand(60, H - 160), ang: rand(0, TAU), spd: rand(60, 110), turn: rand(0.4, 1.5),
-    hp: 100, dead: false, respawnAt: 0, dash: 0, dvx: 0, dvy: 0, dashCd: rand(1.5, 4), flashS: -1e9,
-  }));
-  const snap = () => E.map((e) => [e.x, e.y, e.dead ? 0 : 1, e.hp]);
-  const hist = [];            // server truth ring buffer, one entry per tick
-  const rx = [{ t: 0, e: snap() }];   // snapshots the client has received
-  const pendSnap = [], pendIn = [], pendShot = [];
-  const later = [];           // [{at, fn}] scheduled client-side callbacks
-  const events = [];          // server rewind events (for the visualizer)
-  const cl = E.map(() => ({ hp: 100, flash: -1e9, killUntil: 0, killed: false, spawn: -1e9 })); // client prediction per drone
-  let cView = rx[0].e;
-
-  /* ───────────── sampling helpers ───────────── */
-  function sample(buf, t, wrap) {
-    let a = buf[0], b = null;
-    for (let i = buf.length - 1; i >= 0; i--) if (buf[i].t <= t) { a = buf[i]; b = buf[i + 1] || null; break; }
-    if (!b || t <= a.t) return a.e;
-    const f = clamp((t - a.t) / (b.t - a.t || 1), 0, 1);
-    return a.e.map((p, i) => {
-      const q = b.e[i];
-      if (Math.abs(p[0] - q[0]) + Math.abs(p[1] - q[1]) > 140) return p;  // teleport (respawn): don't tween
-      return [lerp(p[0], q[0], f), lerp(p[1], q[1], f), p[2], p[3]];
-    });
-  }
-  function rayHit(ox, oy, dx, dy, arr, r, skipDead = true) {
-    let best = null;
-    for (let i = 0; i < arr.length; i++) {
-      const p = arr[i]; if (skipDead && !p[2]) continue;
-      const cx = p[0] - ox, cy = p[1] - oy, proj = cx * dx + cy * dy;
-      if (proj < 0) continue;
-      const perp2 = cx * cx + cy * cy - proj * proj;
-      if (perp2 > r * r) continue;
-      const t = proj - Math.sqrt(r * r - perp2);
-      if (!best || t < best.t) best = { i, t: Math.max(t, 0) };
+  /* ── 02 frame-time waveform ── */
+  (() => {
+    const cv = $('wvCv'), onv = watch(cv), N = 200, BUDGET = 16.6, YMAX = 40;
+    const bad = new Array(N).fill(BUDGET), flags = []; // flags: {x (sample index), ms}
+    let load = 1, acc = 0, last = performance.now(), gc = 0, drop = 0, tail = 0, hist = [];
+    $('wvLoad').querySelectorAll('button').forEach((b) => (b.onclick = () => { load = +b.dataset.l; $('wvLoad').querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', x === b)); }));
+    function push() {
+      let v = BUDGET + (Math.random() - 0.5) * 4.5 * (1 + (load - 1) * 0.25);
+      if (tail > 0) { v = BUDGET + 14 * (tail === 2 ? 0.55 : 1) + Math.random() * 1.2; tail--; if (tail === 0) { /* recovery sample */ } }
+      else if (Math.random() < 0.007 * load) { tail = 2; v = BUDGET + 13.8; gc++; drop++; flags.push({ i: N - 1, ms: 14 }); }
+      bad.push(v); bad.shift(); for (const f of flags) f.i--; while (flags.length && flags[0].i < 0) flags.shift();
+      hist.push(v); if (hist.length > 400) hist.shift();
     }
-    return best;
-  }
-  function edgeDist(ox, oy, dx, dy) {
-    let t = 1e9;
-    if (dx > 0) t = Math.min(t, (W - ox) / dx); else if (dx < 0) t = Math.min(t, -ox / dx);
-    if (dy > 0) t = Math.min(t, (H - oy) / dy); else if (dy < 0) t = Math.min(t, -oy / dy);
-    return Math.max(t, 0);
-  }
-
-  /* ───────────── effects ───────────── */
-  function burst(fx, x, y, n, color, o = {}) {
-    const spd = o.spd || 260, life = o.life || 520;
-    for (let i = 0; i < n; i++) {
-      const a = o.ang !== undefined ? o.ang + rand(-(o.spread || 0.9), o.spread || 0.9) : rand(0, TAU), s = rand(0.2, 1) * spd;
-      fx.parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, l: 0, m: life * rand(0.6, 1), c: Array.isArray(color) ? color[i % color.length] : color, s: (o.size || 2.4) * rand(0.6, 1.5), d: o.drag || 0.9 });
-    }
-    if (fx.parts.length > 600) fx.parts.splice(0, fx.parts.length - 600);
-  }
-  const ring = (fx, x, y, c, r1 = 60, m = 420) => fx.rings.push({ x, y, c, r1, l: 0, m });
-  const float = (fx, x, y, txt, c, sz = 15, m = 900) => fx.floats.push({ x, y, txt, c, sz, l: 0, m, ox: rand(-10, 10) });
-  function stepFx(fx, dt) {
-    for (let i = fx.parts.length - 1; i >= 0; i--) {
-      const p = fx.parts[i]; p.l += TICK; if (p.l >= p.m) { fx.parts.splice(i, 1); continue; }
-      p.vx *= p.d; p.vy *= p.d; p.x += p.vx * dt; p.y += p.vy * dt;
-    }
-    for (const arr of [fx.rings, fx.floats]) for (let i = arr.length - 1; i >= 0; i--) { arr[i].l += TICK; if (arr[i].l >= arr[i].m) arr.splice(i, 1); }
-    fx.shake *= 0.88; if (fx.shake < 0.05) fx.shake = 0;
-  }
-
-  /* ───────────── server truth ───────────── */
-  function stepEnemy(e, dt) {
-    if (e.dead) {
-      if (S.simT >= e.respawnAt) {
-        e.dead = false; e.hp = 100; e.x = rand(60, W - 60); e.y = rand(50, H - 50); e.dash = 0;
-        ring(fxS, e.x, e.y, DRONE[e.i], 50, 500);
-      }
-      return;
-    }
-    e.turn -= dt; e.dashCd -= dt;
-    if (e.turn <= 0) { e.ang += rand(-1.3, 1.3); e.turn = rand(0.5, 1.6); e.spd = rand(55, 115); }
-    if (e.dashCd <= 0) { // idle jink
-      const a = e.ang + (Math.random() < 0.5 ? 1 : -1) * Math.PI / 2; e.dash = 0.22; e.dvx = Math.cos(a) * 300; e.dvy = Math.sin(a) * 300; e.dashCd = rand(2.2, 4.5);
-    }
-    let vx = Math.cos(e.ang) * e.spd, vy = Math.sin(e.ang) * e.spd;
-    if (e.dash > 0) { e.dash -= dt; vx += e.dvx; vy += e.dvy; }
-    e.x += vx * dt; e.y += vy * dt;
-    const m = 28;
-    if (e.x < m) { e.x = m; e.ang = Math.PI - e.ang; } else if (e.x > W - m) { e.x = W - m; e.ang = Math.PI - e.ang; }
-    if (e.y < m + 20) { e.y = m + 20; e.ang = -e.ang; } else if (e.y > H - m) { e.y = H - m; e.ang = -e.ang; }
-  }
-
-  /* a shot packet reaches the server: REWIND, re-run the hitscan, apply damage */
-  function serverFire(k) {
-    const ghosts = sample(hist, k.viewT, false);            // where the shooter saw everything
-    const real = snap();
-    const h = rayHit(k.ox, k.oy, k.dx, k.dy, ghosts, SERVER_ER);
-    const rewind = Math.round(S.simT - k.viewT);
-    S.lastRewind = rewind;
-    const ev = { t0: S.simT, k, ghosts, real, hit: h, rewind, result: 'MISS', dmg: k.dmg, crit: k.crit };
-    ev.end = h ? Math.min(h.t, 1e4) : edgeDist(k.ox, k.oy, k.dx, k.dy);
-    if (h) {
-      const e = E[h.i];
-      if (e.dead) ev.result = 'REJECT';
-      else {
-        e.hp -= k.dmg; e.flashS = S.simT; ev.result = 'HIT'; S.sHits++;
-        const gx = ghosts[h.i][0], gy = ghosts[h.i][1];
-        burst(fxS, e.x, e.y, 14, [COL.rew, '#fff'], { spd: 200 }); float(fxS, e.x, e.y - 24, k.crit ? `CRIT −${k.dmg}` : `−${k.dmg} HP`, k.crit ? COL.gold : '#fff', k.crit ? 18 : 14);
-        fxS.shake = Math.max(fxS.shake, k.crit ? 6 : 3);
-        if (e.hp <= 0) {
-          e.dead = true; e.respawnAt = S.simT + RESPAWN; burst(fxS, e.x, e.y, 42, [DRONE[e.i], '#fff', COL.gold], { spd: 340, life: 800 }); ring(fxS, e.x, e.y, DRONE[e.i], 90, 600); fxS.shake = 9;
-        }
-        later.push({ at: S.simT + oneWay(), fn: () => { // confirmation reaches the client
-          const p = cView[h.i] || [gx, gy]; float(fxC, p[0], p[1] - 34, '✓ server', COL.ok, 11, 700); sfx.ack();
-        } });
+    function draw() {
+      const { ctx, w, h, dpr } = fitCanvas(cv); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+      const padL = 34, padB = 16, pw = w - padL - 6, ph = h - padB - 8, Y = (ms) => 6 + ph - (ms / YMAX) * ph;
+      ctx.font = '10px "JetBrains Mono", monospace'; ctx.textBaseline = 'middle';
+      ctx.strokeStyle = 'rgba(255,255,255,0.05)'; ctx.fillStyle = '#6b6b78'; ctx.lineWidth = 1;
+      for (const m of [0, 10, 20, 30, 40]) { ctx.beginPath(); ctx.moveTo(padL, Y(m) + 0.5); ctx.lineTo(w - 6, Y(m) + 0.5); ctx.stroke(); ctx.textAlign = 'right'; ctx.fillText(m, padL - 6, Y(m)); }
+      ctx.setLineDash([4, 4]); ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.beginPath(); ctx.moveTo(padL, Y(BUDGET)); ctx.lineTo(w - 6, Y(BUDGET)); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(255,255,255,0.8)'; ctx.textAlign = 'left'; ctx.fillText('16.6ms · 60 FPS budget', padL + 6, Y(BUDGET) - 9);
+      const X = (i) => padL + (i / (N - 1)) * pw;
+      // V8 - jagged
+      ctx.save(); ctx.shadowColor = '#ff6b3d'; ctx.shadowBlur = 8; ctx.strokeStyle = '#ff6b3d'; ctx.lineWidth = 1.8; ctx.lineJoin = 'round'; ctx.beginPath();
+      for (let i = 0; i < N; i++) { const x = X(i), y = Y(bad[i]); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); } ctx.stroke(); ctx.restore();
+      // CYG - flat
+      ctx.save(); ctx.shadowColor = '#c8ff3d'; ctx.shadowBlur = 10; ctx.strokeStyle = '#c8ff3d'; ctx.lineWidth = 2.2; ctx.beginPath(); ctx.moveTo(padL, Y(BUDGET)); ctx.lineTo(w - 6, Y(BUDGET)); ctx.stroke(); ctx.restore();
+      // GC flags
+      let edge = -1e9;
+      for (const f of flags) {
+        const x = X(f.i), y = Y(bad[Math.max(0, Math.min(N - 1, f.i + 1))]) - 4; if (x < padL + 4) continue;
+        ctx.strokeStyle = 'rgba(255,107,61,0.55)'; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, 8); ctx.stroke();
+        const label = `GC Pause: ${f.ms}ms`, tw = ctx.measureText(label).width + 12, lx = Math.min(Math.max(x - tw / 2, padL), w - tw - 6);
+        if (lx < edge + 4) { ctx.strokeStyle = 'rgba(255,107,61,0.55)'; continue; } edge = lx + tw;
+        ctx.fillStyle = '#ff6b3d'; ctx.beginPath(); ctx.roundRect(lx, 4, tw, 16, 4); ctx.fill();
+        ctx.fillStyle = '#18080b'; ctx.textAlign = 'center'; ctx.fillText(label, lx + tw / 2, 12.5);
       }
     }
-    // dodge: drones react to the (real, current) laser line — the client already saw this shot land
-    for (const e of E) {
-      if (e.dead || (h && e.i === h.i && ev.result === 'HIT' && e.hp <= 0)) continue;
-      const cx = e.x - k.ox, cy = e.y - k.oy, proj = cx * k.dx + cy * k.dy;
-      if (proj < 0) continue;
-      const side = cx * k.dy - cy * k.dx, perp = Math.abs(side);
-      if (perp < 75 && Math.random() < 0.6) {
-        const s = Math.sign(side) || 1; e.dash = 0.3; e.dvx = k.dy * s * 380; e.dvy = -k.dx * s * 380;
-      }
+    function loop(now) {
+      requestAnimationFrame(loop); if (!onv()) { last = now; return; }
+      acc += Math.min(now - last, 100); last = now; while (acc >= 50) { push(); acc -= 50; } draw();
+      const s = [...hist].sort((a, b) => a - b), p99 = s.length ? s[Math.floor(s.length * 0.99)] : BUDGET;
+      $('wvBad').textContent = `p99 ${p99.toFixed(1)} ms`; $('wvGc').textContent = gc; $('wvDrop').textContent = drop;
     }
-    ev.frozen = snap();
-    events.push(ev); if (events.length > 4) events.shift();
-  }
+    requestAnimationFrame(loop);
+  })();
 
-  /* ───────────── client: fire / predict ───────────── */
-  function fire() {
-    if (S.simT - S.lastFire < 150) return;
-    S.lastFire = S.simT; S.shots++; S.fired = true; $('hint').classList.add('gone');
-    const p = S.player;
-    let dx = Math.cos(p.aim), dy = Math.sin(p.aim);
-    const ox = p.x + dx * 20, oy = p.y + dy * 20;
-    const crit = Math.random() < 0.18, dmg = crit ? CRIT_DMG : DMG;
-    const shown = cView.map((q, i) => [q[0], q[1], q[2] && !cl[i].killed ? 1 : 0, q[3]]);
-    const h = rayHit(ox, oy, dx, dy, shown, ER);
-    const len = h ? h.t : edgeDist(ox, oy, dx, dy);
-    const bolt = { x0: ox, y0: oy, x1: ox + dx * len, y1: oy + dy * len, t0: S.simT, dur: Math.max(len / 1.9, 40), ang: p.aim };
-    fxC.bolts.push(bolt);
-    p.kick = 1; fxC.shake = Math.max(fxC.shake, 3); fxC.muzzle = { t: S.simT, x: ox, y: oy, a: p.aim };
-    burst(fxC, ox, oy, 6, [COL.me, '#fff'], { spd: 220, ang: p.aim, spread: 0.5, life: 260, size: 1.8 });
-    sfx.laser();
-    // instant, predicted impact (the client never waits for the server)
-    if (h) {
-      S.pHits++;
-      later.push({ at: S.simT + bolt.dur, fn: () => {
-        const c = cl[h.i]; c.hp -= dmg; c.flash = S.simT;
-        const px = bolt.x1, py = bolt.y1;
-        burst(fxC, px, py, 16, [COL.me, '#fff', DRONE[h.i]], { spd: 280 }); ring(fxC, px, py, '#fff', 26, 260);
-        float(fxC, px, py - 26, crit ? `CRIT! −${dmg}` : `−${dmg} HP`, crit ? COL.gold : '#fff', crit ? 21 : 15);
-        fxC.shake = Math.max(fxC.shake, crit ? 8 : 5); sfx.hit(crit);
-        if (c.hp <= 0 && !c.killed) {
-          c.killed = true; c.killUntil = S.simT + RESPAWN; S.kills++;
-          const q = cView[h.i];
-          burst(fxC, q[0], q[1], 46, [DRONE[h.i], '#fff', COL.gold, COL.me], { spd: 360, life: 850, size: 3 }); ring(fxC, q[0], q[1], DRONE[h.i], 100, 650); ring(fxC, q[0], q[1], '#fff', 60, 350);
-          float(fxC, q[0], q[1] - 40, 'DRONE DOWN', COL.hit, 13, 1100);
-          fxC.shake = 14; sfx.explode();
-        }
-      } });
+  /* ── 03 live room inspector ── */
+  (() => {
+    const seg = $('arSeg'), host = $('riPeers'); let hz = 30, tickN = 0;
+    const peers = [['host-eu', 'WebRTC', 18], ['p-ravi', 'WebRTC', 42], ['p-mika', 'WebRTC', 67], ['p-lena', 'WebSocket', 96]].map(([n, tr, base]) => ({ n, tr, base, ping: base, hist: Array(18).fill(base) }));
+    host.innerHTML = peers.map((p, i) => `<div class="ri-row" data-i="${i}"><span class="ri-n">${p.n}</span><span class="ri-t ${p.tr === 'WebRTC' ? 'rtc' : 'ws'}">${p.tr}</span><span class="ri-spark"></span><b class="ri-ms">0 ms</b></div>`).join('');
+    const rows = [...host.children];
+    rows.forEach((r) => { const sp = r.querySelector('.ri-spark'); for (let i = 0; i < 18; i++) sp.appendChild(document.createElement('i')); });
+    function paint() {
+      peers.forEach((p, i) => {
+        p.ping = Math.max(4, p.base + Math.sin(performance.now() / 900 + i * 2) * p.base * 0.12 + rand(-3, 3));
+        p.hist.push(p.ping); p.hist.shift();
+        const bars = rows[i].querySelectorAll('.ri-spark i');
+        p.hist.forEach((v, k) => { bars[k].style.height = Math.round(clamp(v / 120, 0.08, 1) * 100) + '%'; });
+        rows[i].querySelector('.ri-ms').textContent = Math.round(p.ping) + ' ms';
+      });
+      const snap = 11 * peers.length + 6;
+      $('riSnap').textContent = snap; $('riBw').textContent = (snap * hz * peers.length / 1000).toFixed(2);
     }
-    // upstream packet: unreliable → a loss costs a retransmit
-    let delay = oneWay(); if (Math.random() < S.loss) { delay += Math.max(120, effRtt()); S.lost++; }
-    pendShot.push({ arrive: S.simT + delay, k: { ox, oy, dx, dy, viewT: S.viewT, dmg, crit } });
-  }
+    function set(v) { hz = v; seg.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.hz === v)); }
+    segGroup(seg, (b) => set(+b.dataset.hz));
+    let last = performance.now(), acc = 0;
+    (function loop(now) { acc += (now - last) / 1000 * hz; last = now; tickN += Math.floor(acc); acc -= Math.floor(acc); $('riTick').textContent = tickN.toLocaleString(); requestAnimationFrame(loop); })(last);
+    paint(); setInterval(paint, 200);
+  })();
 
-  /* ───────────── fixed-step tick ───────────── */
-  function axis() {
-    const K = S.keys; let x = (K.has('d') || K.has('arrowright') ? 1 : 0) - (K.has('a') || K.has('arrowleft') ? 1 : 0), y = (K.has('s') || K.has('arrowdown') ? 1 : 0) - (K.has('w') || K.has('arrowup') ? 1 : 0);
-    const t = S.touch;
-    if (t && t.moved) { const p = S.player, vx = t.x - p.x, vy = t.y - p.y, d = Math.hypot(vx, vy); if (d > 10) { x = vx / d; y = vy / d; } }
-    const m = Math.hypot(x, y); return m > 1 ? [x / m, y / m] : [x, y];
-  }
-  function tick() {
-    const dt = TICK / 1000; S.simT += TICK; S.tickN++;
-    const p = S.player, [ax, ay] = axis(), SPEED = 235;
-    p.vx += (ax * SPEED - p.vx) * Math.min(1, dt * 11); p.vy += (ay * SPEED - p.vy) * Math.min(1, dt * 11);
-    p.x = clamp(p.x + p.vx * dt, 18, W - 18); p.y = clamp(p.y + p.vy * dt, 18, H - 18);
-    p.aim = Math.atan2(S.mouse.y - p.y, S.mouse.x - p.x); p.kick *= 0.82;
-    const sp = Math.hypot(p.vx, p.vy);
-    if (sp > 70 && S.simT - S.lastStep > 230) { S.lastStep = S.simT; sfx.step(); }
-    if (sp > 20 || S.tickN % 3 === 0) { S.trail.push({ x: p.x, y: p.y }); if (S.trail.length > 26) S.trail.shift(); }
-    if (S.firing) fire();
+  /* ── 04 sub-tick alpha ── */
+  (() => {
+    const cv = $('alCv'), onv = watch(cv), MON = 144, rate = $('alRate'); let hz = 30;
+    const pos = (t) => 0.5 + 0.5 * Math.sin(t * 1.15) * 0.9 + 0.08 * Math.sin(t * 3.1);  // server-side authoritative motion
+    const trailRaw = [], trailLerp = []; let start = performance.now(), lastFrame = start;
+    rate.oninput = () => { hz = +rate.value; $('alRateO').textContent = `${hz} Hz`; $('alRaw').textContent = `${hz} pos/s`; trailRaw.length = trailLerp.length = 0; };
+    function draw(now) {
+      requestAnimationFrame(draw); if (!onv()) { lastFrame = now; return; }
+      const { ctx, w, h, dpr } = fitCanvas(cv); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+      const t = (now - start) / 1000, td = 1 / hz, k = Math.floor(t / td), alpha = (t - k * td) / td;
+      const p0 = pos((k - 1) * td), p1 = pos(k * td), raw = p1, smooth = p0 + (p1 - p0) * alpha; // snapshots k-1 → k, alpha = sub-tick progress
+      const L = 112, R = w - 16, X = (p) => L + p * (R - L), laneH = (h - 12) / 2, yA = 6 + laneH * 0.5, yB = 6 + laneH * 1.5 + 6;
+      ctx.font = '10px "JetBrains Mono", monospace'; ctx.textBaseline = 'middle';
+      const lane = (y, col, name, trail, p, steps) => {
+        ctx.strokeStyle = 'rgba(255,255,255,0.07)'; ctx.beginPath(); ctx.moveTo(L, y + 0.5); ctx.lineTo(R, y + 0.5); ctx.stroke();
+        ctx.fillStyle = '#6b6b78'; ctx.textAlign = 'left'; ctx.fillText(name, 4, y - 7); ctx.fillText(steps, 4, y + 7);
+        trail.push({ p, t: now }); while (trail.length && now - trail[0].t > 700) trail.shift();
+        for (const s of trail) { const a = 1 - (now - s.t) / 700; ctx.fillStyle = col; ctx.globalAlpha = a * 0.55; ctx.fillRect(X(s.p) - 1, y - 7, 2, 14); }
+        ctx.globalAlpha = 1; ctx.save(); ctx.shadowColor = col; ctx.shadowBlur = 14; ctx.fillStyle = col; ctx.beginPath(); ctx.arc(X(p), y, 7, 0, TAU); ctx.fill(); ctx.restore();
+        ctx.fillStyle = '#09090b'; ctx.beginPath(); ctx.arc(X(p), y, 2.5, 0, TAU); ctx.fill();
+      };
+      // server tick markers on the raw lane
+      ctx.fillStyle = 'rgba(255,107,61,0.9)'; ctx.globalAlpha = 0.9; ctx.beginPath(); ctx.arc(X(raw), yA, 11, 0, TAU); ctx.strokeStyle = 'rgba(255,107,61,0.3)'; ctx.stroke(); ctx.globalAlpha = 1;
+      lane(yA, '#ff6b3d', 'no alpha', trailRaw, raw, `${hz} Hz steps`);
+      lane(yB, '#c8ff3d', 'CYG alpha', trailLerp, smooth, `${MON} Hz smooth`);
+      $('alBar').style.transform = `scaleX(${alpha.toFixed(3)})`; $('alVal').textContent = alpha.toFixed(2);
+    }
+    requestAnimationFrame(draw);
+  })();
+})();
 
-    for (const e of E) stepEnemy(e, dt);
-    hist.push({ t: S.simT, e: snap() }); while (hist[0].t < S.simT - 3500) hist.shift();
+/* ═════════════ HERO ARENA ═════════════
+   One full-bleed canvas. Your ship is driven by local prediction (instant). A hollow
+   "server" ghost shows where the authoritative room last confirmed you, one round trip
+   behind. Flip prediction off and your own ship snaps to that delayed truth, so you feel
+   what raw netcode feels like. Idle for a moment and an autopilot plays for you. */
+(() => {
+  'use strict';
+  const hero = document.getElementById('demo'), cv = document.getElementById('arena');
+  const ctx = cv && cv.getContext('2d');
+  if (!ctx) return;
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const VOLT = '200,255,61', EMBER = '255,107,61', STEEL = '127,168,216';
+  const TAU = Math.PI * 2, rand = (a, b) => a + Math.random() * (b - a), clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+  const $ = (id) => document.getElementById(id);
+  const A = { w: 0, h: 0, dpr: 1, t: 0, pred: true, lag: 120, visible: true, idle: 0, kills: 0, shots: 0, confirmed: 0, bytes: 11, last: performance.now() };
+  const ship = { x: 0, y: 0, vx: 0, vy: 0, a: -0.6, trail: [] };
+  const hist = [];                       // ship position ring: where the server will see you
+  const tgt = { x: 0, y: 0, on: false, down: false, key: new Set(), touch: false };
+  const drones = [], bolts = [], parts = [], rings = [], later = [];
+  let nextFire = 0, auto = { t: 0, x: 0, y: 0 };
 
-    // downstream: 20 Hz snapshots, lossy
-    if (S.tickN % 3 === 0) { if (Math.random() >= S.loss) pendSnap.push({ t: S.simT, arrive: S.simT + oneWay(), e: snap() }); else S.lost++; }
-    // upstream: 30 Hz input state
-    if (S.tickN % 2 === 0) { if (Math.random() >= S.loss) pendIn.push({ t: S.simT, arrive: S.simT + oneWay(), x: p.x, y: p.y }); else S.lost++; }
-    for (let i = pendSnap.length - 1; i >= 0; i--) if (pendSnap[i].arrive <= S.simT) {
-      const s = pendSnap.splice(i, 1)[0]; let j = rx.length; while (j > 0 && rx[j - 1].t > s.t) j--; rx.splice(j, 0, s);
-    }
-    while (rx.length > 70) rx.shift();
-    for (let i = pendIn.length - 1; i >= 0; i--) if (pendIn[i].arrive <= S.simT) { const q = pendIn.splice(i, 1)[0]; if (q.t > S.sp.t) { S.sp.t = q.t; S.sp.tx = q.x; S.sp.ty = q.y; } }
-    pendShot.sort((a, b) => a.arrive - b.arrive);
-    while (pendShot.length && pendShot[0].arrive <= S.simT) serverFire(pendShot.shift().k);
-    S.sp.x = lerp(S.sp.x, S.sp.tx, 0.25); S.sp.y = lerp(S.sp.y, S.sp.ty, 0.25);
-
-    // client render time: slew towards (server clock − one-way − 50 ms interpolation delay), never past newest snapshot
-    const target = S.simT - effRtt() / 2 - 50;
-    S.viewT += TICK + clamp((target - (S.viewT + TICK)) * 0.06, -TICK * 0.6, TICK * 0.6);
-    S.viewT = Math.min(S.viewT, rx[rx.length - 1].t);
-    cView = sample(rx, S.viewT);
-    for (let i = 0; i < N_ENEMY; i++) { // predicted-kill timeout → show the respawned drone again
-      const c = cl[i];
-      if (c.killed && S.simT >= c.killUntil && cView[i][2]) { c.killed = false; c.hp = 100; c.spawn = S.simT; ring(fxC, cView[i][0], cView[i][1], DRONE[i], 50, 500); }
-    }
-    for (let i = later.length - 1; i >= 0; i--) if (later[i].at <= S.simT) later.splice(i, 1)[0].fn();
-    for (let i = fxC.bolts.length - 1; i >= 0; i--) if (S.simT - fxC.bolts[i].t0 > fxC.bolts[i].dur + 120) fxC.bolts.splice(i, 1);
-    while (events.length && S.simT - events[0].t0 > EVT_LIFE) events.shift();
-    stepFx(fxC, dt); stepFx(fxS, dt);
-  }
-
-  /* ───────────── rendering ───────────── */
-  function prep(v, fx) {
-    const { ctx } = v, k = v.k;
-    ctx.setTransform(k, 0, 0, k, 0, 0);
-    ctx.fillStyle = '#09090b'; ctx.fillRect(0, 0, W, H);
-    if (fx.shake) ctx.translate(rand(-fx.shake, fx.shake), rand(-fx.shake, fx.shake));
-  }
-  function grid(ctx, tint) {
-    ctx.strokeStyle = tint; ctx.lineWidth = 1; ctx.beginPath();
-    for (let x = 0; x <= W; x += 40) { ctx.moveTo(x + 0.5, 0); ctx.lineTo(x + 0.5, H); }
-    for (let y = 0; y <= H; y += 40) { ctx.moveTo(0, y + 0.5); ctx.lineTo(W, y + 0.5); }
-    ctx.stroke();
-    ctx.strokeStyle = tint.replace(/[\d.]+\)$/, '0.55)'); ctx.lineWidth = 2; ctx.strokeRect(3, 3, W - 6, H - 6);
-  }
-  function hexPath(ctx, r) { ctx.beginPath(); for (let i = 0; i < 6; i++) { const a = i * TAU / 6 + Math.PI / 6; ctx[i ? 'lineTo' : 'moveTo'](Math.cos(a) * r, Math.sin(a) * r); } ctx.closePath(); }
-  function drone(ctx, x, y, i, o = {}) {
-    const col = o.color || DRONE[i], t = S.simT, sc = o.scale === undefined ? 1 : o.scale;
-    ctx.save(); ctx.translate(x, y); ctx.scale(sc, sc); ctx.globalAlpha = o.alpha === undefined ? 1 : o.alpha;
-    if (o.ghost) {
-      ctx.setLineDash([4, 4]); ctx.strokeStyle = o.color; ctx.lineWidth = o.bold ? 2 : 1.2; ctx.beginPath(); ctx.arc(0, 0, ER, 0, TAU); ctx.stroke();
-      if (o.bold) { ctx.fillStyle = 'rgba(34,211,238,0.18)'; ctx.fill(); }
-      ctx.restore(); return;
-    }
-    ctx.shadowColor = col; ctx.shadowBlur = 16;
-    ctx.save(); ctx.rotate(t * 0.004 * (i % 2 ? 1 : -1)); ctx.strokeStyle = col; ctx.lineWidth = 2.2; ctx.beginPath(); ctx.arc(0, 0, 17, 0, Math.PI * 1.45); ctx.stroke();
-    ctx.beginPath(); ctx.arc(0, 0, 17, Math.PI * 1.6, Math.PI * 1.9); ctx.stroke(); ctx.restore();
-    hexPath(ctx, 11); ctx.fillStyle = '#16161c'; ctx.fill(); ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.stroke();
-    ctx.shadowBlur = 0; ctx.beginPath(); ctx.arc(0, 0, 4 + Math.sin(t * 0.01 + i) * 0.8, 0, TAU); ctx.fillStyle = col; ctx.fill();
-    if (o.flash > 0) { hexPath(ctx, 19); ctx.fillStyle = `rgba(255,255,255,${o.flash})`; ctx.fill(); }
-    ctx.restore();
-    if (o.hp !== undefined && o.hp < 1) {
-      ctx.fillStyle = '#27272a'; ctx.fillRect(x - 15, y - 31, 30, 4);
-      ctx.fillStyle = o.hp > 0.5 ? COL.ok : o.hp > 0.25 ? COL.gold : COL.hit; ctx.fillRect(x - 15, y - 31, 30 * Math.max(o.hp, 0), 4);
-    }
-  }
-  function ship(ctx, x, y, aim, kick, col, alpha = 1, dashed = false) {
-    ctx.save(); ctx.translate(x, y); ctx.rotate(aim); ctx.globalAlpha = alpha; const s = 1 + kick * 0.18;
-    ctx.translate(-kick * 4, 0); ctx.scale(s, s);
-    if (dashed) ctx.setLineDash([3, 3]); else { ctx.shadowColor = col; ctx.shadowBlur = 18; }
-    ctx.beginPath(); ctx.moveTo(15, 0); ctx.lineTo(-10, 10); ctx.lineTo(-5, 0); ctx.lineTo(-10, -10); ctx.closePath();
-    if (!dashed) { ctx.fillStyle = col; ctx.fill(); } else { ctx.strokeStyle = col; ctx.lineWidth = 1.6; ctx.stroke(); }
-    ctx.restore();
-  }
-  function drawFx(ctx, fx) {
-    ctx.save(); ctx.globalCompositeOperation = 'lighter';
-    for (const r of fx.rings) { const f = r.l / r.m; ctx.globalAlpha = (1 - f) * 0.8; ctx.strokeStyle = r.c; ctx.lineWidth = 3 * (1 - f) + 0.5; ctx.beginPath(); ctx.arc(r.x, r.y, 6 + (r.r1 - 6) * (1 - (1 - f) * (1 - f)), 0, TAU); ctx.stroke(); }
-    for (const p of fx.parts) { const f = 1 - p.l / p.m; ctx.globalAlpha = f; ctx.fillStyle = p.c; const s = p.s * (0.4 + f * 0.8); ctx.fillRect(p.x - s / 2, p.y - s / 2, s, s); }
-    ctx.restore();
-  }
-  function drawFloats(ctx, fx) {
-    ctx.textAlign = 'center';
-    for (const f of fx.floats) {
-      const k = f.l / f.m, pop = k < 0.12 ? 0.6 + (k / 0.12) * 0.55 : 1.15 - Math.min((k - 0.12) * 0.3, 0.15);
-      ctx.save(); ctx.globalAlpha = k > 0.6 ? 1 - (k - 0.6) / 0.4 : 1; ctx.translate(f.x + f.ox, f.y - k * 46); ctx.scale(pop, pop);
-      ctx.font = `600 ${f.sz}px "JetBrains Mono", monospace`; ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(9,9,11,0.85)'; ctx.strokeText(f.txt, 0, 0); ctx.fillStyle = f.c; ctx.fillText(f.txt, 0, 0); ctx.restore();
-    }
-  }
-  const tagFont = '500 11px "JetBrains Mono", monospace';
-
-  function renderClient() {
-    const v = vw.c, ctx = v.ctx; prep(v, fxC); grid(ctx, 'rgba(103,232,249,0.055)');
-    const p = S.player;
-    // where the server believes you are (dashed ring) — the gap IS the latency
-    const gap = Math.hypot(S.sp.x - p.x, S.sp.y - p.y);
-    if (gap > 6) { ship(ctx, S.sp.x, S.sp.y, p.aim, 0, '#a1a1aa', 0.55, true); ctx.fillStyle = 'rgba(161,161,170,0.8)'; ctx.font = tagFont; ctx.textAlign = 'center'; ctx.fillText('server sees you', S.sp.x, S.sp.y - 20); }
-    // trail
-    ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round';
-    for (let i = 1; i < S.trail.length; i++) { const a = S.trail[i - 1], b = S.trail[i], f = i / S.trail.length; ctx.strokeStyle = `rgba(103,232,249,${f * 0.5})`; ctx.lineWidth = f * 7; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
-    ctx.restore();
-    // drones (as the client sees them: delayed snapshots)
-    for (let i = 0; i < N_ENEMY; i++) {
-      const q = cView[i], c = cl[i]; if (!q[2] || c.killed) continue;
-      const sp = clamp((S.simT - c.spawn) / 350, 0, 1);
-      drone(ctx, q[0], q[1], i, { flash: clamp(1 - (S.simT - c.flash) / 130, 0, 1) * 0.9, hp: c.hp / 100, scale: 0.4 + 0.6 * sp, alpha: 0.3 + 0.7 * sp });
-    }
-    // lasers
-    ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round';
-    for (const b of fxC.bolts) {
-      const k = (S.simT - b.t0) / b.dur, len = Math.hypot(b.x1 - b.x0, b.y1 - b.y0), dx = Math.cos(b.ang), dy = Math.sin(b.ang);
-      const head = Math.min(k, 1) * len, tail = Math.max(head - 150, 0) + (k > 1 ? (k - 1) * b.dur * 1.9 : 0); if (tail >= len) continue;
-      const fade = k > 1 ? Math.max(0, 1 - (k - 1) * b.dur / 120) : 1; if (fade <= 0) continue;
-      const gx = ctx.createLinearGradient(b.x0 + dx * tail, b.y0 + dy * tail, b.x0 + dx * head, b.y0 + dy * head);
-      gx.addColorStop(0, 'rgba(103,232,249,0)'); gx.addColorStop(1, `rgba(180,250,255,${fade})`);
-      ctx.strokeStyle = gx; ctx.lineWidth = 8; ctx.globalAlpha = 0.28; ctx.beginPath(); ctx.moveTo(b.x0 + dx * tail, b.y0 + dy * tail); ctx.lineTo(b.x0 + dx * head, b.y0 + dy * head); ctx.stroke();
-      ctx.globalAlpha = 1; ctx.lineWidth = 2.4; ctx.stroke();
-    }
-    ctx.restore();
-    drawFx(ctx, fxC);
-    // player + muzzle flash
-    ship(ctx, p.x, p.y, p.aim, p.kick, COL.me);
-    const mz = fxC.muzzle; if (mz && S.simT - mz.t < 70) {
-      ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.translate(mz.x, mz.y); ctx.rotate(mz.a); const f = 1 - (S.simT - mz.t) / 70;
-      ctx.fillStyle = `rgba(200,252,255,${f})`; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(10 + 16 * f, -5 * f); ctx.lineTo(22 * f + 8, 0); ctx.lineTo(10 + 16 * f, 5 * f); ctx.fill(); ctx.restore();
-    }
-    // reticle
-    const m = S.mouse; ctx.save(); ctx.translate(m.x, m.y); ctx.strokeStyle = 'rgba(103,232,249,0.9)'; ctx.lineWidth = 1.5;
-    const rr = 9 + p.kick * 5; ctx.beginPath(); ctx.arc(0, 0, rr, 0, TAU); ctx.moveTo(-rr - 5, 0); ctx.lineTo(-rr + 3, 0); ctx.moveTo(rr - 3, 0); ctx.lineTo(rr + 5, 0); ctx.moveTo(0, -rr - 5); ctx.lineTo(0, -rr + 3); ctx.moveTo(0, rr - 3); ctx.lineTo(0, rr + 5); ctx.stroke(); ctx.restore();
-    drawFloats(ctx, fxC);
-    // aim line (faint)
-    ctx.strokeStyle = 'rgba(103,232,249,0.07)'; ctx.setLineDash([2, 8]); ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(m.x, m.y); ctx.stroke(); ctx.setLineDash([]);
-  }
-
-  function renderServer() {
-    const v = vw.s, ctx = v.ctx; prep(v, fxS); grid(ctx, 'rgba(251,191,36,0.05)');
-    const last = events[events.length - 1], age = last ? S.simT - last.t0 : 1e9, frozen = last && age < FREEZE;
-    // drones: authoritative positions (frozen for a beat while the rewind plays)
-    const real = frozen ? last.frozen : null;
-    for (let i = 0; i < N_ENEMY; i++) {
-      const e = E[i], q = real ? real[i] : [e.x, e.y, e.dead ? 0 : 1]; if (!q[2]) continue;
-      drone(ctx, q[0], q[1], i, { flash: clamp(1 - (S.simT - e.flashS) / 130, 0, 1) * 0.9, hp: e.hp / 100, alpha: events.length ? 0.55 + 0.45 * (frozen ? 0 : 1) : 1 });
-    }
-    // rewind trace(s)
-    for (const ev of events) {
-      const a = S.simT - ev.t0, f = clamp(1 - a / EVT_LIFE, 0, 1), k = ev.k, fz = a < FREEZE;
-      ctx.save(); ctx.globalAlpha = Math.min(1, f * 1.6);
-      for (let i = 0; i < N_ENEMY; i++) { const g = ev.ghosts[i]; if (!g[2]) continue; const isHit = ev.hit && ev.hit.i === i; if (ev !== last && !isHit) continue; drone(ctx, g[0], g[1], i, { ghost: true, color: isHit ? COL.rew : 'rgba(34,211,238,0.6)', bold: isHit && ev.result !== 'MISS' }); }
-      // the shot, drawn through the REWOUND world
-      ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round'; ctx.strokeStyle = ev.result === 'HIT' ? COL.rew : '#a1a1aa';
-      ctx.lineWidth = fz ? 3 : 1.6; ctx.beginPath(); ctx.moveTo(k.ox, k.oy); ctx.lineTo(k.ox + k.dx * ev.end, k.oy + k.dy * ev.end); ctx.stroke();
-      ctx.globalCompositeOperation = 'source-over';
-      if (ev.hit) { // time-travel arrow: where the target WAS → where it is NOW
-        const g = ev.ghosts[ev.hit.i], r = E[ev.hit.i];
-        ctx.setLineDash([5, 5]); ctx.strokeStyle = COL.gold; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(g[0], g[1]); ctx.lineTo(r.x, r.y); ctx.stroke(); ctx.setLineDash([]);
-        const ang = Math.atan2(r.y - g[1], r.x - g[0]); ctx.save(); ctx.translate(r.x, r.y); ctx.rotate(ang); ctx.fillStyle = COL.gold; ctx.beginPath(); ctx.moveTo(-ER - 2, 0); ctx.lineTo(-ER - 10, -4); ctx.lineTo(-ER - 10, 4); ctx.fill(); ctx.restore();
-        ctx.font = tagFont; ctx.textAlign = 'center'; ctx.fillStyle = COL.rew; ctx.fillText(`t − ${ev.rewind} ms`, g[0], g[1] - 30);
-        ctx.fillStyle = COL.gold; ctx.fillText(`moved ${Math.round(Math.hypot(r.x - g[0], r.y - g[1]))} px since`, (g[0] + r.x) / 2, (g[1] + r.y) / 2 - 8);
-      }
-      ctx.restore();
-    }
-    // player as the server knows it
-    ship(ctx, S.sp.x, S.sp.y, S.player.aim, 0, '#e4e4e7', 0.9);
-    ctx.fillStyle = 'rgba(228,228,231,0.7)'; ctx.font = tagFont; ctx.textAlign = 'center'; ctx.fillText(`you · −${Math.round(effRtt() / 2)}ms`, S.sp.x, S.sp.y + 28);
-    drawFx(ctx, fxS); drawFloats(ctx, fxS);
-    // freeze-frame treatment
-    if (frozen) {
-      const f = 1 - age / FREEZE;
-      ctx.fillStyle = `rgba(34,211,238,${0.09 * f})`; ctx.fillRect(0, 0, W, H);
-      ctx.fillStyle = `rgba(34,211,238,${0.06 * f})`; for (let y = 0; y < H; y += 4) ctx.fillRect(0, y, W, 1);
-    }
-    if (last && S.simT - last.t0 < EVT_LIFE) { // verdict banner
-      const f = clamp(1 - (S.simT - last.t0) / EVT_LIFE, 0, 1), txt = `⏪ REWIND −${last.rewind}ms  →  ${last.result === 'HIT' ? (last.crit ? `HIT ✓ CRIT −${last.dmg}` : `HIT ✓ −${last.dmg} HP`) : last.result === 'MISS' ? 'MISS' : 'REJECTED (already dead)'}`;
-      ctx.font = '600 13px "JetBrains Mono", monospace'; const w = ctx.measureText(txt).width + 28;
-      ctx.globalAlpha = Math.min(1, f * 2.2); ctx.fillStyle = 'rgba(9,9,11,0.88)'; ctx.strokeStyle = last.result === 'HIT' ? COL.rew : '#71717a'; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.roundRect(W / 2 - w / 2, 40, w, 30, 8); ctx.fill(); ctx.stroke(); ctx.fillStyle = last.result === 'HIT' ? COL.rew : '#d4d4d8'; ctx.textAlign = 'center'; ctx.fillText(txt, W / 2, 59); ctx.globalAlpha = 1;
-    }
-  }
-
-  /* ───────────── sizing, input, UI ───────────── */
   function resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    for (const v of [vw.c, vw.s]) {
-      const r = v.pane.getBoundingClientRect(); if (!r.width) continue;
-      const w = Math.round(r.width * dpr), h = Math.round(r.height * dpr);
-      if (v.cv.width !== w || v.cv.height !== h) { v.cv.width = w; v.cv.height = h; }
-      v.k = w / W;
+    const r = hero.getBoundingClientRect();
+    A.dpr = Math.min(devicePixelRatio || 1, 2); A.w = r.width; A.h = r.height;
+    cv.width = Math.round(A.w * A.dpr); cv.height = Math.round(A.h * A.dpr);
+    ctx.setTransform(A.dpr, 0, 0, A.dpr, 0, 0);
+    // play zone: the whole hero on desktop; on phones only the gap between the copy and the dock
+    const hr = hero.getBoundingClientRect(), c = hero.querySelector('.hero-copy').getBoundingClientRect(), d = hero.querySelector('.dock-zone').getBoundingClientRect();
+    A.small = A.w < 700;
+    A.y0 = A.small ? c.bottom - hr.top + 10 : 80; A.y1 = A.small ? d.top - hr.top - 10 : A.h - 120;
+    if (!ship.x) { ship.x = A.w * (A.small ? .5 : .66); ship.y = (A.y0 + A.y1) / 2; tgt.x = ship.x; tgt.y = ship.y; }
+  }
+  new ResizeObserver(resize).observe(hero); resize();
+
+  /* drones: server-owned, wander on smooth orbits so a rewind is deterministic */
+  function spawnDrone() {
+    const side = Math.random() < .5;
+    drones.push({ x: side ? -30 : A.w + 30, y: rand(A.y0, A.y1), a: side ? rand(-.4, .4) : Math.PI + rand(-.4, .4), s: rand(46, 90), w: rand(.5, 1.4), ph: rand(0, TAU), hp: 1, pend: 0, r: rand(13, 19), born: A.t });
+  }
+  function burst(x, y, n, rgb, sp = 220) {
+    for (let i = 0; i < n; i++) { const a = rand(0, TAU), s = rand(.2, 1) * sp; parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, l: 0, m: rand(.4, .9), rgb, r: rand(1, 2.6) }); }
+  }
+  const ring = (x, y, rgb, r1 = 54, m = .55) => rings.push({ x, y, rgb, r1, l: 0, m });
+  const at = (ms, fn) => later.push({ t: A.t + ms / 1000, fn });
+
+  function histAt(tSec) {                 // position of the ship tSec ago
+    const want = A.t - tSec;
+    for (let i = hist.length - 1; i >= 0; i--) if (hist[i].t <= want) return hist[i];
+    return hist[0] || ship;
+  }
+  const shown = () => (A.pred ? ship : histAt(A.lag / 1000));   // what *you* see as your ship
+
+  function fire(tx, ty) {
+    const o = shown(), ang = Math.atan2(ty - o.y, tx - o.x), dx = Math.cos(ang), dy = Math.sin(ang);
+    A.shots++;
+    const d = A.pred ? 0 : A.lag;         // without prediction even the muzzle flash waits for the server
+    at(d, () => { bolts.push({ x: o.x, y: o.y, dx, dy, l: 0, len: Math.max(A.w, A.h) * 1.1 }); burst(o.x + dx * 18, o.y + dy * 18, 6, VOLT, 120); });
+    // authoritative hit test against drones at fire time (the "rewind")
+    let best = null;
+    for (const e of drones) {
+      if (e.hp <= 0) continue;
+      const cx = e.x - o.x, cy = e.y - o.y, p = cx * dx + cy * dy; if (p < 0) continue;
+      const perp = Math.abs(cx * dy - cy * dx); if (perp < e.r + 6 && (!best || p < best.p)) best = { e, p };
+    }
+    if (best) {
+      const e = best.e; e.hp = 0; e.pend = 1;
+      const hx = o.x + dx * best.p, hy = o.y + dy * best.p;
+      at(d, () => { burst(hx, hy, 10, EMBER, 180); });                  // predicted impact
+      at(A.lag, () => { burst(e.x, e.y, 34, EMBER, 340); ring(e.x, e.y, STEEL, 64, .7); ring(e.x, e.y, EMBER, 36, .45); e.dead = true; A.kills++; A.confirmed++; });
     }
   }
-  const ro = new ResizeObserver(resize); ro.observe(vw.c.pane); ro.observe(vw.s.pane);
-  function setMode(m) {
-    S.mode = m; panes.dataset.mode = m;
-    document.querySelectorAll('#modes button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.mode === m));
-    requestAnimationFrame(resize);
-  }
-  document.querySelectorAll('#modes button').forEach((b) => (b.onclick = () => setMode(b.dataset.mode)));
-  if (matchMedia('(max-width: 760px)').matches) setMode('client');
 
-  const toWorld = (e, cv) => { const r = cv.getBoundingClientRect(); return { x: clamp((e.clientX - r.left) / r.width * W, 0, W), y: clamp((e.clientY - r.top) / r.height * H, 0, H) }; };
-  for (const v of [vw.c, vw.s]) {
-    v.cv.addEventListener('pointermove', (e) => { const w = toWorld(e, v.cv); if (S.touch && S.touch.id === e.pointerId) { S.touch.x = w.x; S.touch.y = w.y; if (Math.hypot(w.x - S.touch.sx, w.y - S.touch.sy) > 14) S.touch.moved = true; } if (e.pointerType !== 'touch') S.mouse = w; });
-    v.cv.addEventListener('pointerdown', (e) => {
-      ensureAudio(); panes.focus({ preventScroll: true }); const w = toWorld(e, v.cv);
-      try { v.cv.setPointerCapture(e.pointerId); } catch {}
-      if (e.pointerType === 'touch') { S.touch = { id: e.pointerId, sx: w.x, sy: w.y, x: w.x, y: w.y, moved: false, t0: performance.now() }; }
-      else if (e.button === 0) { S.mouse = w; S.firing = true; }
-      e.preventDefault();
-    });
-    const up = (e) => {
-      if (S.touch && S.touch.id === e.pointerId) { const t = S.touch; if (!t.moved && performance.now() - t.t0 < 350) { S.mouse = { x: t.x, y: t.y }; S.player.aim = Math.atan2(t.y - S.player.y, t.x - S.player.x); fire(); } S.touch = null; }
-      else if (e.pointerType !== 'touch') S.firing = false;
-    };
-    v.cv.addEventListener('pointerup', up); v.cv.addEventListener('pointercancel', up);
-    v.cv.addEventListener('contextmenu', (e) => e.preventDefault());
-  }
-  panes.addEventListener('pointerenter', () => (S.hover = true));
-  panes.addEventListener('pointerleave', () => (S.hover = false));
-  const typing = (t) => t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT');
-  const MOVE = new Set(['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright']);
-  window.addEventListener('keydown', (e) => {
-    const k = e.key.toLowerCase(), act = (S.hover || document.activeElement === panes) && !typing(e.target);
-    if (!act || e.ctrlKey || e.metaKey || e.altKey) return;
-    if (MOVE.has(k)) { ensureAudio(); S.keys.add(k); e.preventDefault(); }
-    else if (k === ' ' && e.target.tagName !== 'BUTTON') { ensureAudio(); S.spaceDown = true; S.firing = true; e.preventDefault(); }
+  /* input */
+  const rectOf = () => cv.getBoundingClientRect();
+  const local = (e) => { const r = rectOf(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  const interactive = (t) => t.closest && t.closest('a,button,.dock,.quick,input,pre');
+  hero.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'touch') return;
+    const p = local(e); tgt.x = p.x; tgt.y = p.y; tgt.on = true; A.idle = 0;
   });
-  window.addEventListener('keyup', (e) => { const k = e.key.toLowerCase(); S.keys.delete(k); if (k === ' ' && S.spaceDown) { S.spaceDown = false; S.firing = false; } });
-  window.addEventListener('blur', () => { S.keys.clear(); S.firing = false; });
-  window.addEventListener('pointerup', () => { if (!S.spaceDown) S.firing = false; });
+  hero.addEventListener('pointerleave', () => { tgt.on = false; tgt.down = false; });
+  hero.addEventListener('pointerdown', (e) => {
+    if (interactive(e.target)) return;
+    const p = local(e); A.idle = 0;
+    if (e.pointerType === 'touch') { tgt.x = p.x; tgt.y = p.y; tgt.touch = true; fire(p.x, p.y); return; }
+    tgt.x = p.x; tgt.y = p.y; tgt.on = true; tgt.down = true; nextFire = 0;
+  });
+  addEventListener('pointerup', () => { tgt.down = false; });
+  const typing = (t) => t && /INPUT|TEXTAREA|SELECT/.test(t.tagName);
+  addEventListener('keydown', (e) => {
+    if (typing(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
+    const k = e.key.toLowerCase();
+    if ('wasd'.includes(k) && k.length === 1 || k.startsWith('arrow')) { if (hero.matches(':hover')) { tgt.key.add(k); A.idle = 0; if (k.startsWith('arrow')) e.preventDefault(); } }
+    else if (k === ' ' && hero.matches(':hover') && e.target.tagName !== 'BUTTON') { tgt.down = true; A.idle = 0; e.preventDefault(); }
+  });
+  addEventListener('keyup', (e) => { const k = e.key.toLowerCase(); tgt.key.delete(k); if (k === ' ') tgt.down = false; });
+  addEventListener('blur', () => { tgt.key.clear(); tgt.down = false; });
 
-  const ping = $('ping'), loss = $('loss');
-  ping.oninput = () => { S.rtt = +ping.value; $('pingO').textContent = `${S.rtt} ms`; };
-  loss.oninput = () => { S.loss = +loss.value / 100; $('lossO').textContent = `${loss.value} %`; };
-  $('spike').onclick = () => { ensureAudio(); S.spikeUntil = S.simT + 1800; sfx.spike(); fxC.shake = Math.max(fxC.shake, 4); };
-
-  /* ───────────── telemetry ───────────── */
-  const T = { rtt: $('sRtt'), rew: $('sRew'), acc: $('sAcc'), kills: $('sKills'), lost: $('sLost'), fps: $('sFps'), cTag: $('tagC'), sTag: $('tagS'), cTel: $('telC'), sTel: $('telS') };
-  function hud() {
-    const r = Math.round(effRtt()), spiking = S.simT < S.spikeUntil;
-    T.rtt.textContent = r; T.rtt.parentElement.parentElement.classList.toggle('warn', spiking);
-    T.rew.textContent = S.lastRewind ? `−${S.lastRewind}` : '—';
-    T.acc.textContent = S.shots ? `${Math.round(S.sHits / S.shots * 100)}` : '—';
-    T.kills.textContent = S.kills; T.lost.textContent = S.lost; T.fps.textContent = Math.round(S.fps);
-    T.cTag.textContent = 'CLIENT · PREDICTED · +0ms';
-    T.sTag.textContent = `SERVER · AUTHORITATIVE · input −${Math.round(r / 2)}ms`;
-    const p = S.player;
-    T.cTel.textContent = `pos ${p.x.toFixed(0)},${p.y.toFixed(0)}  aim ${(p.aim * 57.3).toFixed(0)}°  drones seen −${Math.round(S.simT - S.viewT)}ms`;
-    T.sTel.textContent = `tick 60Hz  snap 20Hz  shots ${S.shots}  confirmed ${S.sHits}  lag-comp window ${S.lastRewind || 0}ms`;
+  /* dock */
+  function pills(id, key, fn) {
+    const root = $(id); if (!root) return;
+    root.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+      root.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', x === b)); fn(b.dataset[key]); A.idle = 0;
+    }));
   }
-  setInterval(hud, 150); hud();
+  pills('dkPred', 'p', (v) => { A.pred = v === '1'; hero.dataset.pred = v; });
+  pills('dkLag', 'ms', (v) => { A.lag = +v; });
+  const hud = { rtt: $('hRtt'), kills: $('hKills'), acc: $('hAcc'), wire: $('wire'), gap: $('hGap') };
+  const hex = (n) => n.toString(16).toUpperCase().padStart(2, '0');
+  let wireN = 0;
+  setInterval(() => {
+    if (!A.visible) return;
+    hud.rtt.textContent = A.lag; hud.kills.textContent = A.kills;
+    hud.acc.textContent = A.shots ? Math.round(A.confirmed / A.shots * 100) + '%' : '-';
+    const s = shown(), g = histAt(A.lag / 1000); hud.gap.textContent = Math.round(Math.hypot(ship.x - g.x, ship.y - g.y));
+    // a real-looking 11-byte move delta: op, entity, x(2), y(2), flags/seq
+    const x = Math.round(ship.x * 8) & 0xffff, y = Math.round(ship.y * 8) & 0xffff;
+    const bytes = [0x07, 0x01, x >> 8, x & 255, y >> 8, y & 255, (wireN >> 8) & 255, wireN & 255];
+    wireN = (wireN + 1) & 0xffff;
+    hud.wire.innerHTML = bytes.map((b, i) => `<b${i < 2 ? ' class="op"' : ''}>${hex(b)}</b>`).join('');
+  }, 90);
 
-  /* ───────────── main loop ───────────── */
-  let acc = 0, last = performance.now(), onScreen = true, fAcc = 0, fN = 0;
-  new IntersectionObserver((es) => { onScreen = es[0].isIntersecting; last = performance.now(); }).observe(panes);
-  document.addEventListener('visibilitychange', () => (last = performance.now()));
+  /* simulation */
+  function autopilot(dt) {
+    auto.t += dt;
+    const cx = A.w * (A.small ? .5 : .64), cy = (A.y0 + A.y1) / 2, ry = (A.y1 - A.y0) / 2;
+    tgt.x = cx + Math.cos(auto.t * .55) * A.w * (A.small ? .34 : .22); tgt.y = cy + Math.sin(auto.t * .83) * ry * .8;
+    let near = null, nd = 1e9;
+    for (const e of drones) { if (e.hp <= 0) continue; const d = Math.hypot(e.x - ship.x, e.y - ship.y); if (d < nd) { nd = d; near = e; } }
+    if (near && nd < Math.max(A.w, A.h) * .6 && A.t > nextFire) { fire(near.x + Math.cos(near.ph) * 0, near.y); nextFire = A.t + rand(.5, .9); }
+  }
+  function step(dt) {
+    A.t += dt; A.idle += dt;
+    const manual = A.idle < 3.2;
+    if (!manual) autopilot(dt); else auto.t = 0;
+    // steering: keys nudge the target, pointer sets it
+    if (tgt.key.size) {
+      const k = tgt.key, ax = (k.has('d') || k.has('arrowright') ? 1 : 0) - (k.has('a') || k.has('arrowleft') ? 1 : 0), ay = (k.has('s') || k.has('arrowdown') ? 1 : 0) - (k.has('w') || k.has('arrowup') ? 1 : 0);
+      ship.vx += ax * 1500 * dt; ship.vy += ay * 1500 * dt;
+    } else {
+      const dx = tgt.x - ship.x, dy = tgt.y - ship.y, d = Math.hypot(dx, dy);
+      if (d > 4) { const f = Math.min(d * 9, 1500) / d; ship.vx += dx * f * dt * (manual ? 1 : .8); ship.vy += dy * f * dt * (manual ? 1 : .8); }
+    }
+    const damp = Math.exp(-dt * 3.4); ship.vx *= damp; ship.vy *= damp;
+    const sp = Math.hypot(ship.vx, ship.vy), mx = 620; if (sp > mx) { ship.vx *= mx / sp; ship.vy *= mx / sp; }
+    ship.x = clamp(ship.x + ship.vx * dt, 20, A.w - 20); ship.y = A.small ? clamp(ship.y + ship.vy * dt, A.y0, A.y1) : clamp(ship.y + ship.vy * dt, 20, A.h - 20);
+    const aim = Math.atan2(tgt.y - ship.y, tgt.x - ship.x); let da = aim - ship.a; da = Math.atan2(Math.sin(da), Math.cos(da)); ship.a += da * Math.min(1, dt * 14);
+    hist.push({ t: A.t, x: ship.x, y: ship.y, a: ship.a }); while (hist.length && hist[0].t < A.t - 1.2) hist.shift();
+    ship.trail.push({ x: shown().x, y: shown().y, l: 0 });
+    for (let i = ship.trail.length - 1; i >= 0; i--) { ship.trail[i].l += dt; if (ship.trail[i].l > .6) ship.trail.splice(i, 1); }
+    if (manual && tgt.down && A.t > nextFire) { fire(tgt.x, tgt.y); nextFire = A.t + .16; }
+    // drones
+    if (drones.filter((e) => !e.dead).length < (A.w < 700 ? 5 : 9) && Math.random() < dt * 1.4) spawnDrone();
+    for (let i = drones.length - 1; i >= 0; i--) {
+      const e = drones[i]; if (e.dead || e.x < -80 || e.x > A.w + 80 && A.t - e.born > 4) { drones.splice(i, 1); continue; }
+      e.a += Math.sin(A.t * e.w + e.ph) * dt * .9; e.x += Math.cos(e.a) * e.s * dt; e.y += Math.sin(e.a) * e.s * dt;
+      if (e.y < A.y0 - 20 || e.y > A.y1 + 20) e.a = -e.a;
+    }
+    for (let i = bolts.length - 1; i >= 0; i--) { bolts[i].l += dt; if (bolts[i].l > .14) bolts.splice(i, 1); }
+    for (let i = parts.length - 1; i >= 0; i--) { const p = parts[i]; p.l += dt; if (p.l > p.m) { parts.splice(i, 1); continue; } p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= .94; p.vy *= .94; }
+    for (let i = rings.length - 1; i >= 0; i--) { rings[i].l += dt; if (rings[i].l > rings[i].m) rings.splice(i, 1); }
+    for (let i = later.length - 1; i >= 0; i--) if (later[i].t <= A.t) { later[i].fn(); later.splice(i, 1); }
+  }
+
+  /* drawing */
+  function chevron(x, y, a, s) {
+    ctx.save(); ctx.translate(x, y); ctx.rotate(a); ctx.beginPath();
+    ctx.moveTo(s, 0); ctx.lineTo(-s * .8, s * .62); ctx.lineTo(-s * .38, 0); ctx.lineTo(-s * .8, -s * .62); ctx.closePath(); ctx.restore();
+  }
+  function draw() {
+    ctx.clearRect(0, 0, A.w, A.h);
+    ctx.globalCompositeOperation = 'lighter';
+    // you-trail: a soft ribbon
+    const tr = ship.trail;
+    for (let i = 1; i < tr.length; i++) {
+      const k = 1 - tr[i].l / .6; ctx.strokeStyle = `rgba(${VOLT},${k * .5})`; ctx.lineWidth = 1 + k * 6; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(tr[i - 1].x, tr[i - 1].y); ctx.lineTo(tr[i].x, tr[i].y); ctx.stroke();
+    }
+    ctx.globalCompositeOperation = 'source-over';
+    // drones
+    for (const e of drones) {
+      const dying = e.hp <= 0, al = dying ? .35 : 1, r = e.r;
+      ctx.save(); ctx.translate(e.x, e.y); ctx.rotate(e.a + A.t * .6 * 0);
+      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 3); g.addColorStop(0, `rgba(${EMBER},${.28 * al})`); g.addColorStop(1, `rgba(${EMBER},0)`);
+      ctx.fillStyle = g; ctx.fillRect(-r * 3, -r * 3, r * 6, r * 6);
+      ctx.beginPath(); for (let i = 0; i < 6; i++) { const a = i / 6 * TAU; ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r); } ctx.closePath();
+      ctx.fillStyle = `rgba(20,10,8,${.85 * al})`; ctx.fill(); ctx.strokeStyle = `rgba(${EMBER},${al})`; ctx.lineWidth = 1.6; ctx.setLineDash(dying ? [3, 3] : []); ctx.stroke(); ctx.setLineDash([]);
+      ctx.beginPath(); ctx.arc(0, 0, r * .28, 0, TAU); ctx.fillStyle = `rgba(${EMBER},${al})`; ctx.fill(); ctx.restore();
+    }
+    // bolts
+    ctx.globalCompositeOperation = 'lighter';
+    for (const b of bolts) {
+      const k = 1 - b.l / .14, x2 = b.x + b.dx * b.len, y2 = b.y + b.dy * b.len, g = ctx.createLinearGradient(b.x, b.y, x2, y2);
+      g.addColorStop(0, `rgba(${VOLT},${k})`); g.addColorStop(1, `rgba(${VOLT},0)`);
+      ctx.strokeStyle = g; ctx.lineWidth = 2.5 * k + .5; ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(x2, y2); ctx.stroke();
+    }
+    for (const p of parts) { const k = 1 - p.l / p.m; ctx.fillStyle = `rgba(${p.rgb},${k})`; ctx.beginPath(); ctx.arc(p.x, p.y, p.r * (.4 + k), 0, TAU); ctx.fill(); }
+    for (const r of rings) { const k = r.l / r.m; ctx.strokeStyle = `rgba(${r.rgb},${1 - k})`; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(r.x, r.y, 6 + (r.r1 - 6) * (1 - Math.pow(1 - k, 3)), 0, TAU); ctx.stroke(); }
+    ctx.globalCompositeOperation = 'source-over';
+    // server ghost + tether (only meaningful when predicting)
+    const gh = histAt(A.lag / 1000), me = shown();
+    if (A.pred) {
+      ctx.strokeStyle = `rgba(${STEEL},.28)`; ctx.setLineDash([2, 5]); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(ship.x, ship.y); ctx.lineTo(gh.x, gh.y); ctx.stroke(); ctx.setLineDash([]);
+      chevron(gh.x, gh.y, gh.a, 15); ctx.strokeStyle = `rgba(${STEEL},.85)`; ctx.lineWidth = 1.4; ctx.stroke();
+      ctx.beginPath(); ctx.arc(gh.x, gh.y, 27, 0, TAU); ctx.strokeStyle = `rgba(${STEEL},.18)`; ctx.stroke();
+    } else {
+      // raw mode: show where your input *wants* to be as a ghost reticle
+      chevron(ship.x, ship.y, ship.a, 15); ctx.strokeStyle = `rgba(${EMBER},.5)`; ctx.setLineDash([3, 4]); ctx.lineWidth = 1.2; ctx.stroke(); ctx.setLineDash([]);
+    }
+    // your ship
+    const ang = A.pred ? ship.a : gh.a, col = A.pred ? VOLT : EMBER;
+    const gl = ctx.createRadialGradient(me.x, me.y, 0, me.x, me.y, 54); gl.addColorStop(0, `rgba(${col},.32)`); gl.addColorStop(1, `rgba(${col},0)`);
+    ctx.fillStyle = gl; ctx.fillRect(me.x - 54, me.y - 54, 108, 108);
+    chevron(me.x, me.y, ang, 17); ctx.fillStyle = `rgb(${col})`; ctx.shadowColor = `rgba(${col},.9)`; ctx.shadowBlur = 18; ctx.fill(); ctx.shadowBlur = 0;
+    // crosshair
+    if (tgt.on && A.idle < 3.2) {
+      ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(tgt.x, tgt.y, 9, 0, TAU);
+      ctx.moveTo(tgt.x - 15, tgt.y); ctx.lineTo(tgt.x - 5, tgt.y); ctx.moveTo(tgt.x + 5, tgt.y); ctx.lineTo(tgt.x + 15, tgt.y); ctx.moveTo(tgt.x, tgt.y - 15); ctx.lineTo(tgt.x, tgt.y - 5); ctx.moveTo(tgt.x, tgt.y + 5); ctx.lineTo(tgt.x, tgt.y + 15); ctx.stroke();
+    }
+  }
+
+  new IntersectionObserver((es) => { A.visible = es[0].isIntersecting; A.last = performance.now(); }).observe(hero);
   function frame(now) {
     requestAnimationFrame(frame);
-    if (!onScreen || document.hidden) return;
-    const dt = Math.min(now - last, 100); last = now; acc += dt;
-    while (acc >= TICK) { tick(); acc -= TICK; }
-    if (S.mode !== 'server') renderClient();
-    if (S.mode !== 'client') renderServer();
-    fAcc += dt; fN++; if (fAcc >= 500) { S.fps = fN * 1000 / fAcc; fAcc = 0; fN = 0; }
+    if (!A.visible || document.hidden) return;
+    const dt = Math.min((now - A.last) / 1000, .05); A.last = now;
+    if (reduce) { if (A.t > 0) return; for (let i = 0; i < 80; i++) step(1 / 30); draw(); return; }
+    step(dt); draw();
   }
-  resize(); requestAnimationFrame(frame);
-  window.__cyg = { S, E, cl, fire, events, hist, rx };   // handy for poking in devtools
+  for (let i = 0; i < 4; i++) spawnDrone(), drones[i].x = rand(A.w * .1, A.w * .9);
+  requestAnimationFrame(frame);
+  window.__arena = { A, ship, drones };
 })();
+

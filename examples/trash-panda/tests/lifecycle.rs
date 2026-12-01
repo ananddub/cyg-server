@@ -2,12 +2,12 @@
 mod common;
 use common::*;
 use engine_sdk::CygInput;
-use trash_panda_room::game::{INPUT_BUFFER, MAX_STEPS_PER_TICK};
-use trash_panda_room::ids::*;
-use trash_panda_room::msg::ServerMsg;
-use trash_panda_sim::consts::*;
-use trash_panda_sim::predict::{button, Cmd};
-use trash_panda_sim::sim::InputLike;
+use trash_panda::room::game::{INPUT_BUFFER, MAX_STEPS_PER_TICK};
+use trash_panda::state::ids::*;
+use trash_panda::room::msg::ServerMsg;
+use trash_panda::sim::consts::*;
+use trash_panda::sim::predict::{button, Cmd};
+use trash_panda::sim::step::InputLike;
 
 #[test]
 fn join_creates_the_raccoon_its_roster_row_and_its_own_view() {
@@ -41,8 +41,8 @@ fn names_are_cleaned_trimmed_capped_and_defaulted() {
     r.room.join(2, "", None);
     r.room.join(3, "!!!", None);
     let (a, b) = (r.room.players[&2].name.clone(), r.room.players[&3].name.clone());
-    assert!(trash_panda_sim::outfit::NAMES.iter().any(|x| a.starts_with(x)), "{a}");
-    assert!(trash_panda_sim::outfit::NAMES.iter().any(|x| b.starts_with(x)), "{b}");
+    assert!(trash_panda::sim::outfit::NAMES.iter().any(|x| a.starts_with(x)), "{a}");
+    assert!(trash_panda::sim::outfit::NAMES.iter().any(|x| b.starts_with(x)), "{b}");
     assert_ne!(a, b, "the default names walk through the list");
 }
 
@@ -51,7 +51,7 @@ fn a_bad_outfit_is_replaced_by_a_valid_one() {
     let mut r = Rig::warmup();
     r.room.join(1, "a", Some(0xdead_beef));
     let look = r.room.players[&1].look;
-    assert!(trash_panda_sim::outfit::is_outfit(look), "{look:#x}");
+    assert!(trash_panda::sim::outfit::is_outfit(look), "{look:#x}");
 }
 
 #[test]
@@ -113,8 +113,8 @@ fn leaving_the_wheel_releases_the_car() {
     r.room.cars[car - 1].driver = 1;
     {
         let p = r.room.players.get_mut(&1).unwrap();
-        p.sim.mode = mode::DRIVING;
-        p.sim.veh = car as i32;
+        p.motion.mode = mode::DRIVING;
+        p.motion.veh = car as i32;
     }
     r.room.leave(1);
     assert_eq!(r.room.car(car as i32).unwrap().driver, NOBODY);
@@ -130,14 +130,14 @@ fn wire_frames_are_decoded_buffered_and_stepped_in_order() {
     r.join(1);
     r.place(1, 0.0, 0.0);
     r.tick(1);
-    let x0 = (r.sim(1).x, r.sim(1).z);
+    let x0 = (r.motion(1).x, r.motion(1).z);
     for n in 1..=3 {
-        r.room.on_frame(1, n, &frame(100, 0, 0.0, 0));
+        r.frame(1, n, &frame(100, 0, 0.0, 0));
     }
     assert_eq!(r.room.queued(1), 3);
     r.tick(1);
     assert_eq!(r.room.queued(1), 0);
-    let moved = (r.sim(1).x - x0.0).hypot(r.sim(1).z - x0.1);
+    let moved = (r.motion(1).x - x0.0).hypot(r.motion(1).z - x0.1);
     assert!(moved > 0.1, "three frames in one tick moved the raccoon ({moved})");
 }
 
@@ -146,11 +146,11 @@ fn garbage_frames_never_enter_the_buffer_or_trap() {
     let mut r = Rig::warmup();
     r.join(1);
     for bad in [&[][..], &[0u8][..], &[0, 1][..], &[9, 9, 9, 9][..], &[0xff; 40][..]] {
-        r.room.on_frame(1, 1, bad);
+        r.frame(1, 1, bad);
     }
     // the right length with an unknown variant, and frames from strangers
-    r.room.on_frame(1, 1, &[200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-    r.room.on_frame(99, 1, &frame(1, 1, 0.0, 0));
+    r.frame(1, 1, &[200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    r.frame(99, 1, &frame(1, 1, 0.0, 0));
     assert_eq!(r.room.queued(1), 0);
     assert_eq!(r.room.queued(99), 0);
     r.tick(2);
@@ -188,7 +188,7 @@ fn hostile_sticks_and_aim_are_clamped_before_the_shared_step() {
     let s0 = r.room.town.city.spawns[0];
     r.place(1, s0.x, s0.z);
     r.tick(1);
-    let p0 = (r.sim(1).x, r.sim(1).z);
+    let p0 = (r.motion(1).x, r.motion(1).z);
     r.room.queue_input(1, 1, InputLike { mx: 1e12, mz: f64::NAN, throttle: f64::INFINITY, steer: -1e300, aim: f64::NAN, pitch: f64::NAN, weapon: 99, ..input() }, false);
     {
         let q = r.room.players[&1].inputs.back().unwrap().cmd;
@@ -196,7 +196,7 @@ fn hostile_sticks_and_aim_are_clamped_before_the_shared_step() {
         assert!(q.weapon <= weapon::GRENADE);
     }
     r.tick(1);
-    let s = r.sim(1);
+    let s = r.motion(1);
     assert!(s.x.is_finite() && s.z.is_finite() && s.yaw.is_finite());
     let moved = (s.x - p0.0).hypot(s.z - p0.1);
     assert!(moved <= RUN_SPEED * DT * 1.01 + 1e-9, "no 127-strength stick: moved {moved}");
@@ -206,10 +206,10 @@ fn hostile_sticks_and_aim_are_clamped_before_the_shared_step() {
 fn the_eye_button_bit_survives_decoding() {
     let mut r = Rig::warmup();
     r.join(1);
-    r.room.on_frame(1, 1, &frame(0, 0, 0.0, button::FIRE | button::EYE));
+    r.frame(1, 1, &frame(0, 0, 0.0, button::FIRE | button::EYE));
     let q = *r.room.players[&1].inputs.back().unwrap();
     assert!(q.eye && q.cmd.fire);
-    r.room.on_frame(1, 2, &frame(0, 0, 0.0, button::FIRE));
+    r.frame(1, 2, &frame(0, 0, 0.0, button::FIRE));
     assert!(!r.room.players[&1].inputs.back().unwrap().eye);
 }
 

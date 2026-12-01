@@ -1,14 +1,26 @@
-//! `trash_panda_predict.wasm`: the same `step_player` the server room runs, exported for the
-//! browser's `room.predictWasm(entityId, bytes, { world })`.
+//! Trash Panda Royale as one game crate. `cyg build` compiles it to a single `game.wasm`
+//! (`cdylib`) and tree-shakes the `cyg_predict_*` half into `game.predict.wasm` for the browser.
 //!
-//! The 27 `Raccoon` fields are the predicted entity (`cyg_fields`), `Cmd` the input frame bytes
-//! (`room.sendCommand`) and `World` the frozen snapshot of what the step reads that the static
-//! town doesn't hold: the room clock and the cars the client saw.
+//! * [`sim`]: the pure deterministic simulation shared by server and browser (constants, geometry,
+//!   the baked town, trains, hitscan, the player step) and its prediction ABI (`sim::predict`).
+//! * [`state`]: what is synced to clients (`state`) and the server-side runtime model (`state::model`).
+//! * [`room`]: the `town` room (`#[room]` hooks) and its systems.
+
+pub mod room;
+pub mod sim;
+pub mod state;
+
+pub use room::TownRoom;
 
 use cyg_shared_engine::predict_step;
-use trash_panda_sim::predict::{Cmd, Raccoon, World, predict_step_fn};
+use sim::predict::{Cmd, World, predict_step_fn};
+use sim::step::PlayerMotion;
 
-#[predict_step]
-fn step(raccoon: &mut Raccoon, cmd: &Cmd, world: &World) {
-    predict_step_fn(raccoon, cmd, world);
+/// The browser's prediction export (`cyg_predict_step*`): the very `step_player` the room runs per
+/// input frame. It reaches no host import, which `cyg build` verifies. `events` exports
+/// `cyg_predict_events_*`: what the newest step set off (`sim::predict::events_bytes`), a lamp post
+/// knocked over or a townsperson run over, which the browser reads right after stepping a frame by hand.
+#[predict_step(events = sim::predict::events_bytes)]
+fn step(player: &mut PlayerMotion, cmd: &Cmd, world: &World) {
+    predict_step_fn(player, cmd, world);
 }

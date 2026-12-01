@@ -4,7 +4,7 @@
  * share with the server (stink bombs, droppings, wheels, lamp-post falls, townsfolk flights).
  *
  * The player step itself lives in Rust (`examples/trash-panda/sim`) and runs in the browser as
- * `trash_panda_predict.wasm` through `room.predictWasm` (see `net/PredictWasm.ts`).
+ * `game.predict.wasm` through `room.predictWasm` (see `net/PredictWasm.ts`).
  */
 import {
   CAR_COUNTER, CAR_COUNTER_FROM, CAR_STEER_FALL, CAR_STEER_MAX, CAR_STEER_MIN, CarLight, GRAVITY, GRENADE_CHARGE_STEPS, GRENADE_FUSE_MS,

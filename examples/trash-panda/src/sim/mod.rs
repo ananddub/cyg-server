@@ -17,10 +17,10 @@ pub mod outfit;
 pub mod predict;
 pub mod rng;
 pub mod sewer;
-pub mod sim;
+pub mod step;
 pub mod town;
 pub mod train;
 pub mod zone;
 
-pub use sim::{step_player, InputLike, Player, SimCtx, WorldView};
+pub use step::{step_player, InputLike, PlayerMotion, SimCtx, WorldView};
 pub use town::Town;

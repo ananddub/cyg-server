@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use engine_sdk::{Client, RoomContext, Vec3};
 
-use crate::msg::ServerMsg;
+use crate::room::msg::ServerMsg;
 
 pub trait Host {
     /// Room time in ms (the clock the round, trains and lids run on).
@@ -22,6 +22,8 @@ pub trait Host {
     fn rtt(&self, pid: i32) -> f32;
     /// Where `entity` was on `viewer`'s screen (their RTT plus view delay ago), `None` if never recorded.
     fn rewind_at(&self, entity: i32, viewer: i32) -> Option<Vec3>;
+    /// The yaw `entity` was facing there (as recorded by `rewind_record`); `None` where `rewind_at` is.
+    fn rewind_yaw_at(&self, entity: i32, viewer: i32) -> Option<f32>;
     /// Record this tick's pose of `entity` (yaw about +Y).
     fn rewind_record(&self, entity: i32, pos: Vec3, yaw: f32);
     fn rewind_remove(&self, entity: i32);
@@ -51,13 +53,79 @@ impl Host for WasmHost {
         RoomContext.rtt(pid)
     }
     fn rewind_at(&self, entity: i32, viewer: i32) -> Option<Vec3> {
-        RoomContext.rewind_at_rtt(entity, viewer, trash_panda_sim::consts::TICK_RATE as f32)
+        RoomContext.rewind_at_rtt(entity, viewer, crate::sim::consts::TICK_RATE as f32)
+    }
+    fn rewind_yaw_at(&self, entity: i32, viewer: i32) -> Option<f32> {
+        RoomContext.rewind_pose_at_rtt(entity, viewer, crate::sim::consts::TICK_RATE as f32).map(|(_, yaw)| yaw)
     }
     fn rewind_record(&self, entity: i32, pos: Vec3, yaw: f32) {
         RoomContext.rewind_record_pose(entity, pos, engine_sdk::Quat::from_rotation_y(yaw));
     }
     fn rewind_remove(&self, entity: i32) {
         RoomContext.rewind_remove(entity);
+    }
+}
+
+/// The host the room holds: a closed enum rather than `Box<dyn Host>`, so the host-calling
+/// `WasmHost` methods are only ever reached by direct calls and never land in the wasm function
+/// table, which keeps the browser prediction half provably free of host imports (`cyg build`).
+#[derive(Debug, Clone)]
+pub enum AnyHost {
+    Wasm(WasmHost),
+    Mock(MockHost),
+}
+
+impl From<WasmHost> for AnyHost {
+    fn from(h: WasmHost) -> Self {
+        AnyHost::Wasm(h)
+    }
+}
+
+impl From<MockHost> for AnyHost {
+    fn from(h: MockHost) -> Self {
+        AnyHost::Mock(h)
+    }
+}
+
+macro_rules! forward {
+    ($self:ident.$m:ident($($a:expr),*)) => {
+        match $self {
+            AnyHost::Wasm(h) => h.$m($($a),*),
+            AnyHost::Mock(h) => h.$m($($a),*),
+        }
+    };
+}
+
+impl Host for AnyHost {
+    fn clock_ms(&self) -> f64 {
+        forward!(self.clock_ms())
+    }
+    fn rand_u32(&self) -> u32 {
+        forward!(self.rand_u32())
+    }
+    fn send(&self, to: i32, msg: &ServerMsg) {
+        forward!(self.send(to, msg))
+    }
+    fn broadcast(&self, msg: &ServerMsg) {
+        forward!(self.broadcast(msg))
+    }
+    fn allow_reconnection(&self, pid: i32, seconds: i32) {
+        forward!(self.allow_reconnection(pid, seconds))
+    }
+    fn rtt(&self, pid: i32) -> f32 {
+        forward!(self.rtt(pid))
+    }
+    fn rewind_at(&self, entity: i32, viewer: i32) -> Option<Vec3> {
+        forward!(self.rewind_at(entity, viewer))
+    }
+    fn rewind_yaw_at(&self, entity: i32, viewer: i32) -> Option<f32> {
+        forward!(self.rewind_yaw_at(entity, viewer))
+    }
+    fn rewind_record(&self, entity: i32, pos: Vec3, yaw: f32) {
+        forward!(self.rewind_record(entity, pos, yaw))
+    }
+    fn rewind_remove(&self, entity: i32) {
+        forward!(self.rewind_remove(entity))
     }
 }
 
@@ -155,6 +223,13 @@ impl Host for MockHost {
             return Some(*p);
         }
         s.poses.get(&entity).map(|(p, _)| *p)
+    }
+    fn rewind_yaw_at(&self, entity: i32, viewer: i32) -> Option<f32> {
+        let s = self.0.borrow();
+        if s.no_rewind || s.rewound.contains_key(&(entity, viewer)) {
+            return None;
+        }
+        s.poses.get(&entity).map(|(_, yaw)| *yaw)
     }
     fn rewind_record(&self, entity: i32, pos: Vec3, yaw: f32) {
         let mut s = self.0.borrow_mut();

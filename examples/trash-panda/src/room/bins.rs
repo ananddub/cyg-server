@@ -9,13 +9,13 @@
 
 use std::collections::BTreeMap;
 
-use trash_panda_sim::consts::*;
-use trash_panda_sim::sim::leave_bin;
-use trash_panda_sim::town::{circle_obb, BIN_R};
+use crate::sim::consts::*;
+use crate::sim::step::leave_bin;
+use crate::sim::town::{circle_obb, BIN_R};
 
-use crate::game::TownRoom;
-use crate::ids::*;
-use crate::msg::{icon, ServerMsg};
+use crate::room::game::TownRoom;
+use crate::state::ids::*;
+use crate::room::msg::{icon, ServerMsg};
 
 #[derive(Debug, Clone, Default)]
 pub struct BinsRt {
@@ -44,7 +44,7 @@ impl TownRoom {
 
     /// Who hides in can `i` (`NOBODY` for nobody).
     pub fn bin_occupant(&self, i: i32) -> i32 {
-        self.players.iter().find(|(_, p)| p.sim.mode == mode::HIDDEN && p.sim.veh == i).map_or(NOBODY, |(sid, _)| *sid)
+        self.players.iter().find(|(_, p)| p.motion.mode == mode::HIDDEN && p.motion.veh == i).map_or(NOBODY, |(sid, _)| *sid)
     }
 
     pub fn bin_lid_off(&self, i: i32) -> bool {
@@ -53,7 +53,7 @@ impl TownRoom {
 
     /// In a can long enough that only they (and whoever spectates them) get their updates.
     pub fn bin_secret(&self, sid: i32) -> bool {
-        self.players.get(&sid).is_some_and(|p| p.sim.mode == mode::HIDDEN) && self.now - self.bins.hidden_at.get(&sid).copied().unwrap_or(f64::NEG_INFINITY) >= BIN_REVEAL_MS
+        self.players.get(&sid).is_some_and(|p| p.motion.mode == mode::HIDDEN) && self.now - self.bins.hidden_at.get(&sid).copied().unwrap_or(f64::NEG_INFINITY) >= BIN_REVEAL_MS
     }
 
     /// `sid`'s own step dove into a can.
@@ -68,7 +68,7 @@ impl TownRoom {
         let Some(b) = usize::try_from(i).ok().and_then(|i| self.town.city.bins.get(i)).copied() else { return };
         let Some(p) = self.players.get(&sid) else { return };
         // (`y`: which way they hopped, for the lid to flip up on that side)
-        let y = (p.sim.vx.atan2(p.sim.vz) * 100.0).round() / 100.0;
+        let y = (p.motion.vx.atan2(p.motion.vz) * 100.0).round() / 100.0;
         self.broadcast_near(&ServerMsg::Unhide { s: sid, c: i, y: y as f32 }, b.x, b.z, NEAR_EVENTS, Some(sid));
     }
 
@@ -120,19 +120,19 @@ impl TownRoom {
     /// (`dazed`, a hit), or hopping out on their own (the fumes, a win).
     pub fn bins_eject(&mut self, sid: i32, dx: f64, dz: f64, dazed: bool) {
         let Some(p) = self.players.get_mut(&sid) else { return };
-        let Some(b) = usize::try_from(p.sim.veh).ok().and_then(|i| self.town.city.bins.get(i)).copied() else { return };
-        if p.sim.mode != mode::HIDDEN {
+        let Some(b) = usize::try_from(p.motion.veh).ok().and_then(|i| self.town.city.bins.get(i)).copied() else { return };
+        if p.motion.mode != mode::HIDDEN {
             return;
         }
         let l = dx.hypot(dz);
-        let (dx, dz) = if l < 1e-6 { (p.sim.yaw.sin(), p.sim.yaw.cos()) } else { (dx / l, dz / l) };
+        let (dx, dz) = if l < 1e-6 { (p.motion.yaw.sin(), p.motion.yaw.cos()) } else { (dx / l, dz / l) };
         if dazed {
             // straight up out of the can, like a jack-in-the-box
-            leave_bin(&mut p.sim, &b, dx, dz, BIN_POP_SPEED, BIN_POP_UP, 0.0);
-            p.sim.mode = mode::KNOCKED;
-            p.sim.timer = ticks(BIN_POP_DAZE);
+            leave_bin(&mut p.motion, &b, dx, dz, BIN_POP_SPEED, BIN_POP_UP, 0.0);
+            p.motion.mode = mode::KNOCKED;
+            p.motion.timer = ticks(BIN_POP_DAZE);
         } else {
-            leave_bin(&mut p.sim, &b, dx, dz, BIN_HOP_SPEED, BIN_HOP_UP, BIN_R + 0.05);
+            leave_bin(&mut p.motion, &b, dx, dz, BIN_HOP_SPEED, BIN_HOP_UP, BIN_R + 0.05);
         }
         self.bins.hidden_at.remove(&sid);
         self.reveal(sid);

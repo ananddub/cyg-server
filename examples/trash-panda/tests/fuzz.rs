@@ -3,10 +3,10 @@
 //! field finite and the raccoon on the map.
 
 use smallvec::SmallVec;
-use trash_panda_sim::consts::*;
-use trash_panda_sim::sim::*;
-use trash_panda_sim::town::Town;
-use trash_panda_sim::train::CarPose;
+use trash_panda::sim::consts::*;
+use trash_panda::sim::step::*;
+use trash_panda::sim::town::Town;
+use trash_panda::sim::train::CarPose;
 
 thread_local! {
     static TOWN: Town = Town::load();
@@ -37,7 +37,7 @@ struct FuzzWorld {
 }
 
 impl WorldView for FuzzWorld {
-    fn cars(&self, _: f64, _: f64, _: f64, f: &mut dyn FnMut(&SeenCar)) {
+    fn cars(&self, _: f64, _: f64, _: f64, f: &mut impl FnMut(&SeenCar)) {
         f(&self.car);
     }
     fn car(&self, id: i32) -> Option<SeenCar> {
@@ -99,10 +99,10 @@ fn world_of(c: &Case) -> FuzzWorld {
     }
 }
 
-fn player_of(s: &[f32; 27]) -> Player {
+fn player_of(s: &[f32; 27]) -> PlayerMotion {
     let f = |v: f32| f64::from(v);
     let i = |v: f32| v as i32; // saturating, NaN -> 0: like any wire decode
-    Player {
+    PlayerMotion {
         x: f(s[0]), y: f(s[1]), z: f(s[2]), vx: f(s[3]), vy: f(s[4]), vz: f(s[5]), yaw: f(s[6]), mode: i(s[7]), veh: i(s[8]), lx: f(s[9]), ly: f(s[10]),
         lz: f(s[11]), lyaw: f(s[12]), steer: f(s[13]), yaw_rate: f(s[14]), grounded: s[15] > 0.0, weapon: i(s[16]), ammo1: i(s[17]), ammo2: i(s[18]), ammo3: i(s[19]),
         ammo4: i(s[20]), cd: i(s[21]), timer: i(s[22]), zoomies: i(s[23]), charge: i(s[24]), coyote: i(s[25]), stench: i(s[26]),
@@ -126,7 +126,7 @@ fn step_player_never_panics_on_garbage() {
     });
 }
 
-fn finite(p: &Player) -> bool {
+fn finite(p: &PlayerMotion) -> bool {
     [p.x, p.y, p.z, p.vx, p.vy, p.vz, p.yaw, p.lx, p.ly, p.lz, p.lyaw, p.steer, p.yaw_rate].iter().all(|v| v.is_finite())
 }
 
@@ -192,7 +192,7 @@ fn nan_and_infinite_inputs_are_neutralised_by_sanitize() {
     assert_eq!((s.mx, s.mz, s.throttle, s.steer, s.aim, s.weapon), (0.0, 0.0, 0.0, 100.0, 0.0, weapon::GRENADE));
     assert!(s.pitch.is_finite());
     TOWN.with(|town| {
-        let mut p = Player { x: 10.0, z: 10.0, grounded: true, veh: -1, ..Default::default() };
+        let mut p = PlayerMotion { x: 10.0, z: 10.0, grounded: true, veh: -1, ..Default::default() };
         let mut ctx = SimCtx::new(1.0 / 30.0, 0.0);
         for _ in 0..30 {
             step_player(town, &mut ctx, &mut p, &s, &EmptyWorld);

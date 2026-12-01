@@ -1,16 +1,17 @@
-//! The server's answer to "what did this player see?" (port of `ServerWorld.ts`): every car pose the shared
+//! The server's answer to "what did this player see?" (port of `ServerWorld.ts`): every car pose (where it was and which way it faced) the shared
 //! step reads comes from the lag-compensation rewind of the acting client, so the server reaches the same
 //! verdict (landing on a roof, bumping a car, stealing it) the client predicted from its own interpolated view.
 
+use crate::room::host::Host;
 use std::cell::Cell;
 
 use smallvec::SmallVec;
-use trash_panda_sim::consts::*;
-use trash_panda_sim::sim::{in_pickup_reach, in_snatch_reach, SeenCar, SeenManhole, SeenNpc, SeenPickup, WorldView};
-use trash_panda_sim::train::CarPose;
+use crate::sim::consts::*;
+use crate::sim::step::{in_pickup_reach, in_snatch_reach, SeenCar, SeenManhole, SeenNpc, SeenPickup, WorldView};
+use crate::sim::train::CarPose;
 
-use crate::game::TownRoom;
-use crate::ids::*;
+use crate::room::game::TownRoom;
+use crate::state::ids::*;
 
 /// How far a car can have moved between what a client saw and now (broad-phase margin).
 const REWIND_SLACK: f64 = 30.0 * (MAX_REWIND_MS / 1000.0);
@@ -37,16 +38,17 @@ impl<'a> ServerWorld<'a> {
         let car = self.room.car(id)?;
         let t = CAR_TYPES[car.kind];
         // our own car is wherever we are: no rewind for it
-        let (x, z) = if car.driver == self.sid {
-            (car.x, car.z)
+        // (and turned the way it was: a car cornering is a different box a round trip ago)
+        let (x, z, yaw) = if car.driver == self.sid {
+            (car.x, car.z, car.yaw)
         } else {
             match self.room.host.rewind_at(car_eid(id), self.sid) {
-                Some(v) => (f64::from(v.x), f64::from(v.z)),
-                None => (car.x, car.z),
+                Some(v) => (f64::from(v.x), f64::from(v.z), self.room.host.rewind_yaw_at(car_eid(id), self.sid).map_or(car.yaw, f64::from)),
+                None => (car.x, car.z, car.yaw),
             }
         };
         Some(SeenCar {
-            pose: CarPose { x, z, yaw: car.yaw, vx: car.vx, vz: car.vz, half_l: t.half_l, half_w: t.half_w, roof: t.roof },
+            pose: CarPose { x, z, yaw, vx: car.vx, vz: car.vz, half_l: t.half_l, half_w: t.half_w, roof: t.roof },
             id,
             kind: car.kind,
             driven: car.driver != NOBODY,
@@ -60,7 +62,7 @@ impl<'a> ServerWorld<'a> {
 }
 
 impl WorldView for ServerWorld<'_> {
-    fn cars(&self, x: f64, z: f64, r: f64, f: &mut dyn FnMut(&SeenCar)) {
+    fn cars(&self, x: f64, z: f64, r: f64, f: &mut impl FnMut(&SeenCar)) {
         let r2 = (r + 3.0) * (r + 3.0);
         let broad = (r + 3.0 + REWIND_SLACK).powi(2);
         for car in &self.room.cars {

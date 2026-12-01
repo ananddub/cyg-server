@@ -8,8 +8,8 @@ use std::process::Command;
 use engine_config::GameConfig;
 use engine_sdk::{CygInput, CygMessage};
 use engine_wasm::{WasmRoom, WasmRuntime};
-use trash_panda_room::msg::{ClientMsg, ServerMsg};
-use trash_panda_sim::predict::Cmd;
+use trash_panda::room::msg::{ClientMsg, ServerMsg};
+use trash_panda::sim::predict::Cmd;
 
 fn frame(mx: i8, mz: i8, aim: f32, buttons: u8) -> Vec<u8> {
     Cmd::Frame { mx, mz, throttle: 0, steer: 0, aim, pitch: 0, buttons, weapon: 1 }.encode_input()
@@ -34,7 +34,7 @@ fn build_wasm(features: &[&str]) -> Vec<u8> {
     }
     let status = cmd.env_remove("RUSTFLAGS").env_remove("CARGO_ENCODED_RUSTFLAGS").status().expect("run cargo");
     assert!(status.success(), "room build failed (is wasm32-unknown-unknown installed?)");
-    std::fs::read(target.join("wasm32-unknown-unknown/release/trash_panda_room.wasm")).expect("room wasm")
+    std::fs::read(target.join("wasm32-unknown-unknown/release/trash_panda.wasm")).expect("room wasm")
 }
 
 fn room(wasm: &[u8], name: &str) -> (WasmRuntime, WasmRoom) {

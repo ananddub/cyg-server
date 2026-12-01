@@ -6,26 +6,26 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use engine_sdk::{AutoSync, MapTracker, StateTracker, StateView};
-use trash_panda_sim::consts::*;
-use trash_panda_sim::hitscan::AIM_Q;
-use trash_panda_sim::rng::Mulberry32;
-use trash_panda_sim::sim::{self, car_lights, step_grenade, InputLike, SimCtx, EV_CLIMB, EV_CRASH, EV_DROP, EV_ENTER, EV_EXIT, EV_FIRE, EV_HIDE, EV_POOP, EV_PUNCH, EV_SEWER, EV_SNATCH, EV_THROW, EV_TRAIN_HIT, EV_UNHIDE, EV_UNSEWER, GrenadeLike};
-use trash_panda_sim::town::Town;
+use crate::sim::consts::*;
+use crate::sim::hitscan::AIM_Q;
+use crate::sim::rng::Mulberry32;
+use crate::sim::step::{self, car_lights, step_grenade, InputLike, SimCtx, EV_CLIMB, EV_CRASH, EV_DROP, EV_ENTER, EV_EXIT, EV_FIRE, EV_HIDE, EV_POOP, EV_PUNCH, EV_SEWER, EV_SNATCH, EV_THROW, EV_TRAIN_HIT, EV_UNHIDE, EV_UNSEWER, GrenadeLike};
+use crate::sim::town::Town;
 
-use crate::bins::BinsRt;
-use crate::garbage::GarbageRt;
-use crate::gulls::GullsRt;
-use crate::host::{Host, WasmHost};
-use crate::ids::*;
-use crate::interest::InterestRt;
-use crate::loot::LootRt;
-use crate::model::*;
-use crate::msg::{icon, ServerMsg};
-use crate::poles::PolesRt;
-use crate::round::RoundRt;
-use crate::sewers::SewersRt;
+use crate::room::bins::BinsRt;
+use crate::room::garbage::GarbageRt;
+use crate::room::gulls::GullsRt;
+use crate::room::host::{AnyHost, Host, WasmHost};
+use crate::state::ids::*;
+use crate::room::interest::InterestRt;
+use crate::room::loot::LootRt;
+use crate::state::model::*;
+use crate::room::msg::{icon, ServerMsg};
+use crate::room::poles::PolesRt;
+use crate::room::round::RoundRt;
+use crate::room::sewers::SewersRt;
 use crate::state::*;
-use crate::world::ServerWorld;
+use crate::room::world::ServerWorld;
 
 /// Frames of one player stepped per tick at most (a catch-up headroom, not a speed hack).
 pub const MAX_STEPS_PER_TICK: usize = 4;
@@ -62,12 +62,12 @@ pub struct TownRoom {
     pub view: StateView,
 
     // ---- the world
-    pub host: Box<dyn Host>,
+    pub host: AnyHost,
     pub town: Rc<Town>,
     pub rng: Mulberry32,
     pub now: f64,
     pub created: bool,
-    pub players: BTreeMap<i32, PlayerRt>,
+    pub players: BTreeMap<i32, Player>,
     pub roster: BTreeMap<i32, Info>,
     pub cars: Vec<CarRt>,
     pub npcs: Vec<NpcRt>,
@@ -88,19 +88,20 @@ pub struct TownRoom {
     pub interest: InterestRt,
     pub bump_until: BTreeMap<(i32, i32), f64>,
     /// Memoised lane-to-lane turn curves.
-    pub conns: BTreeMap<(usize, usize), Rc<trash_panda_sim::geom::Line>>,
+    pub conns: BTreeMap<(usize, usize), Rc<crate::sim::geom::Line>>,
     pub tick: u32,
 }
 
 impl Default for TownRoom {
     fn default() -> Self {
-        TownRoom::new(Box::new(WasmHost))
+        TownRoom::new(WasmHost)
     }
 }
 
 impl TownRoom {
-    pub fn new(host: Box<dyn Host>) -> Self {
-        let town = trash_panda_sim::predict::town_rc();
+    pub fn new(host: impl Into<AnyHost>) -> Self {
+        let host = host.into();
+        let town = crate::sim::predict::town_rc();
         let seed = host.rand_u32();
         TownRoom {
             players_st: MapTracker::new(),
@@ -128,7 +129,7 @@ impl TownRoom {
             pickup_respawn: BTreeMap::new(),
             grenade_seq: 0,
             name_idx: 0,
-            round: RoundRt::new(crate::round::RoundOptions::default()),
+            round: RoundRt::new(crate::room::round::RoundOptions::default()),
             bins: BinsRt::new(town.city.bins.len()),
             sewers: SewersRt::default(),
             poles: PolesRt::default(),
@@ -196,12 +197,12 @@ impl TownRoom {
         let mut name: String = name.chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '-')).collect();
         name = name.trim().chars().take(14).collect();
         if name.is_empty() {
-            let n = trash_panda_sim::outfit::NAMES[self.name_idx % trash_panda_sim::outfit::NAMES.len()];
+            let n = crate::sim::outfit::NAMES[self.name_idx % crate::sim::outfit::NAMES.len()];
             self.name_idx += 1;
             name = format!("{n}{}", (self.rand() * 90.0 + 10.0).floor() as i32);
         }
-        let look = trash_panda_sim::outfit::sanitize_outfit(look, &mut self.rng);
-        self.players.insert(id, PlayerRt::new(name.clone(), look));
+        let look = crate::sim::outfit::sanitize_outfit(look, &mut self.rng);
+        self.players.insert(id, Player::new(name.clone(), look));
         self.roster.insert(id, Info { name: name.clone(), look, connected: true, killed_by: NOBODY, ..Default::default() });
         self.br_on_join(id);
         self.interest_join(id);
@@ -230,7 +231,7 @@ impl TownRoom {
 
     pub fn leave(&mut self, id: i32) {
         let Some(p) = self.players.get(&id) else { return };
-        let (name, driving) = (p.name.clone(), p.sim.mode == mode::DRIVING);
+        let (name, driving) = (p.name.clone(), p.motion.mode == mode::DRIVING);
         self.br_on_leave(id);
         // (a gull lets go of what it carries before it goes)
         self.gulls_forget(id);
@@ -257,8 +258,11 @@ impl TownRoom {
     // ------------------------------------------------------------------ input
     /// Buffer one input frame of `id` (`number`: its command number). Frames beyond `INPUT_BUFFER` drop the oldest.
     pub fn queue_input(&mut self, id: i32, number: u32, cmd: InputLike, eye: bool) {
-        let stamp = self.host.clock_ms().floor();
+        let arrived = self.host.clock_ms();
         let Some(p) = self.players.get_mut(&id) else { return };
+        // (trains are read at an even, jitter-free stamp, not the raw arrival: see `smooth_stamp`)
+        let stamp = crate::sim::train::smooth_stamp(p.last_stamp, arrived);
+        p.last_stamp = Some(stamp);
         // (a modified client can't send a 127-strength stick or a NaN aim into the shared step)
         let cmd = cmd.sanitized();
         if p.inputs.len() >= INPUT_BUFFER {
@@ -338,10 +342,10 @@ impl TownRoom {
         let ids: Vec<i32> = self.players.keys().copied().collect();
         for sid in ids {
             let Some(p) = self.players.get(&sid) else { continue };
-            if p.sim.mode != mode::DRIVING {
+            if p.motion.mode != mode::DRIVING {
                 continue;
             }
-            let (s, lights) = (p.sim, p.lights);
+            let (s, lights) = (p.motion, p.lights);
             let Some(car) = self.car_mut(s.veh) else { continue };
             if car.driver != sid {
                 continue;
@@ -351,7 +355,7 @@ impl TownRoom {
             car.y = s.y;
             car.vx = s.vx;
             car.vz = s.vz;
-            car.yaw += sim::wrap_angle(s.yaw - car.yaw);
+            car.yaw += step::wrap_angle(s.yaw - car.yaw);
             car.steer = s.steer;
             car.lights = lights;
             car.vy = s.vy;
@@ -382,17 +386,17 @@ impl TownRoom {
     // ------------------------------------------------------------------ one player frame
     fn step_frame(&mut self, sid: i32, q: Queued, dt: f64) {
         let Some(p) = self.players.get(&sid) else { return };
-        let (prev_mode, prev_veh, mut s) = (p.sim.mode, p.sim.veh, p.sim);
+        let (prev_mode, prev_veh, mut s) = (p.motion.mode, p.motion.veh, p.motion);
         let mut ctx = SimCtx::new(dt, q.stamp);
         ctx.frozen = self.round_frozen(q.stamp);
         let town = self.town.clone();
         let (ev, taken) = {
             let world = ServerWorld::new(self, sid);
-            let ev = sim::step_player(&town, &mut ctx, &mut s, &q.cmd, &world);
+            let ev = step::step_player(&town, &mut ctx, &mut s, &q.cmd, &world);
             (ev, world.taken())
         };
         let Some(p) = self.players.get_mut(&sid) else { return };
-        p.sim = s;
+        p.motion = s;
         p.aim = q.cmd.aim;
         if s.mode == mode::DRIVING {
             p.lights = car_lights(&s, &q.cmd);
@@ -429,7 +433,7 @@ impl TownRoom {
             self.poles_knock(k.i, k.fall);
         }
         // and the townsfolk our car ran over are flying before anyone's next input
-        let veh = self.players.get(&sid).map_or(-1, |p| p.sim.veh);
+        let veh = self.players.get(&sid).map_or(-1, |p| p.motion.veh);
         for h in &ctx.run_over {
             self.run_over(sid, veh, h, q.stamp);
         }
@@ -439,15 +443,15 @@ impl TownRoom {
     #[allow(clippy::too_many_arguments)]
     fn after_player_step(&mut self, sid: i32, ev: u32, prev_mode: i32, prev_veh: i32, q: Queued, taken: i32, thrown: Option<GrenadeLike>) {
         let Some(p) = self.players.get(&sid) else { return };
-        let s = p.sim;
+        let s = p.motion;
         if ev & EV_ENTER != 0 {
             match self.car(s.veh) {
                 Some(car) if car.state != 2 => self.take_car(sid, s.veh),
                 _ => {
                     // rejected: the client will reconcile back onto its feet
                     if let Some(p) = self.players.get_mut(&sid) {
-                        p.sim.mode = mode::FOOT;
-                        p.sim.veh = -1;
+                        p.motion.mode = mode::FOOT;
+                        p.motion.veh = -1;
                     }
                 }
             }
@@ -464,7 +468,7 @@ impl TownRoom {
         if ev & EV_TRAIN_HIT != 0 {
             if s.mode == mode::DRIVING {
                 self.damage_car(s.veh, 70.0, sid);
-                let riders: Vec<i32> = self.players.iter().filter(|(_, o)| o.sim.mode == mode::ROOF && o.sim.veh == s.veh).map(|(k, _)| *k).collect();
+                let riders: Vec<i32> = self.players.iter().filter(|(_, o)| o.motion.mode == mode::ROOF && o.motion.veh == s.veh).map(|(k, _)| *k).collect();
                 for r in riders {
                     self.knock(r, s.vx * 0.8, 11.0, s.vz * 0.8, ticks(1.6));
                 }
@@ -555,10 +559,10 @@ impl TownRoom {
             let an = if t.name.starts_with(['a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U']) { "an" } else { "a" };
             self.feed(format!("{name} stole {an} {}!", t.name), t.model);
         } else if prev != NOBODY && prev != sid {
-            let victim_name = self.players.get(&prev).filter(|v| v.sim.mode == mode::DRIVING && v.sim.veh == id).map(|v| v.name.clone());
+            let victim_name = self.players.get(&prev).filter(|v| v.motion.mode == mode::DRIVING && v.motion.veh == id).map(|v| v.name.clone());
             if let Some(vn) = victim_name {
                 if let Some(v) = self.players.get_mut(&prev) {
-                    let v = &mut v.sim;
+                    let v = &mut v.motion;
                     let (lx, lz) = (v.yaw.cos(), -v.yaw.sin());
                     v.mode = mode::KNOCKED;
                     v.timer = ticks(1.2);
@@ -582,7 +586,7 @@ impl TownRoom {
     /// The driver is gone: the car keeps rolling on its own.
     pub fn release_car(&mut self, sid: i32) {
         let Some(p) = self.players.get(&sid) else { return };
-        let veh = p.sim.veh;
+        let veh = p.motion.veh;
         let now = self.now;
         if let Some(car) = self.car_mut(veh) {
             if car.driver != NPC_DRIVER {
@@ -614,7 +618,7 @@ impl TownRoom {
         let x = sx + (self.rand() - 0.5) * 2.0;
         let z = sz + (self.rand() - 0.5) * 2.0;
         let Some(p) = self.players.get_mut(&sid) else { return };
-        let s = &mut p.sim;
+        let s = &mut p.motion;
         s.x = x;
         s.z = z;
         s.y = 0.0;
@@ -649,11 +653,11 @@ impl TownRoom {
 
     /// Out of the game until the next round: an inert body off the map (never in anyone's view).
     pub fn park(&mut self, sid: i32) {
-        if self.players.get(&sid).is_some_and(|p| p.sim.mode == mode::DRIVING) {
+        if self.players.get(&sid).is_some_and(|p| p.motion.mode == mode::DRIVING) {
             self.release_car(sid);
         }
         let Some(p) = self.players.get_mut(&sid) else { return };
-        let s = &mut p.sim;
+        let s = &mut p.motion;
         s.x = PARK_X;
         s.z = PARK_Z;
         s.y = 0.0;
@@ -676,14 +680,14 @@ impl TownRoom {
 
     /// `by`: who gets the kill (`NOBODY` for nobody).
     pub fn kill_player(&mut self, sid: i32, by: i32) {
-        if self.players.get(&sid).is_some_and(|p| p.sim.mode == mode::DRIVING) {
+        if self.players.get(&sid).is_some_and(|p| p.motion.mode == mode::DRIVING) {
             self.release_car(sid);
         }
         let respawns = self.respawns_on();
         let now = self.now;
         if let Some(p) = self.players.get_mut(&sid) {
-            p.sim.mode = mode::DEAD;
-            p.sim.veh = -1;
+            p.motion.mode = mode::DEAD;
+            p.motion.veh = -1;
             p.hp = 0;
             if respawns {
                 p.respawn_at = Some(now + RESPAWN_MS);
@@ -699,7 +703,7 @@ impl TownRoom {
 
     /// A new round: put the town back the way it was (car ids stay the same).
     pub fn reset_world(&mut self) {
-        let drivers: Vec<i32> = self.players.iter().filter(|(_, p)| p.sim.mode == mode::DRIVING).map(|(k, _)| *k).collect();
+        let drivers: Vec<i32> = self.players.iter().filter(|(_, p)| p.motion.mode == mode::DRIVING).map(|(k, _)| *k).collect();
         for sid in drivers {
             self.release_car(sid);
         }
@@ -764,10 +768,10 @@ impl TownRoom {
     /// H: the horn (and a siren toggle on pest control and the garbage truck).
     pub fn honk(&mut self, sid: i32) {
         let Some(p) = self.players.get(&sid) else { return };
-        if p.sim.mode != mode::DRIVING {
+        if p.motion.mode != mode::DRIVING {
             return;
         }
-        let (veh, x, z) = (p.sim.veh, p.sim.x, p.sim.z);
+        let (veh, x, z) = (p.motion.veh, p.motion.x, p.motion.z);
         self.broadcast_near(&ServerMsg::Honk { id: veh }, x, z, NEAR_EVENTS, Some(sid));
         let now = self.now;
         if let Some(car) = self.car_mut(veh) {
@@ -782,12 +786,12 @@ impl TownRoom {
     pub fn taunt(&mut self, sid: i32) {
         let now = self.now;
         let Some(p) = self.players.get_mut(&sid) else { return };
-        let m = p.sim.mode;
+        let m = p.motion.mode;
         if m == mode::DEAD || m == mode::KNOCKED || m == mode::DRIVING || now < p.taunt_at {
             return;
         }
         p.taunt_at = now + TAUNT_MS;
-        let (x, z, veh, lz) = (p.sim.x, p.sim.z, p.sim.veh, p.sim.lz);
+        let (x, z, veh, lz) = (p.motion.x, p.motion.z, p.motion.veh, p.motion.lz);
         let can = if m == mode::HIDDEN { veh } else { -1 };
         let manhole = if m == mode::SEWER { lz as i32 } else { -1 };
         self.broadcast_near(&ServerMsg::Taunt { s: sid, can, manhole }, x, z, NEAR_EVENTS, Some(sid));
@@ -963,7 +967,7 @@ impl TownRoom {
     /// Record this tick's poses for lag compensation (players, cars, townsfolk).
     pub fn record_rewind(&mut self) {
         for (&id, p) in &self.players {
-            let s = &p.sim;
+            let s = &p.motion;
             self.host.rewind_record(id, engine_sdk::Vec3::new(s.x as f32, s.y as f32, s.z as f32), s.yaw as f32);
         }
         for c in &self.cars {
@@ -980,8 +984,8 @@ impl TownRoom {
 }
 
 /// The synced projection of a raccoon, written over `st`.
-fn fill_player_st(st: &mut PlayerSt, p: &PlayerRt) {
-    let s = &p.sim;
+fn fill_player_st(st: &mut PlayerSt, p: &Player) {
+    let s = &p.motion;
     st.x = s.x as f32;
     st.y = s.y as f32;
     st.z = s.z as f32;

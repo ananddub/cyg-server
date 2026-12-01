@@ -8,12 +8,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use trash_panda_sim::consts::LOOSE_TTL_MS;
-use trash_panda_sim::sim::{drop_landing, GrenadeLike};
+use crate::sim::consts::LOOSE_TTL_MS;
+use crate::sim::step::{drop_landing, GrenadeLike};
 
-use crate::game::TownRoom;
-use crate::ids::*;
-use crate::model::{PickupRt, LOOSE_KEY0};
+use crate::room::game::TownRoom;
+use crate::state::ids::*;
+use crate::state::model::{PickupRt, LOOSE_KEY0};
 
 #[derive(Debug, Clone, Default)]
 pub struct LootRt {
@@ -50,7 +50,7 @@ impl TownRoom {
         }
         let kind = pk.kind;
         let Some(p) = self.players.get(&sid) else { return };
-        let at = (p.sim.x, p.sim.y, p.sim.z);
+        let at = (p.motion.x, p.motion.y, p.motion.z);
         self.empty_can(key);
         let now = self.now;
         self.loot_add(kind, at, at, now, sid);

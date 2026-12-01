@@ -5,6 +5,9 @@
 //! only sent the ones its `StateView` shows it (the 64 m / 80 m interest radius, minus whoever
 //! hides in a trash can or down the sewer). The rest goes to everyone.
 
+pub mod ids;
+pub mod model;
+
 use engine_sdk::StateSync;
 
 #[derive(Debug, Clone, PartialEq, Default, StateSync)]
@@ -96,23 +99,18 @@ pub struct CarSt {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, StateSync)]
-#[sync(view_entity)]
+#[sync(view_entity, default = "unreliable")]
 pub struct NpcSt {
-    #[sync(unreliable)]
     pub x: f32,
-    #[sync(unreliable)]
     pub y: f32,
-    #[sync(unreliable)]
     pub z: f32,
-    #[sync(unreliable)]
     pub vx: f32,
-    #[sync(unreliable)]
     pub vy: f32,
-    #[sync(unreliable)]
     pub vz: f32,
-    #[sync(unreliable)]
     pub yaw: f32,
+    #[sync(reliable)]
     pub state: u8,
+    #[sync(reliable)]
     pub look: u32,
 }
 

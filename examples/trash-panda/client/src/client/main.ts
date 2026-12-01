@@ -11,6 +11,7 @@ import { padColor, padLabel, type PadButton } from "./padGlyphs.js";
 import { OutfitPicker } from "./OutfitPicker.js";
 import { OutfitThumbs } from "./outfitThumbs.js";
 import { sfx } from "./Sfx.js";
+import { initAudioControl } from "./AudioControl.js";
 import { randomName, randomOutfit, sanitizeOutfit } from "../shared/outfit.js";
 
 const menu = document.getElementById("menu")!;
@@ -269,6 +270,7 @@ async function boot() {
 }
 
 addEventListener("pointerdown", () => sfx.unlock());
+initAudioControl();
 
 boot().catch((e) => {
   console.error(e);

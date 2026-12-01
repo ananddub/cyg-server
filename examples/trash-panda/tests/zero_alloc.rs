@@ -3,10 +3,10 @@
 //! few thousand steps in every mode and the block count must not move.
 
 use smallvec::SmallVec;
-use trash_panda_sim::consts::*;
-use trash_panda_sim::sim::*;
-use trash_panda_sim::train::{car_local_z, train_car_pose, train_u, CarPose};
-use trash_panda_sim::Town;
+use trash_panda::sim::consts::*;
+use trash_panda::sim::step::*;
+use trash_panda::sim::train::{car_local_z, train_car_pose, train_u, CarPose};
+use trash_panda::sim::Town;
 
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
@@ -16,7 +16,7 @@ struct World {
 }
 
 impl WorldView for World {
-    fn cars(&self, x: f64, z: f64, r: f64, f: &mut dyn FnMut(&SeenCar)) {
+    fn cars(&self, x: f64, z: f64, r: f64, f: &mut impl FnMut(&SeenCar)) {
         for c in &self.cars {
             if (c.pose.x - x).powi(2) + (c.pose.z - z).powi(2) <= r * r {
                 f(c);
@@ -82,17 +82,17 @@ fn step_player_hot_path_allocates_nothing() {
         weapon: (i % 5) as i32,
         pitch: f64::from(i % 2000) - 1000.0,
     };
-    let base = Player { x: open.x, z: open.z, grounded: true, veh: -1, ammo1: 50, ammo2: 50, ammo3: 50, ammo4: 50, ..Default::default() };
-    let cases: Vec<(&str, Player)> = vec![
+    let base = PlayerMotion { x: open.x, z: open.z, grounded: true, veh: -1, ammo1: 50, ammo2: 50, ammo3: 50, ammo4: 50, ..Default::default() };
+    let cases: Vec<(&str, PlayerMotion)> = vec![
         ("foot", base),
-        ("foot-zoomies-wall", Player { x: zoom_wall.min_x - 4.0, z: (zoom_wall.min_z + zoom_wall.max_z) / 2.0, zoomies: 2000, ..base }),
-        ("knocked", Player { mode: mode::KNOCKED, timer: 50, vx: 8.0, vy: 5.0, grounded: false, ..base }),
-        ("driving", Player { mode: mode::DRIVING, veh: 7, vz: 8.0, ..base }),
-        ("roof", Player { mode: mode::ROOF, veh: 7, ly: CAR_TYPES[0].roof, ..base }),
-        ("train", Player { x: t0.x, z: t0.z, mode: mode::TRAIN, veh: 1, ly: TRAIN_ROOF, lz: train_u(1, 0.0) + 0.0 * car_local_z(1, 0.0), ..base }),
-        ("hidden", Player { mode: mode::HIDDEN, veh: 3, ..base }),
-        ("sewer", Player { x: m.x, z: m.z, mode: mode::SEWER, veh: m.edge as i32, lx: m.s, lz: 4.0, ..base }),
-        ("gull", Player { y: 10.0, mode: mode::GULL, grounded: false, ..base }),
+        ("foot-zoomies-wall", PlayerMotion { x: zoom_wall.min_x - 4.0, z: (zoom_wall.min_z + zoom_wall.max_z) / 2.0, zoomies: 2000, ..base }),
+        ("knocked", PlayerMotion { mode: mode::KNOCKED, timer: 50, vx: 8.0, vy: 5.0, grounded: false, ..base }),
+        ("driving", PlayerMotion { mode: mode::DRIVING, veh: 7, vz: 8.0, ..base }),
+        ("roof", PlayerMotion { mode: mode::ROOF, veh: 7, ly: CAR_TYPES[0].roof, ..base }),
+        ("train", PlayerMotion { x: t0.x, z: t0.z, mode: mode::TRAIN, veh: 1, ly: TRAIN_ROOF, lz: train_u(1, 0.0) + 0.0 * car_local_z(1, 0.0), ..base }),
+        ("hidden", PlayerMotion { mode: mode::HIDDEN, veh: 3, ..base }),
+        ("sewer", PlayerMotion { x: m.x, z: m.z, mode: mode::SEWER, veh: m.edge as i32, lx: m.s, lz: 4.0, ..base }),
+        ("gull", PlayerMotion { y: 10.0, mode: mode::GULL, grounded: false, ..base }),
     ];
     // warm every mode up (first-touch lazies, SmallVec inline, stacks) before profiling
     for (_, p0) in &cases {

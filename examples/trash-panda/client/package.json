@@ -15,7 +15,7 @@
     "build": "tsc --noEmit && vite build",
     "test": "node --import ./test/ts-register.mjs --test --test-force-exit test/*.test.mjs",
     "test:e2e": "node --import ./test/ts-register.mjs --test --test-force-exit test/e2e.test.mjs",
-    "build:predict": "sh scripts/build-predict.sh"
+    "build:wasm": "sh scripts/build-wasm.sh"
   },
   "dependencies": {
     "@pixi/3d": "^0.1.0",

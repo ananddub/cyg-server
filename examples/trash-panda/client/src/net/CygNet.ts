@@ -3,30 +3,23 @@
  * cyg-server). It joins the `town` room, decodes the room's flat entity-id blocks into the plain
  * `GameState` the game draws (`shared/schema.ts`), keeps a server clock, interpolates / dead-reckons
  * remote entities with `room.interpolate()` + `room.sample()` / `room.reckon()`, sends the 30 Hz
- * `Cmd::Frame` input as numbered commands, turns the typed `ServerMsg` variants back into the
- * game's named messages, and rides out drops (`onDrop` / `onReconnect` / `Room.reconnect()`).
+ * `Cmd::Frame` input as numbered commands, and rides out drops (`onDrop` / `onReconnect` / `Room.reconnect()`).
+ * The wire protocol itself (typed `ServerMsg` + `onMessage(tag, ..)`, `room.input.Frame`, `room.msg.*`,
+ * connect, entity tables) is `cyg.gen.ts`, generated from the Rust schemas by `cyg build`.
  *
  * No Colyseus anywhere. This file (and `wire.ts`, `Predict.ts`) are plain TypeScript with explicit
  * `.ts` imports and no DOM, so Node 22 runs them as is (the E2E test does).
  */
-import init, { Client, type Room } from "../../../../../sdk/client/web/pkg/cyg_web.js";
+import { initCygWeb, TownRoom, WIRE_NAME, type Room, type ServerMsgOf, type ServerMsgTag, type Transport } from "./cyg.gen.ts";
 import type { Bin, Car, GameState, Garbage, Grenade, Npc, Pickup, Player, PlayerInfo, PlayerInput, Round } from "../shared/schema.ts";
 import { newPlayerInput } from "../shared/schema.ts";
 import {
-  adaptServerMsg, convert, eidOf, FIELDS, frameArgs, GARBAGE_FIELDS, GARBAGE_ID, indexOf, kindOf, ROUND_FIELDS, ROUND_ID, ZONE_FIELDS,
-  type EnumMsg, type Field, type Kind,
+  convert, eidOf, FIELDS, frameArgs, GARBAGE_FIELDS, GARBAGE_ID, indexOf, kindOf, ROUND_FIELDS, ROUND_ID, ZONE_FIELDS,
+  type Field, type Kind,
 } from "./wire.ts";
 
-export type { Room };
-/** `"auto"`: WebRTC with a WebSocket fallback; `"webrtc"`: WebRTC only; `"ws"`: WebSocket only. */
-export type Transport = "auto" | "webrtc" | "ws";
-export type MessageName = "feed" | "round" | "out" | "kill" | "standings" | "honk" | "taunt" | "shot" | "hit" | "punch" | "ko" | "boom" | "splat" | "crash" | "bin" | "unhide" | "taken" | "knock" | "manhole" | "gull" | "poop" | "shoo" | "pooped" | "garbage";
-
-let ready: Promise<unknown> | null = null;
-/** Load the cyg-web wasm once. In a browser no argument is needed (it fetches its own file); Node passes the bytes. */
-export function initCygWeb(wasm?: BufferSource | WebAssembly.Module): Promise<unknown> {
-  return (ready ??= init(wasm ? { module_or_path: wasm } : undefined));
-}
+export { initCygWeb };
+export type { Room, ServerMsgOf, ServerMsgTag, Transport };
 
 /** Remote entities are drawn this far in the past (the server rewinds hit checks by the same amount). */
 export const INTERP_DELAY_MS = 100;
@@ -79,6 +72,18 @@ export class NetClock {
 }
 
 type Cb = (...a: any[]) => void;
+
+/** Output smoothing per entity kind, ms (the Colyseus original's `smoothMs`). */
+export const SMOOTH_MS: Record<string, number> = { players: 30, cars: 25 };
+/** Smoothed pose fields and the jump (m / rad) past which a change is a teleport, not eased. */
+const SMOOTH_FIELDS: Record<string, number> = { x: 12, y: 12, z: 12, yaw: Math.PI * 2 };
+
+/** Shortest signed arc, radians. */
+function wrapPi(a: number): number {
+  a = (a + Math.PI) % (2 * Math.PI);
+  if (a < 0) a += 2 * Math.PI;
+  return a - Math.PI;
+}
 interface StateTime { tick: number; serverTime: number }
 
 /** The step a reconciler runs per frame and replays (`Predict.reconciler`). */
@@ -125,30 +130,31 @@ export class NetRoom {
   readonly sessionId: string;
   tickRate: number;
 
-  private readonly handlers = new Map<string, Cb[]>();
   private readonly addCbs = new Map<string, Cb[]>();
   private readonly removeCbs = new Map<string, Cb[]>();
   private readonly listeners = new WeakMap<object, Map<string, Cb[]>>();
+  private readonly springs = new WeakMap<Entity, Record<string, { v: number; t: number }>>();
   private readonly live = new Map<number, { obj: Entity; view: any; kind: Kind }>();
   private readonly acks: Array<{ number: number; tick: number }> = [];
   private pingTimer: ReturnType<typeof setInterval> | null = null;
-  private frameBuf: ((...a: number[]) => Uint8Array) | null = null;
   private readonly dropCbs: Cb[] = [];
   private readonly reconnectCbs: Cb[] = [];
   private readonly leaveCbs: Cb[] = [];
   /** Stats the debug panel shows. */
   stats = { patches: 0, entities: 0, drops: 0, reconnects: 0, /** EMA of the time a patch takes to decode into `state`, ms */ patchMs: 0 };
 
+  /** The joined room with its typed schemas (`cyg.gen.ts`): `input`, `msg`, `onMessage`. */
+  readonly gen: TownRoom;
   readonly raw: Room;
-  constructor(raw: Room) {
-    this.raw = raw;
+  constructor(gen: TownRoom) {
+    this.gen = gen;
+    const raw = (this.raw = gen.raw);
     this.sessionId = raw.sessionId;
     this.tickRate = raw.tickRate ?? 30;
     this.state = newState();
     this.input = new InputHandle(this);
     this.setupInterpolation();
     this.hookState();
-    this.hookMessages();
     this.hookLink();
     this.hookClock();
     this.hookAcks();
@@ -157,66 +163,68 @@ export class NetRoom {
   // ------------------------------------------------------------------ connect
   /** Join (or create) the `town` room with a name and an outfit. */
   static async connect(baseUrl: string, opts: { name: string; look?: number; room?: string; transport?: Transport; iceServers?: string[] }): Promise<NetRoom> {
-    await initCygWeb();
-    const client = new Client(baseUrl);
-    // WebRTC data channels (reliable ordered + unreliable unordered) when the browser has them and
-    // the server answers, else the game WebSocket. Node has no RTCPeerConnection, so it takes ws.
-    client.setTransport(opts.transport ?? "auto");
-    if (opts.iceServers?.length) client.setIceServers(opts.iceServers);
-    const raw = await client.joinOrCreate(opts.room ?? "town", JSON.stringify({ name: opts.name, look: opts.look }));
-    const net = new NetRoom(raw);
+    // (WebRTC data channels when the browser has them and the server answers, else the game WebSocket)
+    const gen = await TownRoom.join(baseUrl, { options: { name: opts.name, look: opts.look }, room: opts.room, transport: opts.transport, iceServers: opts.iceServers });
+    const net = new NetRoom(gen);
     await net.ready();
     return net;
   }
 
   /** Resolves once the room's typed schemas (`room.input`, `room.msg`) arrived and our own player is in the state. */
   async ready(timeoutMs = 8000): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
-    while (!(this.raw.input?.Frame && this.raw.msg?.Honk && this.state.players.has(this.sessionId))) {
-      if (Date.now() > deadline) throw new Error("the room never sent its schema / our player");
-      await new Promise((r) => setTimeout(r, 15));
-    }
+    await this.gen.ready(timeoutMs, () => this.state.players.has(this.sessionId));
     this.tickRate = this.raw.tickRate ?? this.tickRate;
   }
 
   /** Where a remote entity is drawn: `x`, `yaw`… of an object in `state`, at `time` (default: the render time). */
-  sampleAt(entity: object, field: string, time = this.clock.renderNow()): number | undefined {
+  sampleAt(entity: object, field: string, time = this.clock.renderNow(), smooth = false): number | undefined {
     const eid = (entity as Entity)[EID];
     if (eid === undefined) return undefined;
-    return this.raw.sample(eid, wireName(field), time) ?? this.raw.reckon(eid, wireName(field), time) ?? undefined;
+    const v = this.raw.sample(eid, WIRE_NAME[field] ?? field, time) ?? this.raw.reckon(eid, WIRE_NAME[field] ?? field, time) ?? undefined;
+    return smooth && v !== undefined ? this.spring(entity as Entity, field, v, time) : v;
+  }
+
+  /**
+   * Output damping of a remote player / car pose (the original's `smoothMs`: 30 players, 25 cars):
+   * an exponential ease toward the sampled value that absorbs the 30 Hz patch micro-jitter. Teleports
+   * (past the interpolation snap) jump; a second read at the same frame time returns the same value.
+   */
+  private spring(entity: Entity, field: string, target: number, time: number): number {
+    const ms = SMOOTH_MS[entity[KIND] as string];
+    const snap = SMOOTH_FIELDS[field];
+    if (!ms || snap === undefined) return target;
+    let per = this.springs.get(entity);
+    if (!per) this.springs.set(entity, (per = {}));
+    const s = per[field];
+    if (!s) { per[field] = { v: target, t: time }; return target; }
+    const dt = time - s.t;
+    if (dt === 0) return s.v;
+    const diff = field === "yaw" ? wrapPi(target - s.v) : target - s.v;
+    if (dt < 0 || dt > 250 || Math.abs(diff) > snap) { s.v = target; s.t = time; return target; }
+    s.v += diff * (1 - Math.exp(-dt / ms));
+    s.t = time;
+    return s.v;
   }
 
   /** Dead-reckoned: samples inside the history, extrapolated (at most 100 ms) past the newest one. */
   reckonAt(entity: object, field: string, time = this.clock.renderNow()): number | undefined {
     const eid = (entity as Entity)[EID];
     if (eid === undefined) return undefined;
-    return this.raw.reckon(eid, wireName(field), time) ?? this.raw.sample(eid, wireName(field), time) ?? undefined;
+    const wire = WIRE_NAME[field] ?? field;
+    return this.raw.reckon(eid, wire, time) ?? this.raw.sample(eid, wire, time) ?? undefined;
   }
 
   /** `Cmd::Frame` bytes of an input. */
   encodeFrame(d: PlayerInput): Uint8Array {
-    this.frameBuf ??= (...a: number[]) => this.raw.input.Frame(...a);
-    return this.frameBuf(...frameArgs(d));
+    return this.gen.input.Frame(...frameArgs(d));
   }
 
   // ------------------------------------------------------------------ messages
-  /** Handle a server message by its original name (`"shot"`, `"hit"`, `"kill"`…); `payload` as the game expects it. */
-  onMessage(name: MessageName | (string & {}), cb: Cb) {
-    let l = this.handlers.get(name);
-    if (!l) this.handlers.set(name, (l = []));
-    l.push(cb);
-  }
+  /** Handle a server message by its `ServerMsg` tag (`"Shot"`, `"Hit"`, `"Kill"`…): the handler gets exactly that variant. */
+  onMessage<T extends ServerMsgTag>(tag: T, cb: (m: ServerMsgOf<T>) => void) { this.gen.onMessage(tag, cb); }
 
-  /** Tell the room something: `honk`, `taunt`, `spectate {s}`, `gull {on}`. */
-  send(name: "honk" | "taunt" | "spectate" | "gull", payload?: any) {
-    const msg = this.raw.msg;
-    switch (name) {
-      case "honk": msg.Honk(); break;
-      case "taunt": msg.Taunt(); break;
-      case "spectate": msg.Spectate({ target: payload?.s ? Number(payload.s) : -1 }); break;
-      case "gull": msg.Gull({ on: !!payload?.on }); break;
-    }
-  }
+  /** Tell the room something: `net.msg.Honk()`, `net.msg.Spectate({ target })`, `net.msg.Gull({ on })`, `net.msg.Taunt()`. */
+  get msg() { return this.gen.msg; }
 
   onDrop(cb: Cb) { this.dropCbs.push(cb); }
   onReconnect(cb: Cb) { this.reconnectCbs.push(cb); }
@@ -359,16 +367,6 @@ export class NetRoom {
     for (const fn of this.afterState) fn();
   }
 
-  private hookMessages() {
-    // `onEnum` decodes against the room's `ServerMsg` schema (`__server_schema`, sent on join), so
-    // every server → client variant arrives as `{ type, ...fields }` with nothing spelled out here.
-    this.raw.onEnum((m: EnumMsg) => {
-      const a = adaptServerMsg(m);
-      if (!a) return;
-      for (const fn of this.handlers.get(a[0]) ?? []) fn(a[1]);
-    });
-  }
-
   /** The host answered commands up to `number` with the state of `tick` (cyg-web's `onCommandAck`). */
   private hookAcks() {
     this.raw.onCommandAck((number: number, tick: number) => {
@@ -414,12 +412,9 @@ export class NetRoom {
   }
 }
 
-const wireNames: Record<string, string> = { yawRate: "yaw_rate", bornMs: "born_ms", lidOff: "lid_off", lidYaw: "lid_yaw" };
-const wireName = (f: string) => wireNames[f] ?? f;
-
 function blank(fields: Field[]): Entity {
   const o: Entity = {};
-  for (const [name, , conv] of fields) o[name] = conv === "b" ? false : conv === "id" || conv === "drv" || name === "name" || name === "winnerName" ? "" : 0;
+  for (const [name, , conv] of fields) o[name] = conv === "b" ? false : conv === "s" || conv === "id" || conv === "drv" ? "" : 0;
   return o;
 }
 

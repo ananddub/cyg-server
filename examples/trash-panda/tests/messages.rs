@@ -1,10 +1,10 @@
 //! The wire messages (server → client and client → server) and the room's handlers for them.
 mod common;
 use common::*;
-use engine_sdk::{Client, CygMessage, RoomContext};
-use trash_panda_room::ids::*;
-use trash_panda_room::msg::*;
-use trash_panda_sim::consts::*;
+use engine_sdk::{Client, CygMessage};
+use trash_panda::state::ids::*;
+use trash_panda::room::msg::*;
+use trash_panda::sim::consts::*;
 
 fn all_server_msgs() -> Vec<ServerMsg> {
     use ServerMsg::*;
@@ -78,7 +78,7 @@ fn client_messages_round_trip_and_unknown_ones_are_dropped() {
 }
 
 fn say(r: &mut Rig, id: i32, m: ClientMsg) {
-    r.room.on_message(&RoomContext, Client::new(id), m);
+    r.room.on_message(Client::new(id), m);
 }
 
 #[test]
@@ -86,7 +86,7 @@ fn honk_is_heard_nearby_and_toggles_the_siren_on_pest_control_and_the_truck() {
     let mut r = Rig::warmup();
     r.join(1);
     r.join(2);
-    r.place(2, r.sim(1).x + 10.0, r.sim(1).z);
+    r.place(2, r.motion(1).x + 10.0, r.motion(1).z);
     r.tick(1);
     r.refresh();
     // on foot: nothing
@@ -97,8 +97,8 @@ fn honk_is_heard_nearby_and_toggles_the_siren_on_pest_control_and_the_truck() {
     r.room.car_mut(pest).unwrap().driver = 1;
     {
         let p = r.room.players.get_mut(&1).unwrap();
-        p.sim.mode = mode::DRIVING;
-        p.sim.veh = pest;
+        p.motion.mode = mode::DRIVING;
+        p.motion.veh = pest;
     }
     say(&mut r, 1, ClientMsg::Honk);
     assert!(r.host.received(2).contains(&ServerMsg::Honk { id: pest }));
@@ -111,7 +111,7 @@ fn honk_is_heard_nearby_and_toggles_the_siren_on_pest_control_and_the_truck() {
     let hatch = r.room.cars.iter().find(|c| c.kind == 0).unwrap().id;
     r.room.car_mut(pest).unwrap().driver = NOBODY;
     r.room.car_mut(hatch).unwrap().driver = 1;
-    r.room.players.get_mut(&1).unwrap().sim.veh = hatch;
+    r.room.players.get_mut(&1).unwrap().motion.veh = hatch;
     say(&mut r, 1, ClientMsg::Honk);
     assert!(!r.room.car(hatch).unwrap().siren);
 }
@@ -121,7 +121,7 @@ fn taunts_are_heard_nearby_rate_limited_and_give_a_hider_away() {
     let mut r = Rig::warmup();
     r.join(1);
     r.join(2);
-    r.place(2, r.sim(1).x + 10.0, r.sim(1).z);
+    r.place(2, r.motion(1).x + 10.0, r.motion(1).z);
     r.tick(1);
     r.refresh();
     say(&mut r, 1, ClientMsg::Taunt);
@@ -133,16 +133,16 @@ fn taunts_are_heard_nearby_rate_limited_and_give_a_hider_away() {
     // from a trash can the can rattles
     {
         let p = r.room.players.get_mut(&1).unwrap();
-        p.sim.mode = mode::HIDDEN;
-        p.sim.veh = 7;
+        p.motion.mode = mode::HIDDEN;
+        p.motion.veh = 7;
     }
     say(&mut r, 1, ClientMsg::Taunt);
     assert!(r.host.received(2).contains(&ServerMsg::Taunt { s: 1, can: 7, manhole: -1 }));
     r.advance(TAUNT_MS + 1.0);
     {
         let p = r.room.players.get_mut(&1).unwrap();
-        p.sim.mode = mode::SEWER;
-        p.sim.lz = 5.0;
+        p.motion.mode = mode::SEWER;
+        p.motion.lz = 5.0;
     }
     say(&mut r, 1, ClientMsg::Taunt);
     assert!(r.host.received(2).contains(&ServerMsg::Taunt { s: 1, can: -1, manhole: 5 }));
@@ -150,7 +150,7 @@ fn taunts_are_heard_nearby_rate_limited_and_give_a_hider_away() {
     for m in [mode::DEAD, mode::KNOCKED, mode::DRIVING] {
         r.advance(TAUNT_MS + 1.0);
         r.host.clear();
-        r.room.players.get_mut(&1).unwrap().sim.mode = m;
+        r.room.players.get_mut(&1).unwrap().motion.mode = m;
         say(&mut r, 1, ClientMsg::Taunt);
         assert!(r.msgs().is_empty(), "mode {m}");
     }
@@ -176,7 +176,7 @@ fn only_those_out_of_the_round_may_toggle_the_gull() {
     say(&mut r, 1, ClientMsg::Gull { on: false });
     assert!(r.room.gulls.watchers.is_empty(), "a raccoon in the round can't fly");
     r.room.roster.get_mut(&1).unwrap().status = player_status::OUT;
-    r.room.players.get_mut(&1).unwrap().sim.mode = mode::DEAD;
+    r.room.players.get_mut(&1).unwrap().motion.mode = mode::DEAD;
     r.advance(5000.0);
     say(&mut r, 1, ClientMsg::Gull { on: false });
     assert!(r.room.gulls.watchers.contains(&1), "chose to watch");
@@ -210,5 +210,5 @@ fn dev_messages_drive_the_debug_hooks() {
     say(&mut r, 1, ClientMsg::DbgHp { hp: 17 });
     assert_eq!(r.room.players[&1].hp, 17);
     say(&mut r, 1, ClientMsg::DbgTp { x: 10.0, z: 20.0, y: 0.0, yaw: 0.0, with_yaw: false });
-    assert_eq!((r.sim(1).x, r.sim(1).z), (10.0, 20.0));
+    assert_eq!((r.motion(1).x, r.motion(1).z), (10.0, 20.0));
 }

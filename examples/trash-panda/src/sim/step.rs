@@ -10,21 +10,23 @@
 
 use smallvec::SmallVec;
 
-use crate::consts::*;
-use crate::hitscan::AIM_Q;
-use crate::town::{circle_obb, Contacts, Pen, Town, BIN_R, XZ};
-use crate::train::*;
+use crate::sim::consts::*;
+use crate::sim::hitscan::AIM_Q;
+use crate::sim::town::{circle_obb, Contacts, Pen, Town, BIN_R, XZ};
+use crate::sim::train::*;
 
 // ---------------------------------------------------------------- shapes
-/// A player's simulated state (the 27 `SIM_FIELDS`).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Player {
+/// A player's simulated state (the 27 `SIM_FIELDS`), and the predicted state: the browser's
+/// `game.predict.wasm` names these fields (`cyg_fields`) and facings (`cyg_angles`) itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, cyg_shared_engine::PredictState)]
+pub struct PlayerMotion {
     pub x: f64,
     pub y: f64,
     pub z: f64,
     pub vx: f64,
     pub vy: f64,
     pub vz: f64,
+    #[predict(angle)]
     pub yaw: f64,
     pub mode: i32,
     pub veh: i32,
@@ -32,6 +34,7 @@ pub struct Player {
     pub ly: f64,
     pub lz: f64,
     /// Facing relative to the platform while riding a roof.
+    #[predict(angle)]
     pub lyaw: f64,
     pub steer: f64,
     pub yaw_rate: f64,
@@ -159,7 +162,7 @@ pub const CRATE_ID: i32 = -2;
 /// What the step reads about the moving world (cars, loot, bins, lamp posts, townsfolk, manholes).
 pub trait WorldView {
     /// Calls `f` for each car within `r` of (x, z), as the acting player saw them.
-    fn cars(&self, x: f64, z: f64, r: f64, f: &mut dyn FnMut(&SeenCar));
+    fn cars(&self, x: f64, z: f64, r: f64, f: &mut impl FnMut(&SeenCar));
     /// A specific car, or `None` when it no longer exists.
     fn car(&self, id: i32) -> Option<SeenCar>;
     /// The type index of car `id`.
@@ -183,7 +186,7 @@ pub trait WorldView {
 pub struct EmptyWorld;
 
 impl WorldView for EmptyWorld {
-    fn cars(&self, _: f64, _: f64, _: f64, _: &mut dyn FnMut(&SeenCar)) {}
+    fn cars(&self, _: f64, _: f64, _: f64, _: &mut impl FnMut(&SeenCar)) {}
     fn car(&self, _: i32) -> Option<SeenCar> {
         None
     }
@@ -287,7 +290,7 @@ pub fn in_pickup_reach(px: f64, py: f64, pz: f64, x: f64, y: f64, z: f64) -> boo
     (px - x).powi(2) + (pz - z).powi(2) <= 1.5 * 1.5 && (py - y).abs() <= 1.6
 }
 
-impl Player {
+impl PlayerMotion {
     /// Round every float field to float32, the precision it travels at.
     pub fn commit_f32(&mut self) {
         let f = |v: f64| f64::from(v as f32);
@@ -307,7 +310,7 @@ impl Player {
     }
 }
 
-pub fn get_ammo(p: &Player, w: i32) -> f64 {
+pub fn get_ammo(p: &PlayerMotion, w: i32) -> f64 {
     match w {
         weapon::PISTOL => f64::from(p.ammo1),
         weapon::SMG => f64::from(p.ammo2),
@@ -317,7 +320,7 @@ pub fn get_ammo(p: &Player, w: i32) -> f64 {
     }
 }
 
-pub fn add_ammo(p: &mut Player, w: i32, n: i32) {
+pub fn add_ammo(p: &mut PlayerMotion, w: i32, n: i32) {
     match w {
         weapon::PISTOL => p.ammo1 = (p.ammo1.saturating_add(n)).clamp(0, 999),
         weapon::SMG => p.ammo2 = (p.ammo2.saturating_add(n)).clamp(0, 999),
@@ -347,7 +350,7 @@ pub fn world_to_local(pl: &CarPose, x: f64, z: f64) -> XZ {
 const NEAR_TRACK: f64 = 12.0;
 
 /// The car whose roof a `Mode::Roof` rider stands on.
-pub fn platform_of(p: &Player, world: &dyn WorldView) -> Option<CarPose> {
+pub fn platform_of(p: &PlayerMotion, world: &impl WorldView) -> Option<CarPose> {
     world.car(p.veh).map(|c| c.pose)
 }
 
@@ -361,7 +364,7 @@ fn freeze_input(cmd: &InputLike) -> InputLike {
 }
 
 /// Advance one player by one input. Returns a bitmask of `EV_*` events.
-pub fn step_player(town: &Town, ctx: &mut SimCtx, p: &mut Player, cmd_in: &InputLike, world: &dyn WorldView) -> u32 {
+pub fn step_player(town: &Town, ctx: &mut SimCtx, p: &mut PlayerMotion, cmd_in: &InputLike, world: &impl WorldView) -> u32 {
     let mut ev = 0u32;
     ctx.picked = -1;
     ctx.thrown = None;
@@ -435,11 +438,11 @@ pub fn step_player(town: &Town, ctx: &mut SimCtx, p: &mut Player, cmd_in: &Input
 }
 
 // ---------------------------------------------------------------- weapons
-fn winding_up(p: &Player, cmd: &InputLike) -> bool {
+fn winding_up(p: &PlayerMotion, cmd: &InputLike) -> bool {
     cmd.nade || (cmd.fire && p.weapon == weapon::GRENADE)
 }
 
-fn step_weapon(ctx: &mut SimCtx, p: &mut Player, cmd: &InputLike) -> u32 {
+fn step_weapon(ctx: &mut SimCtx, p: &mut PlayerMotion, cmd: &InputLike) -> u32 {
     if p.cd > 0 {
         p.cd -= 1;
     }
@@ -504,7 +507,7 @@ fn step_weapon(ctx: &mut SimCtx, p: &mut Player, cmd: &InputLike) -> u32 {
 pub const BLAST_KICK: f64 = 11.0;
 pub const BLAST_LIFT: f64 = 7.0;
 
-fn blast_kick(p: &mut Player, cmd: &InputLike) {
+fn blast_kick(p: &mut PlayerMotion, cmd: &InputLike) {
     let pitch = cmd.pitch / AIM_Q;
     let back = BLAST_KICK * pitch.cos();
     p.vx -= cmd.aim.sin() * back;
@@ -515,12 +518,12 @@ fn blast_kick(p: &mut Player, cmd: &InputLike) {
 }
 
 // ---------------------------------------------------------------- on foot
-fn turn_toward(p: &mut Player, target: f64, max_step: f64) {
+fn turn_toward(p: &mut PlayerMotion, target: f64, max_step: f64) {
     let d = wrap_angle(target - p.yaw);
     p.yaw += clamp(d, -max_step, max_step);
 }
 
-fn turn_local_toward(p: &mut Player, target: f64, max_step: f64) {
+fn turn_local_toward(p: &mut PlayerMotion, target: f64, max_step: f64) {
     let d = wrap_angle(target - p.lyaw);
     p.lyaw += clamp(d, -max_step, max_step);
 }
@@ -535,7 +538,7 @@ fn grabs(control: bool, grounded: bool, y: f64, roof: f64, cmd: &InputLike, n: &
     control && !grounded && roof - y <= CLIMB_REACH && (cmd.mx * n.x + cmd.mz * n.z) / 100.0 < -CLIMB_PUSH
 }
 
-fn step_foot(town: &Town, ctx: &mut SimCtx, p: &mut Player, cmd: &InputLike, world: &dyn WorldView, control: bool) -> u32 {
+fn step_foot(town: &Town, ctx: &mut SimCtx, p: &mut PlayerMotion, cmd: &InputLike, world: &impl WorldView, control: bool) -> u32 {
     let mut ev = 0u32;
     let dt = ctx.dt;
     if control {
@@ -834,7 +837,7 @@ fn step_foot(town: &Town, ctx: &mut SimCtx, p: &mut Player, cmd: &InputLike, wor
 }
 
 /// In the air, pushing into a wall whose top is within reach: grab it and climb up onto a real floor just inside its edge.
-fn ledge_grab(town: &Town, p: &mut Player, cmd: &InputLike, c: &Contacts, reach: f64, push: f64) -> bool {
+fn ledge_grab(town: &Town, p: &mut PlayerMotion, cmd: &InputLike, c: &Contacts, reach: f64, push: f64) -> bool {
     for k in 0..c.n {
         if !c.grab[k] {
             continue;
@@ -884,7 +887,7 @@ fn wall_grip_steps() -> i32 {
 }
 
 /// With the zoomies, running squarely into a wall: stick to it.
-fn wall_grab(p: &mut Player, cmd: &InputLike, c: &Contacts, run_vx: f64, run_vz: f64) -> bool {
+fn wall_grab(p: &mut PlayerMotion, cmd: &InputLike, c: &Contacts, run_vx: f64, run_vz: f64) -> bool {
     let mx = cmd.mx / 100.0;
     let mz = cmd.mz / 100.0;
     let mut best: i32 = -1;
@@ -923,7 +926,7 @@ fn wall_grab(p: &mut Player, cmd: &InputLike, c: &Contacts, run_vx: f64, run_vz:
 }
 
 /// Crawling up a wall into the floating slab over us: onto it, if it's thin and there's room to stand.
-fn slab_hop(town: &Town, p: &mut Player) -> bool {
+fn slab_hop(town: &Town, p: &mut PlayerMotion) -> bool {
     let under = town.ceiling_above(p.x, p.z, p.y + PLAYER_HEIGHT / 2.0);
     let floor = town.ground_height(p.x, p.z, under + 1.0);
     if under == f64::INFINITY || floor <= under {
@@ -949,7 +952,7 @@ fn slab_hop(town: &Town, p: &mut Player) -> bool {
 }
 
 /// Let go of a wall: on foot, in the air, moving at (vx, vy, vz).
-fn off_wall(p: &mut Player, vx: f64, vy: f64, vz: f64) {
+fn off_wall(p: &mut PlayerMotion, vx: f64, vy: f64, vz: f64) {
     p.mode = mode::FOOT;
     p.veh = -1;
     p.vx = vx;
@@ -961,7 +964,7 @@ fn off_wall(p: &mut Player, vx: f64, vy: f64, vz: f64) {
 }
 
 // ---------------------------------------------------------------- crawling on a wall
-fn step_wall(town: &Town, ctx: &SimCtx, p: &mut Player, cmd: &InputLike) -> u32 {
+fn step_wall(town: &Town, ctx: &SimCtx, p: &mut PlayerMotion, cmd: &InputLike) -> u32 {
     let dt = ctx.dt;
     let mut nx = p.lyaw.sin();
     let mut nz = p.lyaw.cos();
@@ -1098,7 +1101,7 @@ fn obb_gap(c: &CarPose, x: f64, z: f64) -> f64 {
     ex.max(0.0).hypot(ez.max(0.0))
 }
 
-fn nearest_car(world: &dyn WorldView, x: f64, z: f64, reach: f64) -> Option<SeenCar> {
+fn nearest_car(world: &impl WorldView, x: f64, z: f64, reach: f64) -> Option<SeenCar> {
     let mut best: Option<SeenCar> = None;
     let mut best_d = f64::INFINITY;
     world.cars(x, z, 6.0, &mut |c| {
@@ -1118,7 +1121,7 @@ fn nearest_car(world: &dyn WorldView, x: f64, z: f64, reach: f64) -> Option<Seen
     best
 }
 
-fn enter_ride(p: &mut Player, m: i32, veh: i32, lx: f64, ly: f64, lz: f64, plat_yaw: f64) {
+fn enter_ride(p: &mut PlayerMotion, m: i32, veh: i32, lx: f64, ly: f64, lz: f64, plat_yaw: f64) {
     p.mode = m;
     p.veh = veh;
     p.lx = lx;
@@ -1143,7 +1146,7 @@ fn over_roof(c: &CarPose, x: f64, z: f64, edge: f64) -> bool {
     (dx * cs - dz * sn).abs() <= c.half_w + edge && (dx * sn + dz * cs).abs() <= c.half_l + edge
 }
 
-fn ride_control(p: &mut Player, cmd: &InputLike, pl_yaw: f64, dt: f64) -> u32 {
+fn ride_control(p: &mut PlayerMotion, cmd: &InputLike, pl_yaw: f64, dt: f64) -> u32 {
     let mut mx = cmd.mx / 100.0;
     let mut mz = cmd.mz / 100.0;
     let settling = p.timer > 0;
@@ -1179,7 +1182,7 @@ fn ride_control(p: &mut Player, cmd: &InputLike, pl_yaw: f64, dt: f64) -> u32 {
 }
 
 /// Leave a platform posed at `pl` (yaw cos `c`, sin `s`): back to world space with its velocity added.
-fn dismount(p: &mut Player, pl: &CarPose, c: f64, s: f64, hop: bool) -> u32 {
+fn dismount(p: &mut PlayerMotion, pl: &CarPose, c: f64, s: f64, hop: bool) -> u32 {
     let wvx = pl.vx + p.vx * c + p.vz * s;
     let wvz = pl.vz - p.vx * s + p.vz * c;
     p.mode = mode::FOOT;
@@ -1198,7 +1201,7 @@ fn dismount(p: &mut Player, pl: &CarPose, c: f64, s: f64, hop: bool) -> u32 {
     EV_FALL_OFF
 }
 
-fn step_riding(ctx: &SimCtx, p: &mut Player, cmd: &InputLike, world: &dyn WorldView) -> u32 {
+fn step_riding(ctx: &SimCtx, p: &mut PlayerMotion, cmd: &InputLike, world: &impl WorldView) -> u32 {
     let dt = ctx.dt;
     let Some(pl) = platform_of(p, world) else {
         p.mode = mode::FOOT;
@@ -1235,7 +1238,7 @@ fn step_riding(ctx: &SimCtx, p: &mut Player, cmd: &InputLike, world: &dyn WorldV
 }
 
 // ---------------------------------------------------------------- riding a train
-fn step_train(ctx: &SimCtx, p: &mut Player, cmd: &InputLike) -> u32 {
+fn step_train(ctx: &SimCtx, p: &mut PlayerMotion, cmd: &InputLike) -> u32 {
     let dt = ctx.dt;
     let Some(veh) = idx(p.veh).filter(|&v| v < TRAIN_SLOTS) else {
         p.mode = mode::FOOT;
@@ -1354,7 +1357,7 @@ fn step_train(ctx: &SimCtx, p: &mut Player, cmd: &InputLike) -> u32 {
 }
 
 // ---------------------------------------------------------------- hiding in a trash can
-fn step_hidden(town: &Town, ctx: &SimCtx, p: &mut Player, cmd: &InputLike) -> u32 {
+fn step_hidden(town: &Town, ctx: &SimCtx, p: &mut PlayerMotion, cmd: &InputLike) -> u32 {
     let Some(b) = idx(p.veh).and_then(|i| town.city.bins.get(i)).copied() else {
         p.mode = mode::FOOT;
         p.veh = -1;
@@ -1378,7 +1381,7 @@ fn step_hidden(town: &Town, ctx: &SimCtx, p: &mut Player, cmd: &InputLike) -> u3
 }
 
 /// Out of trash can `b` over its rim, `edge` m from its middle along (dx, dz), flung that way at `speed` and up at `vy`.
-pub fn leave_bin(p: &mut Player, b: &crate::town::BinSpot, dx: f64, dz: f64, speed: f64, vy: f64, edge: f64) {
+pub fn leave_bin(p: &mut PlayerMotion, b: &crate::sim::town::BinSpot, dx: f64, dz: f64, speed: f64, vy: f64, edge: f64) {
     p.mode = mode::FOOT;
     p.veh = -1;
     p.x = b.x + dx * edge;
@@ -1399,11 +1402,11 @@ pub fn air_left(stench: i32) -> f64 {
     (f64::from(SEWER_AIR) - f64::from(stench)) / (f64::from(SEWER_AIR_REFILL) * TICK_RATE)
 }
 /// Breath enough for a dive.
-pub fn can_dive(p: &Player) -> bool {
+pub fn can_dive(p: &PlayerMotion) -> bool {
     p.stench <= SEWER_AIR - ticks(SEWER_AIR_MIN_S) * SEWER_AIR_REFILL
 }
 
-fn into_sewer(town: &Town, ctx: &mut SimCtx, p: &mut Player, i: usize) -> u32 {
+fn into_sewer(town: &Town, ctx: &mut SimCtx, p: &mut PlayerMotion, i: usize) -> u32 {
     let Some(m) = town.sewer.manholes.get(i) else { return 0 };
     p.mode = mode::SEWER;
     p.veh = m.edge as i32;
@@ -1424,7 +1427,7 @@ fn into_sewer(town: &Town, ctx: &mut SimCtx, p: &mut Player, i: usize) -> u32 {
     EV_SEWER
 }
 
-fn climb_out(ctx: &mut SimCtx, p: &mut Player, m: &crate::sewer::ManholeSpot, i: f64, mx: f64, mz: f64) -> u32 {
+fn climb_out(ctx: &mut SimCtx, p: &mut PlayerMotion, m: &crate::sim::sewer::ManholeSpot, i: f64, mx: f64, mz: f64) -> u32 {
     let toward = if mx * mx + mz * mz > 0.09 { mx.atan2(mz) } else { p.yaw };
     p.mode = mode::FOOT;
     p.veh = -1;
@@ -1467,8 +1470,8 @@ fn next_manhole(town: &Town, edge: usize, s: f64, dir: f64) -> i32 {
     -1
 }
 
-fn step_sewer(town: &Town, ctx: &mut SimCtx, p: &mut Player, cmd: &InputLike) -> u32 {
-    use crate::geom::LinePoint;
+fn step_sewer(town: &Town, ctx: &mut SimCtx, p: &mut PlayerMotion, cmd: &InputLike) -> u32 {
+    use crate::sim::geom::LinePoint;
     let dt = ctx.dt;
     let roads = &town.city.roads.edges;
     let manholes = &town.sewer.manholes;
@@ -1481,7 +1484,7 @@ fn step_sewer(town: &Town, ctx: &mut SimCtx, p: &mut Player, cmd: &InputLike) ->
         _ => true,
     };
     if lost {
-        let fallback = here.unwrap_or(crate::sewer::ManholeSpot { x: p.x, z: p.z, edge: 0, s: 0.0, yaw: 0.0 });
+        let fallback = here.unwrap_or(crate::sim::sewer::ManholeSpot { x: p.x, z: p.z, edge: 0, s: 0.0, yaw: 0.0 });
         let lzv = p.lz;
         return climb_out(ctx, p, &fallback, lzv, 0.0, 0.0);
     }
@@ -1515,7 +1518,7 @@ fn step_sewer(town: &Town, ctx: &mut SimCtx, p: &mut Player, cmd: &InputLike) ->
             return climb_out(ctx, p, &here, lzv, mx, mz);
         }
         if stick && along.abs() > 0.15 {
-            v = crate::consts::js_sign(along) * 2.0;
+            v = crate::sim::consts::js_sign(along) * 2.0;
         }
     }
     if v != 0.0 {
@@ -1609,14 +1612,14 @@ fn step_sewer(town: &Town, ctx: &mut SimCtx, p: &mut Player, cmd: &InputLike) ->
     p.vz = 0.0;
     p.grounded = true;
     if p.vx != 0.0 {
-        let sg = crate::consts::js_sign(p.vx);
+        let sg = crate::sim::consts::js_sign(p.vx);
         turn_toward(p, (pipe.dx * sg).atan2(pipe.dz * sg), 12.0 * dt);
     }
     ev
 }
 
 // ---------------------------------------------------------------- a seagull
-fn step_gull(town: &Town, ctx: &mut SimCtx, p: &mut Player, cmd: &InputLike, world: &dyn WorldView) -> u32 {
+fn step_gull(town: &Town, ctx: &mut SimCtx, p: &mut PlayerMotion, cmd: &InputLike, world: &impl WorldView) -> u32 {
     let dt = ctx.dt;
     let mut ev = 0u32;
     if p.cd > 0 {
@@ -1789,7 +1792,7 @@ pub fn wheel_angle(steer: f64, vf: f64, vl: f64, yaw_rate: f64, axle: f64) -> f6
     let mut d = steer * steer_lock(vf);
     if vf > 1.0 {
         let tail = (vl - yaw_rate * axle).atan2(vf);
-        let past = (tail.abs() - CAR_COUNTER_FROM).max(0.0) * crate::consts::js_sign(tail);
+        let past = (tail.abs() - CAR_COUNTER_FROM).max(0.0) * crate::sim::consts::js_sign(tail);
         d += CAR_COUNTER * past * ((vf - 1.0) / 4.0).min(1.0);
     }
     clamp(d, -CAR_STEER_MAX, CAR_STEER_MAX)
@@ -1801,7 +1804,7 @@ fn tyre(w: f64, u: f64, limit: f64) -> f64 {
     (if w > 0.0 { -limit } else { limit }) * if s <= 1.0 { c } else { CAR_TYRE_TAIL + (1.0 - CAR_TYRE_TAIL) * c }
 }
 
-fn step_driving(town: &Town, ctx: &mut SimCtx, p: &mut Player, cmd: &InputLike, world: &dyn WorldView) -> u32 {
+fn step_driving(town: &Town, ctx: &mut SimCtx, p: &mut PlayerMotion, cmd: &InputLike, world: &impl WorldView) -> u32 {
     let mut ev = 0u32;
     let ty = CAR_TYPES.get(world.car_kind(p.veh)).copied().unwrap_or(CAR_TYPES[0]);
     if cmd.use_ {
@@ -2065,7 +2068,7 @@ fn step_driving(town: &Town, ctx: &mut SimCtx, p: &mut Player, cmd: &InputLike, 
 }
 
 /// A driven car hit something (`n` points away from it) with its circle `arm` m ahead of its middle.
-fn bounce(p: &mut Player, mut nx: f64, mut nz: f64, restitution: f64, arm: f64, k2: f64) -> bool {
+fn bounce(p: &mut PlayerMotion, mut nx: f64, mut nz: f64, restitution: f64, arm: f64, k2: f64) -> bool {
     let nl = nx.hypot(nz);
     if nl < 1e-6 {
         return false;
@@ -2087,7 +2090,7 @@ fn bounce(p: &mut Player, mut nx: f64, mut nz: f64, restitution: f64, arm: f64, 
 }
 
 /// The `car_light` bits of a car its driver just stepped with `cmd`.
-pub fn car_lights(p: &Player, cmd: &InputLike) -> i32 {
+pub fn car_lights(p: &PlayerMotion, cmd: &InputLike) -> i32 {
     if p.mode != mode::DRIVING {
         return 0;
     }
@@ -2096,7 +2099,7 @@ pub fn car_lights(p: &Player, cmd: &InputLike) -> i32 {
     (if brake { car_light::BRAKE } else { 0 }) | (if cmd.throttle < 0.0 && !brake { car_light::REVERSE } else { 0 }) | (if cmd.jump { car_light::HANDBRAKE } else { 0 })
 }
 
-fn exit_car(p: &mut Player, half_w: f64) -> u32 {
+fn exit_car(p: &mut PlayerMotion, half_w: f64) -> u32 {
     let lx = p.yaw.cos();
     let lz = -p.yaw.sin();
     p.mode = mode::FOOT;
@@ -2195,7 +2198,7 @@ pub fn coast_car(town: &Town, car: &mut CoastPose, kind: usize, body: &mut Coast
     let airborne = car.y > 0.01 || body.vy > 0.0;
     if !airborne {
         let drag = 4.0 * dt;
-        vf = if vf.abs() <= drag { 0.0 } else { vf - crate::consts::js_sign(vf) * drag };
+        vf = if vf.abs() <= drag { 0.0 } else { vf - crate::sim::consts::js_sign(vf) * drag };
         vl *= (1.0 - 5.0 * dt).max(0.0);
         body.yaw_rate *= (1.0 - 4.0 * dt).max(0.0);
     } else {
@@ -2286,7 +2289,7 @@ const RELEASE_AHEAD: f64 = 0.6;
 const BOUNCE_CARRY: f64 = 1.4;
 
 /// Launch state of a stink bomb thrown toward `aim`, wound up to `power` (0..1).
-pub fn grenade_launch(p: &Player, aim: f64, power: f64) -> GrenadeLike {
+pub fn grenade_launch(p: &PlayerMotion, aim: f64, power: f64) -> GrenadeLike {
     let dx = aim.sin();
     let dz = aim.cos();
     let k = clamp(power, 0.0, 1.0);

@@ -1,7 +1,7 @@
 //! Trains are NOT networked: a pure function of the room clock (port of `train.ts`).
 //! The predicted step evaluates them at the input's reckon stamp, the server at the very same stamp.
 
-use crate::consts::*;
+use crate::sim::consts::*;
 
 pub const RAIL_HALF: f64 = 132.0;
 pub const RAIL_RADIUS: f64 = 18.0;
@@ -218,4 +218,60 @@ pub fn train_eta(s: f64, time_ms: f64, margin: f64) -> f64 {
         best = best.min((TRACK_LENGTH - d) / TRAIN_SPEED);
     }
     best
+}
+
+/// Largest correction (ms) one input's reckon stamp takes towards its measured time.
+pub const STAMP_SLEW_MS: f64 = 1.0;
+/// A measured time further than this (ms) from the running stamp is a clock jump, not jitter: resync.
+pub const STAMP_RESYNC_MS: f64 = 150.0;
+
+/// The reckon stamp of the next input of one player: `prev` (the last stamp, `None` for the first)
+/// plus one tick, nudged at most `STAMP_SLEW_MS` towards `measured` (when the input arrived / was issued).
+///
+/// Trains move 11 m/s, so stamping each input with its raw arrival time puts the train a few
+/// decimetres off per ms of network jitter, differently on the client and the server — a rider or
+/// a raccoon pressed against a car then gets shoved back and forth by every correction. A stamp that
+/// advances one even tick per input is jitter-free on both sides (the client runs the same filter on
+/// its own issue time), and still follows the real clock.
+pub fn smooth_stamp(prev: Option<f64>, measured: f64) -> f64 {
+    let Some(prev) = prev else { return measured.floor() };
+    let expected = prev + 1000.0 / TICK_RATE;
+    let diff = measured - expected;
+    if diff.abs() > STAMP_RESYNC_MS {
+        return measured.floor();
+    }
+    (expected + diff.clamp(-STAMP_SLEW_MS, STAMP_SLEW_MS)).floor()
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    use super::*;
+
+    #[test]
+    fn jitter_free_and_even() {
+        // arrivals jittering ±12 ms around a 33.3 ms cadence: stamps advance ~33 ms each, never back
+        let mut prev = None;
+        let mut last = 0.0;
+        for n in 0..300 {
+            let j = ((n * 7919) % 25) as f64 - 12.0;
+            let s = smooth_stamp(prev, 10_000.0 + n as f64 * 1000.0 / TICK_RATE + j);
+            if n > 0 {
+                let d = s - last;
+                assert!((32.0..=35.0).contains(&d), "step {d}");
+            }
+            last = s;
+            prev = Some(s);
+        }
+    }
+
+    #[test]
+    fn follows_clock_and_resyncs() {
+        let mut prev = Some(1000.0);
+        // a persistent 5 ms offset is closed within a few steps
+        for n in 1..40 {
+            prev = Some(smooth_stamp(prev, 1005.0 + n as f64 * 1000.0 / TICK_RATE));
+        }
+        assert!((prev.unwrap() - (1005.0 + 39.0 * 1000.0 / TICK_RATE)).abs() <= 1.0);
+        assert_eq!(smooth_stamp(prev, 90_000.4), 90_000.0);
+    }
 }

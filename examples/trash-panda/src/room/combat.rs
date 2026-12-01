@@ -6,17 +6,18 @@
 //! `rewind_record_pose` every tick). Only what the shooter's client was sent (their `StateView`)
 //! can be hit: a gun outreaches the interest radius, so someone in range may not be on screen.
 
+use crate::room::host::Host;
 use engine_sdk::Client;
-use trash_panda_sim::consts::*;
-use trash_panda_sim::hitscan::*;
-use trash_panda_sim::sim::{wrap_angle, RunOver};
-use trash_panda_sim::town::{circle_obb, Pen, BIN_R};
-use trash_panda_sim::train::{train_car_pose, CarPose};
+use crate::sim::consts::*;
+use crate::sim::hitscan::*;
+use crate::sim::step::{wrap_angle, RunOver};
+use crate::sim::town::{circle_obb, Pen, BIN_R};
+use crate::sim::train::{train_car_pose, CarPose};
 
-use crate::game::TownRoom;
-use crate::ids::*;
-use crate::model::*;
-use crate::msg::ServerMsg;
+use crate::room::game::TownRoom;
+use crate::state::ids::*;
+use crate::state::model::*;
+use crate::room::msg::ServerMsg;
 
 #[derive(Debug, Clone, Copy)]
 enum Target {
@@ -44,7 +45,7 @@ impl TownRoom {
     /// hit), and hiders inside their trash can (the can does).
     fn seen_player(&self, q: i32, shooter: i32) -> Option<(f64, f64, f64)> {
         let p = self.players.get(&q)?;
-        let s = &p.sim;
+        let s = &p.motion;
         match s.mode {
             mode::DRIVING | mode::HIDDEN | mode::SEWER => None,
             // (riders' world x/z are kept fresh by their own steps: the recorded position is where they were)
@@ -56,7 +57,7 @@ impl TownRoom {
     /// (`eye`: over the raccoon's back) the crosshair's line over its head.
     pub fn fire(&mut self, sid: i32, aim: f64, pitch: f64, eye: bool, time: f64, tick: u32) {
         let Some(p) = self.players.get(&sid) else { return };
-        let s = p.sim;
+        let s = p.motion;
         if s.weapon == weapon::FISTS {
             return self.melee(sid, aim, time, tick);
         }
@@ -71,12 +72,12 @@ impl TownRoom {
         let mut targets: Vec<ShotTarget> = Vec::new();
         let mut what: Vec<Target> = Vec::new();
         for (&qsid, q) in &self.players {
-            if qsid == sid || q.sim.mode == mode::DEAD || !self.sees(sid, qsid) {
+            if qsid == sid || q.motion.mode == mode::DEAD || !self.sees(sid, qsid) {
                 continue;
             }
             // (a gull is a small target up in the air: a hit shoos it)
             let Some(pos) = self.seen_player(qsid, sid) else { continue };
-            if q.sim.mode == mode::GULL {
+            if q.motion.mode == mode::GULL {
                 targets.push(gull_target(pos.0, pos.1, pos.2));
                 what.push(Target::Gull(qsid));
                 continue;
@@ -145,9 +146,9 @@ impl TownRoom {
                             self.knock(q, ux * 1.8 * nf, 3.0 + 0.5 * nf, uz * 1.8 * nf, ticks(0.8));
                         }
                     } else if let Some(qp) = self.players.get_mut(&q) {
-                        if qp.sim.mode == mode::FOOT {
-                            qp.sim.vx += ux * w.knockback;
-                            qp.sim.vz += uz * w.knockback;
+                        if qp.motion.mode == mode::FOOT {
+                            qp.motion.vx += ux * w.knockback;
+                            qp.motion.vz += uz * w.knockback;
                         }
                     }
                 }
@@ -175,7 +176,7 @@ impl TownRoom {
     /// Fists: a short cone in front of the puncher, also lag compensated.
     fn melee(&mut self, sid: i32, aim: f64, time: f64, tick: u32) {
         let Some(p) = self.players.get(&sid) else { return };
-        let s = p.sim;
+        let s = p.motion;
         let (dx, dz) = (aim.sin(), aim.cos());
         let mut hit = false;
         // (r: the radius of what's in front, from its middle)
@@ -189,7 +190,7 @@ impl TownRoom {
         let ids: Vec<i32> = self.players.keys().copied().collect();
         for q in ids {
             let Some(qp) = self.players.get(&q) else { continue };
-            if q == sid || qp.sim.mode == mode::DEAD || qp.sim.mode == mode::DRIVING {
+            if q == sid || qp.motion.mode == mode::DEAD || qp.motion.mode == mode::DRIVING {
                 continue;
             }
             let Some(pos) = self.seen_player(q, sid) else { continue };
@@ -197,7 +198,7 @@ impl TownRoom {
                 continue;
             }
             // a gull swatted out of the air (a low one: it hovers over a paw's reach of the street)
-            if qp.sim.mode == mode::GULL {
+            if qp.motion.mode == mode::GULL {
                 if pos.1 - s.y > 2.2 || pos.1 < s.y - 0.5 {
                     continue;
                 }
@@ -205,7 +206,7 @@ impl TownRoom {
                 self.gulls_shoo(q, sid, dx, dz);
                 continue;
             }
-            if (qp.sim.y - s.y).abs() > 1.2 {
+            if (qp.motion.y - s.y).abs() > 1.2 {
                 continue;
             }
             hit = true;
@@ -245,11 +246,11 @@ impl TownRoom {
     /// last, within a few seconds.
     pub fn damage_player(&mut self, qsid: i32, dmg: f64, attacker: Option<i32>, cause: &str, car_kind: i32) {
         let Some(q) = self.players.get(&qsid) else { return };
-        if q.sim.mode == mode::DEAD || !self.can_hurt(qsid) {
+        if q.motion.mode == mode::DEAD || !self.can_hurt(qsid) {
             return;
         }
         // hurt in a trash can by something the can doesn't stop (the fumes): out you hop
-        if q.sim.mode == mode::HIDDEN {
+        if q.motion.mode == mode::HIDDEN {
             self.bins_eject(qsid, 0.0, 0.0, false);
         }
         if let Some(a) = attacker {
@@ -262,8 +263,8 @@ impl TownRoom {
         if q.hp > 0 {
             return;
         }
-        q.sim.vy = q.sim.vy.max(6.0);
-        q.sim.grounded = false;
+        q.motion.vy = q.motion.vy.max(6.0);
+        q.motion.grounded = false;
         let vname = q.name.clone();
         let credit = match attacker {
             Some(a) if a != qsid => a,
@@ -301,14 +302,14 @@ impl TownRoom {
         let Some(q) = self.players.get(&sid) else { return };
         // (nothing to knock: a body, a gull, or someone in a trash can or down the sewer that the shooter
         // saw still out, a moment ago: they take the hurt, not the shove)
-        let m = q.sim.mode;
+        let m = q.motion.mode;
         if m == mode::DEAD || m == mode::GULL || m == mode::HIDDEN || m == mode::SEWER {
             return;
         }
         if m == mode::DRIVING {
             self.release_car(sid);
         }
-        let q = &mut self.players.get_mut(&sid).unwrap().sim;
+        let q = &mut self.players.get_mut(&sid).unwrap().motion;
         // riders: their world x/z are kept fresh by the shared step, so they fly from where they stood
         q.mode = mode::KNOCKED;
         q.veh = -1;
@@ -339,7 +340,7 @@ impl TownRoom {
         let ids: Vec<i32> = self.players.keys().copied().collect();
         for qsid in ids {
             let Some(q) = self.players.get(&qsid) else { continue };
-            let s = q.sim;
+            let s = q.motion;
             // (whoever hides in a trash can is behind its walls: the can takes the blast, below; down the
             // sewer, the street over them does, but a stink bomb by a manhole gasses them out)
             if s.mode == mode::DEAD || s.mode == mode::HIDDEN || s.mode == mode::SEWER {
@@ -359,7 +360,7 @@ impl TownRoom {
             if s.mode == mode::DRIVING {
                 let has_car = self.car(s.veh).is_some();
                 self.damage_car(s.veh, 130.0 * f, owner);
-                let q = &mut self.players.get_mut(&qsid).unwrap().sim;
+                let q = &mut self.players.get_mut(&qsid).unwrap().motion;
                 q.vy = 4.0 + 6.0 * f;
                 q.vx += (dx / hl) * 9.0 * f;
                 q.vz += (dz / hl) * 9.0 * f;
@@ -442,7 +443,7 @@ impl TownRoom {
         car.y = car.y.max(0.05);
         let (cx, cz, cyaw, owner) = (car.x, car.z, car.yaw, car.last_hit_by);
         if driver != NOBODY && driver != NPC_DRIVER {
-            let driving = self.players.get(&driver).is_some_and(|p| p.sim.mode == mode::DRIVING && p.sim.veh == id);
+            let driving = self.players.get(&driver).is_some_and(|p| p.motion.mode == mode::DRIVING && p.motion.veh == id);
             if driving {
                 self.knock(driver, cyaw.cos() * 6.0, 9.0, -cyaw.sin() * 6.0, ticks(1.5));
                 self.damage_player(driver, 70.0, if owner != NOBODY { Some(owner) } else { None }, "Car bomb", -1);
@@ -502,7 +503,7 @@ impl TownRoom {
             let feet: Vec<i32> = self.players.keys().copied().collect();
             for qsid in feet {
                 let q = &self.players[&qsid];
-                let s = q.sim;
+                let s = q.motion;
                 if (s.x - cx).powi(2) + (s.z - cz).powi(2) >= reach_q || qsid == cdriver {
                     continue;
                 }
@@ -570,7 +571,7 @@ impl TownRoom {
 
         // trains vs everything the server owns (players are handled in the shared step)
         let mut t = CarPose::default();
-        for slot in 0..trash_panda_sim::train::TRAIN_SLOTS {
+        for slot in 0..crate::sim::train::TRAIN_SLOTS {
             train_car_pose(slot, now, &mut t);
             for ci in 0..ncars {
                 let car = &self.cars[ci];
@@ -602,7 +603,7 @@ impl TownRoom {
                 }
                 let (cid, cx, cz, cvx, cvz) = (car.id, car.x, car.z, car.vx, car.vz);
                 // anyone surfing on its roof goes flying too
-                let riders: Vec<i32> = self.players.iter().filter(|(_, q)| q.sim.mode == mode::ROOF && q.sim.veh == cid).map(|(k, _)| *k).collect();
+                let riders: Vec<i32> = self.players.iter().filter(|(_, q)| q.motion.mode == mode::ROOF && q.motion.veh == cid).map(|(k, _)| *k).collect();
                 for r in riders {
                     self.knock(r, cvx * 0.8, 11.0, cvz * 0.8, ticks(1.6));
                 }
@@ -699,7 +700,7 @@ impl TownRoom {
     }
 
     pub fn player_driving(&self, car: &CarRt) -> bool {
-        car.driver != NOBODY && car.driver != NPC_DRIVER && self.players.get(&car.driver).is_some_and(|p| p.sim.mode == mode::DRIVING && p.sim.veh == car.id)
+        car.driver != NOBODY && car.driver != NPC_DRIVER && self.players.get(&car.driver).is_some_and(|p| p.motion.mode == mode::DRIVING && p.motion.veh == car.id)
     }
 
     fn kick_car(&mut self, i: usize, dvx: f64, dvz: f64) {

@@ -11,10 +11,10 @@ use std::cell::Cell;
 use serde::Deserialize;
 use smallvec::SmallVec;
 
-use crate::consts::{CAR_CLEAR, MAP_HALF, PLAYER_HEIGHT, STEP_UP};
+use crate::sim::consts::{CAR_CLEAR, MAP_HALF, PLAYER_HEIGHT, STEP_UP};
 
 /// The baked town.
-pub const CITY_JSON: &str = include_str!("../data/city.json");
+pub const CITY_JSON: &str = include_str!("data/city.json");
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct XZ {
@@ -162,7 +162,7 @@ pub struct RoadNode {
 pub struct RoadEdge {
     pub a: usize,
     pub b: usize,
-    pub pts: Vec<crate::geom::P2>,
+    pub pts: Vec<crate::sim::geom::P2>,
     pub cum: Vec<f64>,
     pub len: f64,
     pub half: f64,
@@ -238,8 +238,8 @@ pub struct Town {
     ramp_seen: Vec<Cell<u32>>,
     box_stamp: Cell<u32>,
     ramp_stamp: Cell<u32>,
-    pub sewer: crate::sewer::Sewer,
-    pub lanes: Vec<crate::lanes::Lane>,
+    pub sewer: crate::sim::sewer::Sewer,
+    pub lanes: Vec<crate::sim::lanes::Lane>,
 }
 
 // The `Cell`s are dedupe stamps for the spatial hash: a panic mid-query leaves them merely stale.
@@ -484,12 +484,12 @@ impl Town {
             pole_grid,
             box_stamp: Cell::new(0),
             ramp_stamp: Cell::new(0),
-            sewer: crate::sewer::Sewer::default(),
+            sewer: crate::sim::sewer::Sewer::default(),
             lanes: Vec::new(),
             city,
         };
-        t.sewer = crate::sewer::build_sewer(&t);
-        t.lanes = crate::lanes::build_lanes(&t.city.roads);
+        t.sewer = crate::sim::sewer::build_sewer(&t);
+        t.lanes = crate::sim::lanes::build_lanes(&t.city.roads);
         t
     }
 
@@ -1410,12 +1410,12 @@ pub fn circle_obb(px: f64, pz: f64, r: f64, cx: f64, cz: f64, yaw: f64, hw: f64,
             let ex = hw - lx.abs();
             let ez = hl - lz.abs();
             if ex < ez {
-                nx = if crate::consts::js_sign(lx) == 0.0 { 1.0 } else { crate::consts::js_sign(lx) };
+                nx = if crate::sim::consts::js_sign(lx) == 0.0 { 1.0 } else { crate::sim::consts::js_sign(lx) };
                 nz = 0.0;
                 depth = ex + r;
             } else {
                 nx = 0.0;
-                nz = if crate::consts::js_sign(lz) == 0.0 { 1.0 } else { crate::consts::js_sign(lz) };
+                nz = if crate::sim::consts::js_sign(lz) == 0.0 { 1.0 } else { crate::sim::consts::js_sign(lz) };
                 depth = ez + r;
             }
         }

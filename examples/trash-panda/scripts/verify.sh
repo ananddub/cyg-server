@@ -2,14 +2,13 @@
 # One-shot verification for examples/trash-panda: build everything, then typecheck, bundle, E2E + load.
 set -eu
 cd "$(dirname "$0")/../../.."
-echo "== build wasm guests + server =="
-cargo build -p trash-panda-room -p trash-panda-predict --target wasm32-unknown-unknown --release
-cargo build -p cyg-server
-echo "== sim / room tests =="
-cargo test -p trash-panda-sim -p trash-panda-room
+echo "== cyg build (game.wasm + game.predict.wasm) + server =="
+cargo build -p cyg -p cyg-server
+echo "== crate tests =="
+cargo test -p trash-panda
 cd examples/trash-panda/client
 [ -d node_modules ] || npm ci
-sh scripts/build-predict.sh
+sh scripts/build-wasm.sh
 echo "== client: tsc + vite build =="
 npm run build
 echo "== client: E2E (real server) =="

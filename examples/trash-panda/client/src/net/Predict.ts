@@ -4,7 +4,7 @@
  *
  *  - `value()` / `readAt()`: remote entities at the render time (`room.sample`, angle-aware, with
  *    `room.reckon` past the newest sample); our own player is the reconciler's.
- *  - `reconciler()`: our player stepped with the SAME Rust step the server runs (`trash_panda_predict.wasm`
+ *  - `reconciler()`: our player stepped with the SAME Rust step the server runs (`game.predict.wasm`
  *    through `room.predictWasm`), once per sent `Cmd::Frame` (numbered commands); each state patch
  *    resets to the server's fields, replays the commands it hasn't acknowledged, and eases the
  *    visible difference away.
@@ -14,6 +14,9 @@
  *
  * Plain TypeScript with no DOM; the step is the wasm the game hands in.
  */
+import { smoothStamp } from "../shared/train.js";
+import { PoseSmoother, OFFSET_MS, type PoseSmootherOptions } from "../../../../../sdk/client/web/smooth.js";
+import { camel } from "./PredictWasm.ts";
 import { INTERP_DELAY_MS, type InputHandle, type NetRoom } from "./CygNet.ts";
 import type { GameState, PlayerInput } from "../shared/schema.ts";
 
@@ -195,23 +198,20 @@ export interface StepInfo<S, I> {
   predict<T>(channel: EventChannel<T>, data: T): void;
 }
 
-/** Shortest signed arc, radians. */
-function wrapPi(a: number): number {
-  a = (a + Math.PI) % (2 * Math.PI);
-  if (a < 0) a += 2 * Math.PI;
-  return a - Math.PI;
-}
-
 export interface ReconcilerOptions<S, I> {
   input: InputHandle;
-  /** `trash_panda_predict.wasm`: bytes, a compiled module, or a URL to fetch. */
+  /** `game.predict.wasm`: bytes, a compiled module, or a URL to fetch. */
   wasm: BufferSource | WebAssembly.Module | string;
   /** The wire id of our own player entity. */
   entityId: number;
-  /** The game's names of the wasm's fields, in `cyg_fields` order (the wire's are `wireFields`). */
-  fields: readonly (keyof S & string)[];
-  wireFields: readonly string[];
-  /** `fields`' per-field rules (angles). */
+  /**
+   * The game's names of the wasm's fields, in `cyg_fields` order. Omitted: the module's own names
+   * (`#[derive(PredictState)]`), camelCased (`yaw_rate` -> `yawRate`); its `#[predict(angle)]`
+   * fields reconcile the short way round with no rules listed here.
+   */
+  fields?: readonly (keyof S & string)[];
+  /** The wire names of `fields` (needs `fields`), and `rules` their per-field rules: both normally read from the module. */
+  wireFields?: readonly string[];
   rules?: Record<string, unknown>;
   /** The frozen world each command is stepped in (and replayed in, whatever has moved since). */
   world: (ctx: { seq: number; tick?: number; serverTime: number }) => object;
@@ -219,54 +219,77 @@ export interface ReconcilerOptions<S, I> {
   onStep?: (info: StepInfo<S, I>) => void;
   /** How long the visible difference of a correction takes to ease away, ms. */
   smoothMs?: number;
+  /** The drawn pose: which channels are smoothed, which are facings, what snaps the follower (see `PoseSmoother`). */
+  pose?: Partial<PoseSmootherOptions>;
+  /** `false`: draw the plain extrapolated prediction, no follower. */
+  smooth?: boolean;
   warnOnDivergence?: number;
 }
+
+const DEFAULT_POSE: PoseSmootherOptions = { channels: ["x", "y", "z", "yaw"], angles: ["yaw"] };
 
 /**
  * Our player predicted with the Rust step in WASM (`room.predictWasm`): each sent `Cmd::Frame` is
  * stepped at once; every state patch resets the prediction to the server's fields, replays the
  * commands it hasn't acknowledged (each in the world it was issued in), and the visible difference
- * is eased away here. `state` is the raw prediction (what the game's logic reads), `display(field)`
- * what is drawn.
+ * is eased away by the `PoseSmoother`. `state` is the raw prediction (what the game's logic reads),
+ * `display(field)` what is drawn.
  */
 export class Reconciler<S extends object, I> {
   state: S;
   drift = { ema: 0, peak: 0 };
   lastCorrectionMag = 0;
-  /** Visible offset (m) the display still owes the last correction. */
-  readonly off = { x: 0, y: 0, z: 0 };
   /** Corrections applied (a server patch moved the prediction), for tests and the debug panel. */
   corrections = 0;
   private pred: any = null;
+  /** The last input's smoothed reckon stamp (see `smoothStamp`). */
+  lastStamp: number | null = null;
   private hooks: Array<() => void> = [];
   private disposed = false;
   private readonly net: NetRoom;
   private readonly self: S;
   private readonly opts: ReconcilerOptions<S, I>;
-  private vals = new Float32Array(0);
-  /** Sub-tick position (0..1) between `prevP` and `curP`, set once per frame by `Predict.tick`. */
-  private alpha = 1;
-  private prevP = { x: 0, y: 0, z: 0, yaw: 0 };
-  private curP = { x: 0, y: 0, z: 0, yaw: 0 };
+  /** The drawn pose: prev/cur samples, owed offset and the follower. */
+  readonly pose: PoseSmoother;
+  /** The game's field names in slot order, and where the position channels sit in them. */
+  private names: string[] = [];
+  private posIdx: number[] = [];
   private stepping = false;
 
   private constructor(net: NetRoom, self: S, opts: ReconcilerOptions<S, I>) {
     this.net = net;
     this.self = self;
     this.opts = opts;
-    this.state = this.blank();
+    this.pose = new PoseSmoother({
+      ...DEFAULT_POSE,
+      ...opts.pose,
+      offsetMs: opts.smoothMs ?? OFFSET_MS,
+      smooth: opts.smooth ?? true,
+    });
+    this.state = {} as S;
   }
+
+  /** Visible offset (m) the display still owes the last correction. */
+  get off() { return this.pose.off as { x: number; y: number; z: number }; }
 
   /** Load the wasm, bind it to our entity and route the input through it. */
   static async create<S extends object, I>(net: NetRoom, self: S, opts: ReconcilerOptions<S, I>): Promise<Reconciler<S, I>> {
     const r = new Reconciler<S, I>(net, self, opts);
-    const fields = opts.rules ?? Object.fromEntries(opts.wireFields.map((f) => [f, true]));
+    const explicit = opts.rules ?? (opts.wireFields ? Object.fromEntries(opts.wireFields.map((f) => [f, true])) : undefined);
     r.pred = await net.raw.predictWasm(opts.entityId, opts.wasm, {
-      fields,
-      world: (ctx: { seq: number; tick?: number; serverTime?: number }) =>
-        // the server reads the input when it gets there: half a round trip on
-        opts.world({ seq: ctx.seq, tick: ctx.tick, serverTime: (ctx.serverTime ?? net.clock.serverNow()) + net.clock.rtt() / 2 }),
+      ...(explicit ? { fields: explicit } : {}),
+      world: (ctx: { seq: number; tick?: number; serverTime?: number }) => {
+        // the server reads the input when it gets there: half a round trip on, and (as the server
+        // does) even one tick per input, so the trains stand where it will put them
+        const measured = (ctx.serverTime ?? net.clock.serverNow()) + net.clock.rtt() / 2;
+        r.lastStamp = smoothStamp(r.lastStamp, measured, net.tickRate);
+        return opts.world({ seq: ctx.seq, tick: ctx.tick, serverTime: r.lastStamp });
+      },
     });
+    r.names = [...(opts.fields ?? (r.pred.fields as string[]).map(camel))];
+    r.posIdx = r.pose.position.map((k) => r.names.indexOf(k));
+    if (r.posIdx.some((i) => i < 0)) throw new Error(`predicted fields ${r.names.join(",")} lack a position channel of ${r.pose.position.join(",")}`);
+    r.state = r.blank();
     opts.input.transport = (bytes, cmd) => r.command(bytes, cmd as unknown as I);
     r.hooks = [() => r.reconcile(), () => r.reconcile()];
     net.afterState.push(r.hooks[0]);
@@ -278,34 +301,24 @@ export class Reconciler<S extends object, I> {
 
   private blank(): S {
     const o: any = {};
-    for (const f of this.opts.fields) o[f] = 0;
+    for (const f of this.names) o[f] = 0;
     return o as S;
   }
 
-  /** The raw prediction into `state`; what a correction owes the display goes to `off`. Returns the correction (m). */
+  /** The raw prediction into `state`; what a correction owes the display goes to the pose. Returns the correction (m). */
   private refresh(): number {
     // `view` rebuilds from the server's newest answer first. With the correction still in it (kept
     // while no time passes) minus the bare prediction (everything faded at once) it is the owed part.
     const shown: Float32Array = this.pred.view(0, 1);
     const raw: Float32Array = this.pred.view(1e6, 1);
     if (raw.length === 0) return 0;
-    const fs = this.opts.fields;
     const s: any = this.state;
-    const dx = shown[0] - raw[0], dy = shown[1] - raw[1], dz = shown[2] - raw[2];
-    const o = { ...this.curP };
-    for (let i = 0; i < fs.length; i++) s[fs[i]] = fs[i] === "grounded" ? raw[i] !== 0 : raw[i];
-    this.readPose(this.curP);
-    // a rebuild (not a step) moves the whole prediction: carry the previous sample with it so the lerp stays smooth
-    if (!this.stepping) {
-      this.prevP.x += this.curP.x - o.x; this.prevP.y += this.curP.y - o.y; this.prevP.z += this.curP.z - o.z;
-      this.prevP.yaw += wrapPi(this.curP.yaw - o.yaw);
-    }
-    const mag = Math.hypot(dx, dy, dz);
-    if (mag === 0) return 0;
+    const delta = this.posIdx.map((i) => shown[i] - raw[i]);
+    for (let i = 0; i < this.names.length; i++) s[this.names[i]] = this.names[i] === "grounded" ? raw[i] !== 0 : raw[i];
+    // a rebuild (not a step) moves the whole prediction: the pose carries its previous sample with it
+    this.pose.rebuild(s, this.stepping);
     // what the screen shows must not jump: owe the difference and ease it away (a teleport-sized one just snaps)
-    if (mag < 4) { this.off.x += dx; this.off.y += dy; this.off.z += dz; }
-    else this.off.x = this.off.y = this.off.z = 0;
-    return mag;
+    return this.pose.owe(delta);
   }
 
   /** A state patch landed: the prediction was rebuilt on the server's player. */
@@ -323,12 +336,12 @@ export class Reconciler<S extends object, I> {
     // (settle any pending rebuild first, so the step's own effect is all that differs)
     this.refresh();
     const prev = this.copy();
-    const before = { ...this.curP };
+    const before = { ...this.pose.cur };
     const n: number | undefined = this.pred.command(bytes);
     if (n === undefined) return undefined;
     this.stepping = true;
     try { this.refresh(); } finally { this.stepping = false; }
-    this.prevP = before;
+    this.pose.commit(before);
     const reckonTime = this.net.clock.serverNow() + this.net.clock.rtt() / 2;
     this.opts.onStep?.({
       tick: n, reckonTime, cmd, prev, next: this.state,
@@ -350,39 +363,26 @@ export class Reconciler<S extends object, I> {
 
   /** A server-side teleport (respawn, round start): predict from there, don't glide. */
   reset() {
-    this.off.x = this.off.y = this.off.z = 0;
+    this.pose.clearOwed();
     this.lastCorrectionMag = 0;
     this.refresh();
-    this.off.x = this.off.y = this.off.z = 0;
-    this.prevP = { ...this.curP };
-  }
-
-  private readPose(out: { x: number; y: number; z: number; yaw: number }) {
-    const s: any = this.state;
-    out.x = s.x ?? 0; out.y = s.y ?? 0; out.z = s.z ?? 0; out.yaw = s.yaw ?? 0;
+    this.pose.snap();
   }
 
   /** Fraction of a simulation step elapsed since the last one (`acc / step`). */
-  setAlpha(a: number) { this.alpha = a < 0 ? 0 : a > 1 ? 1 : a; }
+  setAlpha(a: number) { this.pose.setAlpha(a); }
 
   /** Ease the owed offset away (once per frame). */
-  decay(dtMs: number) {
-    const k = Math.exp(-dtMs / (this.opts.smoothMs ?? 60));
-    this.off.x *= k; this.off.y *= k; this.off.z *= k;
-  }
+  decay(dtMs: number) { this.pose.decay(dtMs); }
 
-  /** The drawn value of `field`: the predicted state, plus what a correction still owes. */
+  /**
+   * The drawn value of `field`, plus what a correction still owes. The target is the raw prediction
+   * carried on by the elapsed part of a step, chased by one critically-damped follower
+   * (`FOLLOW_MS`); y never goes under the raw floor, facings take the short way across the seam, a
+   * mode/veh change or a teleport-sized step snaps. See `PoseSmoother`.
+   */
   display(field: string): number {
-    const v = (this.state as any)[field] as number;
-    const a = this.alpha, p = this.prevP, c = this.curP;
-    // sub-tick: draw between the last two predicted steps (not across a teleport-sized jump)
-    if (a < 1 && Math.hypot(c.x - p.x, c.y - p.y, c.z - p.z) < 4) {
-      if (field === "x") return p.x + (c.x - p.x) * a + this.off.x;
-      if (field === "y") return p.y + (c.y - p.y) * a + this.off.y;
-      if (field === "z") return p.z + (c.z - p.z) * a + this.off.z;
-    }
-    if (field === "yaw" && a < 1) return p.yaw + wrapPi(c.yaw - p.yaw) * a;
-    return field === "x" ? v + this.off.x : field === "y" ? v + this.off.y : field === "z" ? v + this.off.z : v;
+    return this.pose.display(field, (this.state as any)[field] as number);
   }
 
   /** Commands the server hasn't acknowledged yet. */
@@ -394,7 +394,16 @@ export class Reconciler<S extends object, I> {
 }
 
 // ------------------------------------------------------------------------ Predict
-export interface PredictOptions { name?: string; delay?: number }
+export interface PredictOptions {
+  name?: string;
+  delay?: number;
+  /**
+   * Ease remote poses with the output springs (`SMOOTH_MS`) when drawing them (default). `false` is the
+   * plain interpolation the server's lag-compensation rewind reconstructs: what the shared step must
+   * collide against (the original's second `phys` Predict without `smoothMs`).
+   */
+  smooth?: boolean;
+}
 
 export class Predict {
   private readonly events: EventChannel<any>[] = [];
@@ -403,11 +412,15 @@ export class Predict {
   private last = 0;
   private acc = 0;
   private readonly delay: number;
+  private readonly smooth: boolean;
+  /** The render time of the frame being drawn: every read of one frame sees the same instant. */
+  private frameTime: number | undefined;
 
   readonly net: NetRoom;
   constructor(net: NetRoom, opts: PredictOptions = {}) {
     this.net = net;
     this.delay = opts.delay ?? INTERP_DELAY_MS;
+    this.smooth = opts.smooth ?? true;
     net.afterState.push(() => { for (const c of this.events) c.settle(net.ack.number); });
     net.onReconnect(() => { for (const c of this.events) c.clear(); for (const s of this.spawnLists) s.clearPending(); });
   }
@@ -415,9 +428,12 @@ export class Predict {
   /** `entity.field` as drawn: the reconciler's for our own player, else sampled at the render time. */
   value(entity: any, field: string): number {
     if (this.recon && entity === (this.recon as any).selfRef) return this.recon.display(field);
-    const v = this.net.sampleAt(entity, field);
+    const v = this.net.sampleAt(entity, field, this.frameTime, this.smooth);
     return v === undefined ? entity[field] : v;
   }
+
+  /** Fix the render time (server ms) every `value()` of this frame samples at; `undefined` reads the clock per call. */
+  setFrameTime(t: number | undefined) { this.frameTime = t; }
 
   /** Pose of `entity` at server time `time`: sampled inside its history, dead-reckoned past it. */
   readAt<O extends Record<string, number>>(entity: any, fields: readonly string[], time: number, out: O): O {

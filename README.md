@@ -2,6 +2,17 @@
 
 Authoritative, single-binary multiplayer game server & shared client SDK written in Rust + Core WebAssembly.
 
+## Four transports, one API
+
+One `connect("cyg://host/room?via=...")` call; the room and client code never change.
+
+| Transport | Best for | Browser | Notes |
+|---|---|---|---|
+| **WebRTC** DataChannels | Browser play, NAT traversal (ICE/STUN/TURN) | Yes | Unordered, DTLS encrypted |
+| **QUIC** | Native clients, multiplexed streams | Native | No head-of-line blocking |
+| **UDP** | Lowest overhead, bare-metal servers (C-ABI) | Native | 8-byte frame header, ARQ, optional ChaCha20-Poly1305 |
+| **WebSocket** | Universal firewall fallback | Yes | Works behind proxies, ordered |
+
 ## Workspace Architecture
 
 ```text
@@ -200,6 +211,8 @@ cargo run --release -- \
   --log-level info
 ```
 
+> **WebRTC behind NAT (cloud VMs, Azure, Docker, reverse proxies)**: when the server's public IP is not on a local NIC (e.g. public `172.198.56.113` mapped to private `172.16.0.4`), announce it in ICE host candidates with `--public-ip 172.198.56.113` or `[control] public_ip = "172.198.56.113"` (the flag wins). The answer then carries both the local and the public candidate on the UDP port; unset keeps local-only behaviour. The UDP port must be forwarded/opened to the host.
+
 > **Optional Subsystems (`FeaturesConfig`)**: Expensive host subsystems (`spatial_2d`, `spatial_3d`, `physics_2d`, `physics_3d`, `nav_2d`, `rewind`) are **disabled (`false`) by default** so rooms pay zero memory/CPU cost unless enabled in `GameConfig.features`.
 
 > **Lag compensation** needs `[features] rewind = true`. The room records positions every tick (`this.ctx.rewind.record`) and asks what a shooter's ray hit (`this.ctx.rewind.raycast`, see Shooting under Client SDKs) or where a target was for them (`this.ctx.rewind.sampleForClient`). The server goes back by the shooter's round trip plus their view delay:
@@ -298,21 +311,24 @@ Use the `incremental` runtime. `stub` never frees memory, so a room using it run
 
 ### 3. Write Game Rooms in Rust (`engine-sdk`)
 
-Write authoritative Core WASM rooms (`wasm32-unknown-unknown`) with Colyseus-style `#[game_room]` attributes, `#[derive(StateSync, AutoSync)]`, `StateView`, `Private<T>`, `CygMessage`, and `CygInput`:
+Write authoritative Core WASM rooms (`wasm32-unknown-unknown`) with Colyseus-style `#[cyg::room]` hook attributes, `#[derive(StateSync, AutoSync)]`, `StateView`, `Private<T>`, `CygMessage`, and `CygInput`:
 
 ```rust
 use engine_sdk::{
-    game_room, AutoSync, Client, CygInput, CygMessage, GameRoom, JoinOptions, Private,
+    self as cyg, AutoSync, Client, CygInput, CygMessage, JoinOptions, Private,
     RoomContext, StateSync, StateView,
 };
 
+// `default = "unreliable"` makes every field unreliable unless marked `#[sync(reliable)]`
+// (omit it and fields are reliable unless marked `#[sync(unreliable)]`): mark the minority.
 #[derive(StateSync, Default)]
+#[sync(default = "unreliable")]
 struct Player {
-    #[sync(unreliable)]
     x: f32,
-    #[sync(unreliable)]
     y: f32,
+    #[sync(reliable)]
     hp: i32,
+    #[sync(reliable)]
     name: String,
     #[sync(view)]
     secret_role: String,     // only sent to clients granted via StateView
@@ -329,6 +345,12 @@ enum PlayerInput {
     Move { dx: f32, dy: f32 },
 }
 
+#[derive(CygMessage)]
+enum ClientMsg {
+    Taunt,
+    Spectate { target: i32 },
+}
+
 #[derive(AutoSync, Default)]
 struct ArenaRoom {
     #[sync]
@@ -337,33 +359,56 @@ struct ArenaRoom {
     view: StateView,
 }
 
-#[game_room(filter_by = ["map"], sort_by = ["clients:desc"], max_clients = 4)]
-impl GameRoom for ArenaRoom {
-    fn on_create(&mut self, ctx: &RoomContext) {
+// `input` / `msg` / `options` are inferred from the `#[on_step]` / `#[on_message]` / `#[on_join]` signatures
+// (explicit `input = ..`, `msg = ..`, `options = ..` still override). The server enum is announced lazily:
+// the first `client.send(&ServerEvent)` / `broadcast_bin` sends `__server_schema` first, and again after a
+// reconnect, so `server_msg = ..` is optional.
+#[cyg::room(filter_by = ["map"], sort_by = ["clients:desc"], max_clients = 4)]
+impl ArenaRoom {
+    #[on_create]
+    fn create(&mut self, ctx: &RoomContext) { // `&RoomContext` is optional: take it only when you use it
         ctx.set_metadata(r#"{"map":"desert"}"#);
     }
 
-    fn on_join(&mut self, _ctx: &RoomContext, client: Client, options: JoinOptions) {
+    #[on_join]
+    fn joined(&mut self, client: Client, options: JoinOptions) {
         let mut p = Player { hp: 100, name: options.get("name").unwrap_or_default(), ..Default::default() };
         p.secret_hand.set(client.id(), 7);
         self.view.allow(client, client.id());
         self.players.insert(client.id(), p);
     }
 
-    fn on_command(&mut self, ctx: &RoomContext, client: Client, _seq: u32, cmd: &[u8]) {
-        if let Some(PlayerInput::Move { dx, .. }) = PlayerInput::decode(cmd) {
-            if let Some(p) = self.players.get_mut(&client.id()) {
-                p.x += dx;
-                ctx.emit(&ServerEvent::Moved { id: client.id(), x: p.x });
-            }
+    /// Typed client message: already decoded, no byte slicing.
+    #[on_message]
+    fn message(&mut self, ctx: &RoomContext, client: Client, msg: ClientMsg) {
+        match msg {
+            ClientMsg::Taunt => ctx.emit(&ServerEvent::Moved { id: client.id(), x: 0.0 }),
+            ClientMsg::Spectate { .. } => {}
         }
     }
+
+    /// The player step: the macro decodes each input frame via `CygInput` (`input = PlayerInput`) and hands over
+    /// the typed value: no raw bytes, no manual frames. `number` is always a real `u32`: the SDK resolves frames that
+    /// arrive without a command number to the client's last number + 1 (forgotten on leave/drop), so there is no sentinel to check.
+    #[on_step]
+    fn step(&mut self, ctx: &RoomContext, client: Client, seq: u32, input: &PlayerInput) {
+        let PlayerInput::Move { dx, .. } = *input else { return };
+        if let Some(p) = self.players.get_mut(&client.id()) {
+            p.x += dx;
+            ctx.emit(&ServerEvent::Moved { id: client.id(), x: p.x });
+        }
+    }
+
+    #[on_tick]
+    fn tick(&mut self) { /* fixed-step simulation (`dt: f32` / `tick: i32` optional) */ }
 }
 ```
 
+> `#[derive(CygMessage)]` / `#[derive(CygInput)]` enums are byte-synced as `[variant_u8][fields_LE]` (fields little-endian, `Vec<T>` as a `u16` count then elements), so Rust and the generated TypeScript agree without a hand-written codec. `#[game_room]` on `impl GameRoom for ...` still works; `#[cyg::room]` (an alias of `engine_sdk::room`) is the inherent-impl form with per-hook attributes (`#[on_create]`, `#[on_join]`, `#[on_leave]`, `#[on_message]`, `#[on_step]`, `#[on_tick]`, `#[on_drop]`, `#[on_reconnect]`, ...). Hook parameters are classified by shape and may be dropped when unused: `&RoomContext` everywhere, `tick: i32` / `dt: f32` on `#[on_tick]` and the pure `#[on_step]`, `consented: bool` on `#[on_leave]` (the order stays; `Client`, `number: u32` of a typed `#[on_step]`, and payload params are required). Anything else is a `compile_error!` naming the expected signature.
+
 - **Code-defined matchmaking (`#[game_room]`):** `filter_by`, `sort_by`, and `max_clients` are exported directly from the WASM module and merged by `engine-server` without duplicating them in `config.toml` (`config.toml` remains an optional override).
 - **Runtime room controls (`RoomContext`):** `ctx.set_metadata(...)`, `ctx.set_metadata_typed(&val)`, `ctx.set_private(bool)`, `ctx.set_unlisted(bool)`, `ctx.lock()`, `ctx.unlock()`, `ctx.set_max_clients(n)`.
-- **TypeScript codegen:** `engine_sdk::write_dts::<ServerEvent, PlayerInput>(path)` generates `.d.ts` definitions for client events and inputs.
+- **TypeScript codegen:** `engine_sdk::write_dts::<ServerEvent, PlayerInput>(path)` generates `.d.ts` definitions for client events and inputs. `cyg build` / `cyg dev` go further: with `[cli] ts_out = "client/src/net/cyg.gen.ts"` in `cyg.toml` they emit a whole typed client from the compiled room's schemas: entity interfaces and wire→client field tables, the `ServerMsg` union with `room.onMessage(tag, handler)`, typed `room.input.<Variant>(…)` / `room.msg.<Variant>(…)` and `connect<Room>Room(url, opts)`. See [`crates/cyg/README.md`](crates/cyg/README.md).
 
 ---
 
@@ -557,6 +602,8 @@ The client core reports only what changed (`cyg_client_track_changes`, `cyg_clie
 
 **Server time.** Every synced state payload ends with the server tick and clock it is from, and the core estimates the server clock from pings that the server answers with its time ([clock.rs](crates/cyg-client/src/clock.rs)). In the web SDK read `room.serverTime`, `room.clockRoundTrip` and `room.stateTime` (`{ tick, serverTime }`), all in milliseconds; `room.serverTime - room.stateTime.serverTime` is the age of the newest state. The native transports do the same inside `poll_net` (`server_time_now`, C: `cyg_client_server_time_now`, `cyg_client_state_time`); an SDK with its own transport calls `cyg_client_set_time` before feeding packets and sends the frames of `cyg_client_clock_ping`. The clock counts from server start, is sampled in a short burst after joining and then every 2 s, never runs backwards for small corrections, and is off by half of any difference between the two directions of the link. A quiet room sends no state, so `stateTime` stands still. The host closes every `TAG_STATE` frame a Rust guest sends (`sync*`, `sync_to`, `AutoSync`, per-client views) with the tick and time, so `onTimedState((serverMs, inputSeq, payload) => ...)` fires for each stamped frame (`inputSeq` = last acknowledged command, `0` if none) and interpolation uses the server's own timestamps. A room whose `sync*` bytes are not an op-stream (opaque `sync_typed` payloads) calls `ctx.net().set_state_stamp(false)` to send them untouched. Ping nonces `0xC1000000`-`0xC1FFFFFF` are reserved for the clock.
 
+For WASM rooms, `ctx.clock_ms()` reads the server's monotonic clock in milliseconds from `on_create` onward. Rooms created later share the same time origin as client clock estimates and state timestamps.
+
 **Interpolation.** Ask for the numbers to smooth once, then sample them every frame:
 
 ```js
@@ -568,7 +615,7 @@ for (const player of room.state.players.values()) {
 }
 ```
 
-`renderTime` is the server time of the newest state that should have arrived, less `delay`. A value is blended between the two updates around that time, in a straight line, or with `{ curved: true }` along a curve that stays between them (C: `cyg_client_set_interpolation_curve`). A field the server left out of newer state is at rest; one whose update is merely late carries on for up to `extrapolate` ms and then returns. `snap` shows a jump larger than it at once. The state itself (`player.x`) stays exact. Only numeric schema fields are smoothed, not numbers held directly in a map or array, or custom timed payloads. Smooth remote objects; the player's own character belongs to prediction. The client reports `delay` to the server, which adds it to that player's lag compensation. Native: `interpolate`, `set_interpolation`, `render_time_now`, `sample_f32` (C: `cyg_client_interpolate`, `cyg_client_sample`, ...).
+`renderTime` (like `serverTime`) runs on a monotonic sub-millisecond local clock (`performance.now()`, exposed as `nowMs()` in `cyg-web`), so it advances smoothly at any frame rate. It is the server time of the newest state that should have arrived, less `delay`. A value is blended between the two updates around that time, in a straight line, or with `{ curved: true }` along a curve that stays between them (C: `cyg_client_set_interpolation_curve`). A field the server left out of newer state is at rest; one whose update is merely late carries on for up to `extrapolate` ms and then returns. `snap` shows a jump larger than it at once. The state itself (`player.x`) stays exact. Only numeric schema fields are smoothed, not numbers held directly in a map or array, or custom timed payloads. Smooth remote objects; the player's own character belongs to prediction. The client reports `delay` to the server, which adds it to that player's lag compensation. Native: `interpolate`, `set_interpolation`, `render_time_now`, `sample_f32` (C: `cyg_client_interpolate`, `cyg_client_sample`, ...).
 
 **Player commands.** For movement and shooting, send numbered commands, one per client tick at the server's tick rate (`tick_rate`, 60 by default), also while the player does nothing:
 
@@ -585,7 +632,7 @@ onCommand(client: Client, command: Reader, number: u32): void {
 }
 ```
 
-Each frame repeats up to 6 unacknowledged commands, so losing 5 frames in a row costs nothing. The server queues each player's commands (a 32-command jitter buffer), runs them in order and once each, normally one a tick and up to 4 to catch up; over time a player never runs more than one a tick, however fast they send, so excess commands are dropped. After the state of a tick it tells the player the last number processed; `room.pendingCommands` are those not yet reflected. Inside `onCommand`, lag compensation also goes back over the time the command waited in the queue. `sendCommand` returns `undefined` while reconnecting. If no later command goes out to repeat them, unanswered commands are sent again after 100 ms or 1.25 round trips (C hosts with their own transport: `cyg_client_resend_commands`). `room.tickRate` is the server's rate, once seated (native: `tick_rate`). Rust rooms implement `on_command` (default: `on_input`). Native: `send_command_net` (C: `cyg_client_send_command`). Keep fields used for prediction reliable (the default). Command frames have their own limit of `2 × tick_rate + 60` a second, outside `max_messages_per_second`.
+Each frame repeats up to 6 unacknowledged commands, so losing 5 frames in a row costs nothing. The server queues each player's commands (a 32-command jitter buffer), runs them in order and once each (a number that arrives late is waited for up to 3 ticks instead of being skipped), normally one a tick and up to 4 to catch up; over time a player never runs more than one a tick, however fast they send, so excess commands are dropped. After the state of a tick it tells the player the last number processed; `room.pendingCommands` are those the prediction's server values do not include yet (unacknowledged, or acknowledged but the state of their tick has not arrived). Inside `onCommand`, lag compensation also goes back over the time the command waited in the queue. `sendCommand` returns `undefined` while reconnecting. If no later command goes out to repeat them, unanswered commands are sent again after 100 ms or 1.25 round trips (C hosts with their own transport: `cyg_client_resend_commands`). `room.tickRate` is the server's rate, once seated (native: `tick_rate`). Rust rooms implement `on_command` (default: `on_input`). Native: `send_command_net` (C: `cyg_client_send_command`). Keep fields used for prediction reliable (the default). Command frames have their own limit of `2 × tick_rate + 60` a second, outside `max_messages_per_second`.
 
 **Prediction.** Give the room's movement rule to the client, so the player's own entity moves at once:
 
@@ -601,7 +648,7 @@ self.command(new Uint8Array([buttons, aim]));   // instead of room.sendCommand
 const { x, y } = self.view();                   // self.state is the exact value
 ```
 
-When the server acknowledges commands, the client takes its values, applies the unacknowledged commands again and eases in any difference at `smoothing` per second (a difference above `snap` shows at once). `step` must depend only on the listed fields and the command, as the room does: anything else that affects movement (velocity, a jump timer) has to be a synced field in the list, and the fields must be reliable (the default). Up to 32 numbers of one entity. The view changes once per client tick; at higher frame rates pass `betweenTicks: true` to draw the way from the last prediction to the new one, up to a tick later (native: `prediction_view_between`). Native Rust: `predict`, `send_predicted_command_net`, `predicted_view`; C: `cyg_client_predict` and the replay steps described in [ffi/predict.rs](crates/cyg-client/src/ffi/predict.rs). The older `predictInput` / `stepVisual` linear prediction is separate.
+The acknowledgement `(number, tick)` names the tick whose state includes the commands up to `number`, so the client takes the predicted fields from exactly that tick's state (recorded when its frame arrives, whatever order ack and state arrive in) and applies the later commands again. A state frame is never applied over a newer tick's value of the same field (late or reordered unreliable frames are dropped per field), and when the frame of an acknowledged tick is lost the commands simply stay in the replay until a later tick answers, so jitter and loss cannot step the prediction back. A tick whose frame never comes (a player standing still or against a wall changes nothing, so no frame is sent) is answered after max(100 ms, 1.5 round trips) by the newest state before it. Unstamped state (`set_state_stamp(false)`) has no ticks to match: the state at hand is taken at the acknowledgement. The client eases in any difference and eases in any difference at `smoothing` per second (a difference above `snap` shows at once). `step` must depend only on the listed fields and the command, as the room does: anything else that affects movement (velocity, a jump timer) has to be a synced field in the list, and the fields must be reliable (the default). Up to 32 numbers of one entity. The view changes once per client tick; at higher frame rates pass `betweenTicks: true` to draw the way from the last prediction to the new one, up to a tick later (native: `prediction_view_between`). Native Rust: `predict`, `send_predicted_command_net`, `predicted_view`; C: `cyg_client_predict` and the replay steps described in [ffi/predict.rs](crates/cyg-client/src/ffi/predict.rs). The older `predictInput` / `stepVisual` linear prediction is separate.
 
 **Shooting (lag-compensated hits).** With `[features] rewind = true`, give each target hit shapes, record where it is every tick, and cast the shooter's ray inside `onCommand`. The server tests it against every target where that shooter saw it:
 
@@ -732,21 +779,22 @@ Also: `create`, `join`, `joinById`, `getAvailableRooms`, `consumeSeatReservation
 - **Shared Rust Simulation (`cyg-shared-engine`):** Write `SimStep` / `Body2D` / `Body3D` / `FixedTimestep` / `reconcile` once in Rust for both `engine-sdk` servers and native/WASM clients, and optionally export a browser-ready prediction step. Typed form (recommended):
 
   ```rust
-  #[derive(Default)]
-  struct Hero { x: f32, y: f32 }
-  predict_state!(Hero { x, y });            // JS: predictWasm(id, ["x", "y"], url) — same order
+  #[derive(Default, PredictState)]          // scalars: f32, f64, ints, bool (each rides one f32 slot)
+  struct Hero { x: f32, y: f32, #[predict(angle)] yaw: f32 }
+  // The module exports its own field names (`cyg_fields`) and facings (`cyg_angles`), so JS needs no list:
+  //   const pred = await room.predictWasm(id, "/game.predict.wasm");   // pred.fields: ["x", "y", "yaw"]
+  // Derive it on the struct the server already syncs / simulates (e.g. `StateSync` + `PredictState`): no f32 mirror.
 
-  struct Input { dx: f32 }
-  impl PredictInput for Input {             // decode the bytes sent via pred.command(bytes)
-      fn decode(cmd: &[u8]) -> Option<Self> {
-          Some(Self { dx: f32::from_le_bytes(cmd.get(..4)?.try_into().ok()?) })
-      }
-  }
+  #[derive(PredictInput, CygInput)]         // the same enum the room decodes: [variant_u8][fields_LE], no manual byte slicing
+  enum Input { Move { dx: f32 } }
 
-  fn step(hero: &mut Hero, input: &Input) { hero.x += input.dx; }
-  export_predict_step!(Hero, Input, step);  // undecodable commands are skipped
+  #[predict_step]
+  fn step(hero: &mut Hero, input: &Input) { let Input::Move { dx } = *input; hero.x += dx; }
   ```
-  The raw form `export_predict_step!(step)` with `fn step(&mut [f32], &[u8], i32)` still works.
+  `#[predict_step(events = path::to::fn)]` (a `fn() -> Vec<u8>`) also exports `cyg_predict_events_ptr/len` for one-way events a step set off beyond its fields, so user code needs no raw `extern "C"`.
+  Undecodable commands are skipped. Prefer this over hand-written `PredictInput::decode(&[u8])`.
+  The raw form `export_predict_step!(step)` with `fn step(&mut [f32], &[u8], i32)` still works (then name the fields in JS: `predictWasm(id, ["x", "y"], url)`).
+  **Drawing the predicted entity:** `@cyg/client/smooth` exports `PoseSmoother`, the critically-damped follower (`FOLLOW_MS` = 30) with short-way angle wrapping (`wrapPi`), a never-under-the-floor channel, teleport / frame-change snapping, the eased server correction (`owe`/`decay`) and a `smooth: false` mode. `sdk/client/web` is the publishable `@cyg/client` package (`package.json` `exports`: `.` → `pkg/cyg_web.js` + types, `./smooth`, `./cyg_web_bg.wasm`; `npm run build` regenerates `pkg/`).
 - **World-aware prediction.** A step may take a third parameter, a read-only `&World` the client freezes with each input (server time, a start gate, cars, pickups). It is never sent; every rollback replays the command with the same bytes:
 
   ```rust
@@ -771,6 +819,7 @@ Also: `create`, `join`, `joinById`, `getAvailableRooms`, `consumeSeatReservation
   The module exports `cyg_world_buf`, `cyg_world_schema_*` and `cyg_predict_step_world` next to the usual exports; a bad object (missing field, list over `max`, > 4 KiB) throws before anything is sent, and `worldVersion` catches a stale `.wasm`.
 - **Lists in messages.** `#[derive(CygMessage)]` and `#[derive(CygInput)]` fields may be `Vec<T>` (scalar, `Vec2`/`Vec3`, `String`): a `u16` count then the elements (`defineMessage` type `"vec:u32"`, TypeScript `number[]`).
 - **cyg-web parity.** The wasm-bindgen `Room` has the `cyg.js` netcode surface: `interpolate({ yaw: { angle: "radians", snap } }, { delay, extrapolate, curved })`, `reckon`, `spawnPredict`/`confirmSpawn`/`spawnPos`/`spawnServerId`/`spawnCount`, `predictEvent`/`confirmEvent`/`rejectEvent`/`hasPredictedEvent`, and nested `MapSchema`/`ArraySchema` access through `entity.collection(field)` / `entity.get(field)` / `state.collection(id)` (`CollectionView`: `kind`, `size`, `keys()`, `get()`, `has()`, `entries()`, `values()`).
+- **`@cyg/client`** ([sdk/client/web/package.json](sdk/client/web/package.json)): the publishable package of the above (`import init, { Client } from "@cyg/client"`, `import { PoseSmoother } from "@cyg/client/smooth"`).
 - **Web / Browser (Legacy):** [sdk/client/web/cyg.js](sdk/client/web/cyg.js) + `cyg_client.wasm` (TypeScript types in [cyg.d.ts](sdk/client/web/cyg.d.ts)).
 - **C# (Unity / Godot):** Use [sdk/client/csharp/NativeMethods.g.cs](sdk/client/csharp/NativeMethods.g.cs) paired with the compiled `cyg-client` native shared library (`.so` / `.dll`).
 

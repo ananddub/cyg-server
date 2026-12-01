@@ -199,3 +199,22 @@ export function trainEta(s: number, timeMs: number, margin = 6): number {
   }
   return best;
 }
+
+/** Largest correction (ms) one input's reckon stamp takes towards its measured time (= `STAMP_SLEW_MS` in sim/src/train.rs). */
+export const STAMP_SLEW_MS = 1;
+/** A measured time further than this (ms) from the running stamp is a clock jump: resync. */
+export const STAMP_RESYNC_MS = 150;
+
+/**
+ * The reckon stamp of a player's next input: the last one plus a tick, nudged at most
+ * `STAMP_SLEW_MS` towards `measured`. Mirrors `smooth_stamp` in sim/src/train.rs, which the server
+ * runs on each input's arrival: a raw clock reading jitters by the network / frame timing, and a train
+ * moves 11 m/s, so unsmoothed stamps made a raccoon pressed against a car shake with every correction.
+ */
+export function smoothStamp(prev: number | null, measured: number, tickRate: number): number {
+  if (prev === null) return Math.floor(measured);
+  const expected = prev + 1000 / tickRate;
+  const diff = measured - expected;
+  if (Math.abs(diff) > STAMP_RESYNC_MS) return Math.floor(measured);
+  return Math.floor(expected + Math.max(-STAMP_SLEW_MS, Math.min(STAMP_SLEW_MS, diff)));
+}

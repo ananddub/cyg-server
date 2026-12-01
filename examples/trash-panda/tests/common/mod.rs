@@ -2,12 +2,12 @@
 #![allow(dead_code)]
 
 use engine_sdk::{Client, Vec3};
-use trash_panda_room::host::MockHost;
-use trash_panda_room::ids::*;
-use trash_panda_room::msg::ServerMsg;
-use trash_panda_room::TownRoom;
-use trash_panda_sim::consts::*;
-use trash_panda_sim::sim::InputLike;
+use trash_panda::room::host::MockHost;
+use trash_panda::state::ids::*;
+use trash_panda::room::msg::ServerMsg;
+use trash_panda::room::TownRoom;
+use trash_panda::sim::consts::*;
+use trash_panda::sim::step::InputLike;
 
 pub const DT: f64 = 1.0 / TICK_RATE;
 pub const TICK_MS: f64 = 1000.0 / TICK_RATE;
@@ -18,9 +18,16 @@ pub struct Rig {
 }
 
 impl Rig {
+    /// One raw wire frame, decoded by `CygInput` and stepped exactly as the `#[cyg::room]` macro does.
+    pub fn frame(&mut self, sid: i32, number: u32, payload: &[u8]) {
+        if let Some(cmd) = <trash_panda::sim::predict::Cmd as engine_sdk::CygInput>::decode_input(payload) {
+            self.room.step_input(Client::new(sid), number, &cmd);
+        }
+    }
+
     pub fn new() -> Rig {
         let host = MockHost::new();
-        let room = TownRoom::new(Box::new(host.clone()));
+        let room = TownRoom::new(host.clone());
         Rig { room, host }
     }
 
@@ -63,15 +70,15 @@ impl Rig {
     /// Put player `id` at (x, z) on foot, standing still (a test hook, not a game move).
     pub fn place(&mut self, id: i32, x: f64, z: f64) {
         let p = self.room.players.get_mut(&id).unwrap();
-        p.sim.x = x;
-        p.sim.z = z;
-        p.sim.y = 0.0;
-        p.sim.vx = 0.0;
-        p.sim.vy = 0.0;
-        p.sim.vz = 0.0;
-        p.sim.mode = mode::FOOT;
-        p.sim.grounded = true;
-        p.sim.veh = -1;
+        p.motion.x = x;
+        p.motion.z = z;
+        p.motion.y = 0.0;
+        p.motion.vx = 0.0;
+        p.motion.vy = 0.0;
+        p.motion.vz = 0.0;
+        p.motion.mode = mode::FOOT;
+        p.motion.grounded = true;
+        p.motion.veh = -1;
     }
 
     /// After a test teleported things about: who sees what, what is synced, and what the lag compensation remembers.
@@ -85,8 +92,8 @@ impl Rig {
         self.host.clear();
     }
 
-    pub fn sim(&self, id: i32) -> trash_panda_sim::sim::Player {
-        self.room.players[&id].sim
+    pub fn motion(&self, id: i32) -> trash_panda::sim::step::PlayerMotion {
+        self.room.players[&id].motion
     }
 
     pub fn msgs(&self) -> Vec<ServerMsg> {

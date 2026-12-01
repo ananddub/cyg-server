@@ -1,17 +1,16 @@
-// The Rust step in WASM (`trash_panda_predict.wasm`) driven by hand: parity of its fields with the
+// The Rust step in WASM (`game.predict.wasm`) driven by hand: parity of its fields with the
 // shapes the game reads, and `stepEvents` recovering the old step's event bits from the 27 fields.
 //
-//   cargo build -p trash-panda-predict --target wasm32-unknown-unknown --release
+//   (`cyg build` of the single game crate produces game.predict.wasm; the test runs it)
 //   node --import ./test/ts-register.mjs --test --test-force-exit test/step_events.test.mjs
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { before, describe, test } from "node:test";
 
-import { compilePredict, EMPTY_WORLD, encodeWorld, PREDICT_FIELDS, PREDICT_GAME_FIELDS, RaccoonStepper } from "../src/net/PredictWasm.ts";
+import { compilePredict, EMPTY_WORLD, encodeWorld, RaccoonStepper } from "../src/net/PredictWasm.ts";
 import { stepEvents } from "../src/net/stepEvents.ts";
 import { EV_FIRE, EV_JUMP, EV_LAND, EV_PUNCH } from "../src/shared/kinematics.js";
 import { newPlayerInput } from "../src/shared/schema.js";
-import { exampleDir, predictWasm, root } from "./harness.mjs";
+import { build, predictWasm } from "./harness.mjs";
 
 /** `Cmd::Frame` bytes, as `#[derive(CygInput)]` writes them: tag, mx mz throttle steer (i8), aim f32, pitch i16, buttons, weapon. */
 function frame(d) {
@@ -26,28 +25,30 @@ function frame(d) {
 
 let stepper;
 before(async () => {
-  void exampleDir;
-  execFileSync("cargo", ["build", "-p", "trash-panda-predict", "--target", "wasm32-unknown-unknown", "--release"], { cwd: root, stdio: "inherit" });
+  build();
   stepper = await RaccoonStepper.create(await compilePredict(predictWasm()));
 });
 
 const raccoon = (over = {}) => {
-  const p = Object.fromEntries(PREDICT_GAME_FIELDS.map((k) => [k, 0]));
+  const p = Object.fromEntries(stepper.names.map((k) => [k, 0]));
   Object.assign(p, { x: -47.5, z: -48.3, mode: 0, grounded: true, weapon: 0, ...over });
   return p;
 };
 const run = (p, d, world = EMPTY_WORLD) => {
-  const vals = new Float32Array(PREDICT_GAME_FIELDS.map((k) => (p[k] === true ? 1 : p[k] === false ? 0 : p[k])));
+  const vals = stepper.pack(p);
   stepper.step(vals, frame(d), encodeWorld({ ...world, server_time: 1000 }));
   const out = { ...p };
-  PREDICT_GAME_FIELDS.forEach((k, i) => { out[k] = k === "grounded" ? vals[i] !== 0 : vals[i]; });
+  stepper.unpack(vals, out);
   return out;
 };
 
 describe("the predict wasm", () => {
   test("exports the 27 fields in the order the reconciler maps them", () => {
-    assert.deepEqual(stepper.fields(), [...PREDICT_FIELDS]);
-    assert.equal(PREDICT_GAME_FIELDS.length, 27);
+    const f = stepper.fields();
+    assert.equal(f.length, 27);
+    assert.deepEqual(f.slice(0, 9), ["x", "y", "z", "vx", "vy", "vz", "yaw", "mode", "veh"]);
+    assert.deepEqual(stepper.names.slice(12, 15), ["lyaw", "steer", "yawRate"], "camelCased for the game");
+    assert.deepEqual(stepper.angles(), ["yaw", "lyaw"], "the module declares its own facings");
   });
 
   test("a step is deterministic: the same fields, input and world give the same bits", () => {

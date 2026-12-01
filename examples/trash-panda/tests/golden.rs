@@ -9,19 +9,19 @@
 
 use serde_json::Value;
 use smallvec::SmallVec;
-use trash_panda_sim::consts::*;
-use trash_panda_sim::geom::*;
-use trash_panda_sim::hitscan::*;
-use trash_panda_sim::outfit::*;
-use trash_panda_sim::rng::mulberry32;
-use trash_panda_sim::sim::*;
-use trash_panda_sim::town::*;
-use trash_panda_sim::train::*;
-use trash_panda_sim::zone::*;
-use trash_panda_sim::{layout, sewer};
+use trash_panda::sim::consts::*;
+use trash_panda::sim::geom::*;
+use trash_panda::sim::hitscan::*;
+use trash_panda::sim::outfit::*;
+use trash_panda::sim::rng::mulberry32;
+use trash_panda::sim::step::*;
+use trash_panda::sim::town::*;
+use trash_panda::sim::train::*;
+use trash_panda::sim::zone::*;
+use trash_panda::sim::{layout, sewer};
 
-const SIM: &str = include_str!("../data/golden-sim.json");
-const WORLD: &str = include_str!("../data/golden-world.json");
+const SIM: &str = include_str!("../src/sim/data/golden-sim.json");
+const WORLD: &str = include_str!("../src/sim/data/golden-world.json");
 
 fn town() -> Town {
     Town::load()
@@ -105,7 +105,7 @@ impl MockWorld {
     fn seen(c: &(i32, usize, f64, f64, f64, f64, f64, bool, bool)) -> SeenCar {
         let t = &CAR_TYPES[c.1];
         SeenCar {
-            pose: trash_panda_sim::train::CarPose { x: c.2, z: c.3, yaw: c.4, vx: c.5, vz: c.6, half_l: t.half_l, half_w: t.half_w, roof: t.roof },
+            pose: trash_panda::sim::train::CarPose { x: c.2, z: c.3, yaw: c.4, vx: c.5, vz: c.6, half_l: t.half_l, half_w: t.half_w, roof: t.roof },
             id: c.0,
             kind: c.1,
             driven: c.7,
@@ -115,7 +115,7 @@ impl MockWorld {
 }
 
 impl WorldView for MockWorld {
-    fn cars(&self, x: f64, z: f64, r: f64, f: &mut dyn FnMut(&SeenCar)) {
+    fn cars(&self, x: f64, z: f64, r: f64, f: &mut impl FnMut(&SeenCar)) {
         for c in &self.cars {
             if (c.2 - x).powi(2) + (c.3 - z).powi(2) <= r * r {
                 f(&Self::seen(c));
@@ -148,17 +148,17 @@ impl WorldView for MockWorld {
     }
 }
 
-fn player_from(a: &[Value]) -> Player {
+fn player_from(a: &[Value]) -> PlayerMotion {
     let f = |i: usize| num(&a[i]);
     let n = |i: usize| num(&a[i]) as i32;
-    Player {
+    PlayerMotion {
         x: f(0), y: f(1), z: f(2), vx: f(3), vy: f(4), vz: f(5), yaw: f(6), mode: n(7), veh: n(8), lx: f(9), ly: f(10), lz: f(11), lyaw: f(12),
         steer: f(13), yaw_rate: f(14), grounded: f(15) != 0.0, weapon: n(16), ammo1: n(17), ammo2: n(18), ammo3: n(19), ammo4: n(20), cd: n(21),
         timer: n(22), zoomies: n(23), charge: n(24), coyote: n(25), stench: n(26),
     }
 }
 
-fn player_array(p: &Player) -> [f64; 27] {
+fn player_array(p: &PlayerMotion) -> [f64; 27] {
     [
         p.x, p.y, p.z, p.vx, p.vy, p.vz, p.yaw, f64::from(p.mode), f64::from(p.veh), p.lx, p.ly, p.lz, p.lyaw, p.steer, p.yaw_rate, f64::from(u8::from(p.grounded)),
         f64::from(p.weapon), f64::from(p.ammo1), f64::from(p.ammo2), f64::from(p.ammo3), f64::from(p.ammo4), f64::from(p.cd), f64::from(p.timer),
@@ -448,7 +448,7 @@ fn grenades_drops_npcs_and_coasting_cars_match() {
     let mut cmp = Cmp::new();
     let open = town.city.spawns[5];
     for g in pr["grenades"].as_array().unwrap() {
-        let p = Player { x: open.x, y: 0.0, z: open.z, vx: 3.0, vz: 1.0, mode: g["mode"].as_i64().unwrap() as i32, ..Default::default() };
+        let p = PlayerMotion { x: open.x, y: 0.0, z: open.z, vx: 3.0, vz: 1.0, mode: g["mode"].as_i64().unwrap() as i32, ..Default::default() };
         let l = grenade_launch(&p, num(&g["aim"]), num(&g["power"]));
         for (k, v) in [l.x, l.y, l.z, l.vx, l.vy, l.vz].into_iter().enumerate() {
             cmp.eq("launch", v, num(&g["launch"][k]), 1e-12);
@@ -601,7 +601,7 @@ fn trains_zone_and_track_match() {
     }
     for c in pr["connectors"].as_array().unwrap() {
         let (a, nx) = (c[0].as_u64().unwrap() as usize, c[1].as_u64().unwrap() as usize);
-        let line = trash_panda_sim::lanes::connector(&town.lanes, a, nx);
+        let line = trash_panda::sim::lanes::connector(&town.lanes, a, nx);
         cmp.eq("connector len", line.len, num(&c[2]), 1e-9);
         assert_eq!(line.pts.len() as u64, c[3].as_u64().unwrap());
     }

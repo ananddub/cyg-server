@@ -14,6 +14,12 @@ const MUSIC = [
   { url: "assets/music/dumpster-dash.mp3", loop: 88.421063 }, // "Dumpster Dash", 56 bars at 152 BPM
 ];
 const MUSIC_VOL = 0.4;
+/** Master level at volume 1 (the slider's top): the effects' bus. The default slider position is a bit under that, as the mix was loud. */
+const MASTER_GAIN = 0.55;
+const DEFAULT_VOLUME = 0.6;
+const VOL_KEY = "ttm:vol", MUTE_KEY = "ttm:muted";
+const kept = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
+const keep = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* private window */ } };
 
 /**
  * Cars besides ours heard at once, and how far off one still is (m). Their level falls with the
@@ -46,7 +52,12 @@ export class Sfx {
   private tuneNext = 0;
   private tunes = new Map<number, Promise<AudioBuffer>>();
   private noise!: AudioBuffer;
-  muted = false;
+  muted = kept(MUTE_KEY) === "1";
+  /** Master volume 0..1 (the slider), kept between visits. */
+  volume = (() => { const v = parseFloat(kept(VOL_KEY) ?? ""); return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : DEFAULT_VOLUME; })();
+  /** Told when volume or mute changes (the HUD, the slider). */
+  private listeners = new Set<() => void>();
+  onChange(f: () => void): () => void { this.listeners.add(f); return () => { this.listeners.delete(f); }; }
   listener = { x: 0, z: 0 };
   /** When the next patter (or drip) down the sewer is due (audio clock). */
   private sewerNext = 0;
@@ -75,7 +86,7 @@ export class Sfx {
     if (!AC) return;
     this.ctx = new AC();
     this.master = this.ctx.createGain();
-    this.master.gain.value = 0.55;
+    this.master.gain.value = this.level * MASTER_GAIN;
     const comp = this.ctx.createDynamicsCompressor();
     comp.threshold.value = -14;
     comp.ratio.value = 4;
@@ -85,7 +96,7 @@ export class Sfx {
     const d = this.noise.getChannelData(0);
     for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
     this.music = this.ctx.createGain();
-    this.music.gain.value = this.muted ? 0 : MUSIC_VOL;
+    this.music.gain.value = this.level * MUSIC_VOL;
     this.music.connect(this.ctx.destination);
     void this.playTune(this.tuneNext);
   }
@@ -146,17 +157,36 @@ export class Sfx {
     if (!this.music || !this.ctx || this.muted) return;
     const g = this.music.gain, t = this.ctx.currentTime;
     g.cancelScheduledValues(t);
-    g.setTargetAtTime(MUSIC_VOL * 0.25, t, 0.06);
-    g.setTargetAtTime(MUSIC_VOL, t + sec, 0.7);
+    g.setTargetAtTime(this.level * MUSIC_VOL * 0.25, t, 0.06);
+    g.setTargetAtTime(this.level * MUSIC_VOL, t + sec, 0.7);
   }
 
-  toggleMute() {
-    this.muted = !this.muted;
-    if (this.master) this.master.gain.value = this.muted ? 0 : 0.55;
-    if (this.music && this.ctx) {
-      this.music.gain.cancelScheduledValues(this.ctx.currentTime);
-      this.music.gain.setTargetAtTime(this.muted ? 0 : MUSIC_VOL, this.ctx.currentTime, 0.05);
+  /** What the speakers get: 0 when muted. Squared, so the slider feels even to the ear. */
+  private get level() { return this.muted ? 0 : this.volume * this.volume; }
+
+  private apply() {
+    const c = this.ctx;
+    if (c) {
+      this.master.gain.setTargetAtTime(this.level * MASTER_GAIN, c.currentTime, 0.03);
+      if (this.music) {
+        this.music.gain.cancelScheduledValues(c.currentTime);
+        this.music.gain.setTargetAtTime(this.level * MUSIC_VOL, c.currentTime, 0.05);
+      }
     }
+    keep(VOL_KEY, String(this.volume));
+    keep(MUTE_KEY, this.muted ? "1" : "0");
+    for (const f of this.listeners) f();
+  }
+
+  toggleMute() { this.setMuted(!this.muted); }
+
+  setMuted(m: boolean) { this.muted = m; this.apply(); }
+
+  /** Set the master volume (0..1); raising it from silence un-mutes. */
+  setVolume(v: number) {
+    this.volume = Math.min(1, Math.max(0, v));
+    if (this.volume > 0) this.muted = false;
+    this.apply();
   }
 
   /** Distance attenuation for a world position (1 = right here). */

@@ -5,11 +5,11 @@
 use std::collections::BTreeMap;
 
 use smallvec::SmallVec;
-use trash_panda_sim::sim::PoleWorld;
-use trash_panda_sim::town::Town;
+use crate::sim::step::PoleWorld;
+use crate::sim::town::Town;
 
-use crate::game::TownRoom;
-use crate::ids::pole_eid;
+use crate::room::game::TownRoom;
+use crate::state::ids::pole_eid;
 
 #[derive(Debug, Clone, Default)]
 pub struct PolesRt {

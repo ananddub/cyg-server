@@ -1,7 +1,7 @@
 /**
  * What a predicted step DID, read off the two raccoons around it.
  *
- * The Rust step (`trash_panda_predict.wasm`) returns only the next 27 fields, not the event bits the
+ * The Rust step (`game.predict.wasm`) returns only the next 27 fields, not the event bits the
  * old TypeScript step handed back. The game wants those for its immediate feedback (a jump's sound,
  * a shot's muzzle flash, a loot can vanishing), so they are recovered here from the state change:
  * every one of them leaves a mark in the 27 fields (`cd` set, ammo spent, `charge` released, the

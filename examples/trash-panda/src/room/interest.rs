@@ -8,14 +8,15 @@
 //! someone. They come back the moment they're out. The same goes for a raccoon down the sewer. A gull is sent
 //! its own surroundings, like a raccoon still in the round: it's somewhere in the town, not watching someone.
 
+use crate::room::host::Host;
 use std::collections::BTreeMap;
 
 use engine_sdk::Client;
-use trash_panda_sim::consts::*;
+use crate::sim::consts::*;
 
-use crate::game::TownRoom;
-use crate::ids::*;
-use crate::msg::ServerMsg;
+use crate::room::game::TownRoom;
+use crate::state::ids::*;
+use crate::room::msg::ServerMsg;
 
 #[derive(Debug, Clone, Default)]
 pub struct InterestRt {
@@ -51,7 +52,7 @@ impl TownRoom {
             return r.winner;
         }
         // a gull (or one about to hatch where it fell) is somewhere in town itself
-        if self.players.get(&sid).is_some_and(|p| p.sim.mode == mode::GULL) || self.gulls_hatching(sid) {
+        if self.players.get(&sid).is_some_and(|p| p.motion.mode == mode::GULL) || self.gulls_hatching(sid) {
             return sid;
         }
         if self.roster.get(&sid).is_some_and(|i| i.status != player_status::PLAYING) {
@@ -170,7 +171,7 @@ impl TownRoom {
     /// Out of a trash can (or up out of the sewer): back into every view near them now, not at the next pass.
     pub fn reveal(&mut self, pid: i32) {
         let Some(p) = self.players.get(&pid) else { return };
-        let (px, pz) = (p.sim.x, p.sim.z);
+        let (px, pz) = (p.motion.x, p.motion.z);
         let ids: Vec<i32> = self.players.keys().copied().collect();
         for sid in ids {
             if let Some(&(cx, cz)) = self.interest.centres.get(&sid) {

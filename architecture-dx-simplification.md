@@ -227,7 +227,9 @@ impl TownRoom {
     }
 }
 
-#[game_room(input = Cmd, msg = ClientMsg, server_msg = ServerMsg, max_clients = 16)]
+// Inherent `#[cyg::room(max_clients = 16)]` form infers input/msg/options from the `#[on_*]` signatures and
+// announces `server_msg` lazily (first `send_bin`/`broadcast_bin`); this trait form still takes explicit keys.
+#[game_room(input = Cmd, msg = ClientMsg, max_clients = 16)]
 impl GameRoom for TownRoom {
     type Options = TownOptions;
     fn on_create(&mut self, _ctx: &RoomContext) { self.create_world(); }

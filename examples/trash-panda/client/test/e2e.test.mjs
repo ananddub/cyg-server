@@ -13,7 +13,7 @@ import { after, before, describe, test } from "node:test";
 
 import { Predict } from "../src/net/Predict.ts";
 import { EID } from "../src/net/CygNet.ts";
-import { compilePredict, EMPTY_WORLD, encodeWorld, PREDICT_FIELDS, PREDICT_GAME_FIELDS, PREDICT_RULES, RaccoonStepper } from "../src/net/PredictWasm.ts";
+import { compilePredict, EMPTY_WORLD, encodeWorld, RaccoonStepper } from "../src/net/PredictWasm.ts";
 import { stepEvents } from "../src/net/stepEvents.ts";
 import { NetRoom } from "../src/net/CygNet.ts";
 import { kindOf, SPAN } from "../src/net/wire.ts";
@@ -59,6 +59,8 @@ describe("suite 1: cyg.toml as shipped", () => {
     assert.ok(Number.isInteger(me(A).look) && me(A).look >= 0, `outfit sanitized by the room, read as u32: ${me(A).look}`);
     assert.equal(typeof A.raw.input.Frame, "function", "room.input.Frame synced from the guest's CygInput");
     assert.equal(typeof A.raw.msg.Honk, "function", "room.msg.* synced from the guest's CygMessage");
+    assert.equal(typeof A.gen.input.Frame, "function", "the generated TownRoom is the typed face of the same room");
+    assert.equal(typeof A.gen.msg.Taunt, "function");
   });
 
   test("snapshot: flat id blocks route into players/cars/npcs/pickups/bins/roster/round/garbage", async () => {
@@ -144,7 +146,7 @@ describe("suite 1: cyg.toml as shipped", () => {
     assert.ok(A.raw.serverTime > 0, `room.serverTime ${A.raw.serverTime}`);
     assert.ok(A.raw.renderTime > 0 && A.raw.renderTime < A.raw.serverTime, "renderTime trails serverTime");
     assert.ok(A.raw.clockRoundTrip >= 0 && A.raw.clockRoundTrip < 200, `rtt ${A.raw.clockRoundTrip}`);
-    assert.equal(A.clock.serverNow(), A.raw.serverTime > 0 ? A.clock.serverNow() : 0);
+    assert.ok(Math.abs(A.clock.serverNow() - A.raw.serverTime) < 5, "NetClock.serverNow is the room's serverTime");
     assert.ok(A.ackCount > 0, "onCommandAck fired for the commands sent so far");
     assert.deepEqual(Object.keys(A.raw.lastCommandAck).sort(), ["number", "tick"]);
   });
@@ -154,13 +156,14 @@ describe("suite 1: cyg.toml as shipped", () => {
     const module = await compilePredict(predictWasm());
     // the module's own field list is the order the reconciler maps by
     const stepper = await RaccoonStepper.create(module);
-    assert.deepEqual(stepper.fields(), [...PREDICT_FIELDS]);
+    assert.equal(stepper.fields().length, 27);
+    assert.deepEqual(stepper.angles(), ["yaw", "lyaw"]);
     const predict = new Predict(net);
     const worlds = [];
     const steps = [];
     const rec = await predict.reconciler(me(net), {
       input: net.input, wasm: module, entityId: me(net)[EID],
-      fields: PREDICT_GAME_FIELDS, wireFields: PREDICT_FIELDS, rules: PREDICT_RULES,
+      
       world: (ctx) => { const w = { ...EMPTY_WORLD, server_time: ctx.serverTime }; worlds.push(w); return w; },
       onStep: (i) => steps.push(i),
       smoothMs: 60,
@@ -204,7 +207,7 @@ describe("suite 1: cyg.toml as shipped", () => {
     let wallAt = null;
     const rec = await predict.reconciler(me(net), {
       input: net.input, wasm: module, entityId: me(net)[EID],
-      fields: PREDICT_GAME_FIELDS, wireFields: PREDICT_FIELDS, rules: PREDICT_RULES,
+      
       // a tall wreck right in front of her that only OUR world has: the server never sees it
       world: (ctx) => ({ ...EMPTY_WORLD, server_time: ctx.serverTime, cars: lie ? [wall(wallAt.x, wallAt.z)] : [] }),
       smoothMs: 60,
@@ -243,7 +246,7 @@ describe("suite 1: cyg.toml as shipped", () => {
     const predict = new Predict(net);
     const rec = await predict.reconciler(me(net), {
       input: net.input, wasm: module, entityId: me(net)[EID],
-      fields: PREDICT_GAME_FIELDS, wireFields: PREDICT_FIELDS, rules: PREDICT_RULES,
+      
       world: (ctx) => ({ ...EMPTY_WORLD, server_time: ctx.serverTime }),
     });
     await sleep(250);
@@ -254,15 +257,15 @@ describe("suite 1: cyg.toml as shipped", () => {
 
   test("typed messages: Honk / Taunt / Spectate / Gull go out, ServerMsg variants come back as named messages", async () => {
     const seen = [];
-    B.onMessage("feed", (m) => seen.push(["feed", m]));
+    B.onMessage("Feed", (m) => seen.push(["Feed", m]));
     // a new joiner is announced in the kill feed
     const C = track(await join(srv.base, "Carol"));
     await until("Carol's arrival in Bob's feed", () => seen.some(([, m]) => /Carol/.test(m.text)));
-    assert.equal(seen.find(([, m]) => /Carol/.test(m.text))[1].i, "raccoon");
-    A.send("taunt");
-    A.send("gull", { on: false });
-    A.send("spectate", { s: "" });
-    A.send("honk"); // not driving: ignored by the room
+    assert.equal(seen.find(([, m]) => /Carol/.test(m.text))[1].icon, "raccoon");
+    A.msg.Taunt();
+    A.msg.Gull({ on: false });
+    A.msg.Spectate({ target: -1 });
+    A.msg.Honk(); // not driving: ignored by the room
     await sleep(100);
     assert.equal(me(A).mode === Mode.Dead, false);
     C.leave();
@@ -320,7 +323,7 @@ describe("suite 2: dev build — combat and secrecy", () => {
     await until("teleported next to each other", () => A.state.players.has(B.sessionId) && Math.abs(me(A).x - (spot.x - 1.0)) < 0.1 && Math.abs(me(B).x - spot.x) < 0.1, 4000);
     await sleep(500); // (the interpolation window needs both poses)
     const hits = [];
-    A.onMessage("hit", (m) => hits.push(m));
+    A.onMessage("Hit", (m) => hits.push(m));
     const hp0 = A.state.players.get(B.sessionId).hp;
     assert.equal(hp0, 100);
     let fired;
@@ -333,22 +336,22 @@ describe("suite 2: dev build — combat and secrecy", () => {
     void fired;
   });
 
-  test("taunt: a typed client message goes out and the room tells those near (decoded, ids as strings)", async () => {
+  test("taunt: a typed client message goes out and the room tells those near (typed `ServerMsg` variants)", async () => {
     const heard = [];
-    B.onMessage("taunt", (m) => heard.push(m));
+    B.onMessage("Taunt", (m) => heard.push(m));
     await sleep(700); // (their taunt cooldown, and Ben standing next to Ann)
-    A.send("taunt");
+    A.msg.Taunt();
     await until("Ben hears Ann", () => heard.length > 0, 3000);
-    assert.equal(heard[0].s, A.sessionId);
-    assert.equal(heard[0].c, undefined, "not from a can");
-    assert.equal(heard[0].m, undefined, "not from a manhole");
+    assert.equal(heard[0].s, Number(A.sessionId));
+    assert.equal(heard[0].can, -1, "not from a can");
+    assert.equal(heard[0].manhole, -1, "not from a manhole");
   });
 
   test("a predicted hit settles on the server's verdict and a miss is rejected", async () => {
     const predict = new Predict(A);
     const log = [];
     const hits = predict.defineEvent({ uniqueBy: (h) => h.tick, graceTicks: 3, onPredict: (h) => log.push(["predict", h.tick]), onConfirm: (h) => log.push(["confirm", h.tick]), onReject: (h) => log.push(["reject", h.tick]) });
-    A.onMessage("hit", (m) => hits.confirm(m.t));
+    A.onMessage("Hit", (m) => hits.confirm(m.t));
     hits.predict({ tick: A.ack.number + 100 }, A.ack.number + 100); // a hit the server will never confirm
     hits.predict({ tick: 7 }, 7);
     assert.equal(hits.has(7), true);
@@ -407,24 +410,24 @@ describe("suite 2: dev build — combat and secrecy", () => {
     await until("Ann surfaced in Ben's view", () => me(A).mode === Mode.Foot && B.state.players.has(A.sessionId), 4000);
   });
 
-  test("a knock-out: Kill, Out, and the kill feed arrive decoded (ids as strings, names, icons)", async () => {
+  test("a knock-out: Kill, Out, and the kill feed arrive as typed variants", async () => {
     const seenB = { kill: [], out: [], feed: [] };
-    B.onMessage("kill", (m) => seenB.kill.push(m));
-    B.onMessage("out", (m) => seenB.out.push(m));
-    B.onMessage("feed", (m) => seenB.feed.push(m));
+    B.onMessage("Kill", (m) => seenB.kill.push(m));
+    B.onMessage("Out", (m) => seenB.out.push(m));
+    B.onMessage("Feed", (m) => seenB.feed.push(m));
     const gotOut = [];
-    A.onMessage("out", (m) => gotOut.push(m));
+    A.onMessage("Out", (m) => gotOut.push(m));
     A.raw.msg.DbgKo();
     await until("Ann is knocked out", () => A.state.roster.get(A.sessionId).status === 1 || me(A)?.mode === Mode.Dead, 4000);
     await until("kill + out messages", () => seenB.kill.length > 0 && seenB.out.length > 0 && gotOut.length > 0, 4000);
     const k = seenB.kill[0];
-    assert.equal(k.v, "Ann");
-    assert.equal(k.vs, A.sessionId);
-    assert.equal(k.w, "zone", "the dev knock-out is credited to the fumes");
-    assert.equal(k.k, "", "no killer");
-    assert.equal(seenB.out[0].s, A.sessionId);
-    assert.equal(typeof seenB.out[0].p, "number");
-    assert.equal(gotOut[0].s, A.sessionId, "the victim is told too (their place)");
+    assert.equal(k.victim, "Ann");
+    assert.equal(k.vs, Number(A.sessionId));
+    assert.equal(k.weapon, "zone", "the dev knock-out is credited to the fumes");
+    assert.equal(k.killer, "", "no killer");
+    assert.equal(seenB.out[0].s, Number(A.sessionId));
+    assert.equal(typeof seenB.out[0].place, "number");
+    assert.equal(gotOut[0].s, Number(A.sessionId), "the victim is told too (their place)");
     assert.equal(A.state.roster.get(A.sessionId).place > 0 || A.state.roster.get(A.sessionId).status === 1, true);
   });
 });

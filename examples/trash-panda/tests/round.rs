@@ -1,10 +1,10 @@
 //! The battle-royale round: warmup → countdown → live → victory, the fumes, placements, kills and wins.
 mod common;
 use common::*;
-use trash_panda_room::ids::*;
-use trash_panda_room::msg::{round_event, ServerMsg};
-use trash_panda_sim::consts::*;
-use trash_panda_sim::zone::*;
+use trash_panda::state::ids::*;
+use trash_panda::room::msg::{round_event, ServerMsg};
+use trash_panda::sim::consts::*;
+use trash_panda::sim::zone::*;
 
 fn live_round(n: i32) -> Rig {
     let mut r = Rig::new();
@@ -52,12 +52,12 @@ fn the_countdown_freezes_inputs_stamped_before_go() {
     r.tick(1);
     assert!(r.room.round_frozen(r.room.round.go_at - 1.0));
     assert!(!r.room.round_frozen(r.room.round.go_at));
-    let p0 = (r.sim(1).x, r.sim(1).z);
+    let p0 = (r.motion(1).x, r.motion(1).z);
     for n in 0..4 {
-        r.room.queue_input(1, n, trash_panda_sim::sim::InputLike { mx: 100.0, ..input() }, false);
+        r.room.queue_input(1, n, trash_panda::sim::step::InputLike { mx: 100.0, ..input() }, false);
     }
     r.tick(1);
-    let (p1x, p1z) = (r.sim(1).x, r.sim(1).z);
+    let (p1x, p1z) = (r.motion(1).x, r.motion(1).z);
     assert!((p1x - p0.0).hypot(p1z - p0.1) < 1e-6, "frozen before GO");
 }
 
@@ -68,7 +68,7 @@ fn players_are_spread_out_at_the_start_and_never_on_a_loot_can() {
         r.join(id);
     }
     r.tick(1);
-    let pos: Vec<(f64, f64)> = (1..=8).map(|i| (r.sim(i).x, r.sim(i).z)).collect();
+    let pos: Vec<(f64, f64)> = (1..=8).map(|i| (r.motion(i).x, r.motion(i).z)).collect();
     let mut min_d = f64::INFINITY;
     for i in 0..pos.len() {
         for j in (i + 1)..pos.len() {
@@ -282,7 +282,7 @@ fn nobody_can_be_hurt_before_go_during_the_lap_or_once_out() {
     r.room.damage_player(2, 50.0, None, "x", -1);
     assert_eq!(r.room.players[&2].hp, 100, "not during the victory lap");
     // out of the round: nothing hurts a spectator
-    r.room.players.get_mut(&1).unwrap().sim.mode = mode::FOOT;
+    r.room.players.get_mut(&1).unwrap().motion.mode = mode::FOOT;
     r.room.players.get_mut(&1).unwrap().hp = 100;
     r.room.damage_player(1, 10.0, Some(2), "x", -1);
     assert_eq!(r.room.players[&1].hp, 100);
@@ -322,7 +322,7 @@ fn a_new_round_follows_the_victory_lap_with_everyone_back_on_their_feet() {
         let i = r.room.info(id).unwrap();
         assert_eq!((i.status, i.place, i.round_kills, i.killed_by), (player_status::PLAYING, 0, 0, NOBODY));
         assert_eq!(r.room.players[&id].hp, 100);
-        assert_ne!(r.sim(id).mode, mode::DEAD);
+        assert_ne!(r.motion(id).mode, mode::DEAD);
     }
     // wins and kills carry over
     assert_eq!(r.room.info(1).unwrap().wins, 1);
@@ -368,10 +368,10 @@ fn joining_mid_round_waits_parked_and_becomes_a_gull_soon() {
     let mut r = live_round(2);
     r.join(3);
     assert_eq!(r.room.info(3).unwrap().status, player_status::WAITING);
-    let s = r.sim(3);
+    let s = r.motion(3);
     assert_eq!((s.x, s.z, s.mode), (PARK_X, PARK_Z, mode::DEAD));
     assert!(r.room.gulls.hatch_at.contains_key(&3));
-    assert!(r.tick_until(100, |r| r.players[&3].sim.mode == mode::GULL), "hatched");
+    assert!(r.tick_until(100, |r| r.players[&3].motion.mode == mode::GULL), "hatched");
     assert_eq!(r.room.round.alive, 2, "a gull doesn't count");
 }
 
@@ -384,7 +384,7 @@ fn joining_during_the_countdown_gets_in_with_a_spawn_among_the_rest() {
     r.join(3);
     assert_eq!(r.room.info(3).unwrap().status, player_status::PLAYING);
     assert_eq!((r.room.round.entrants, r.room.round.alive), (3, 3));
-    assert!((r.sim(3).x - PARK_X).abs() > 10.0, "not parked");
+    assert!((r.motion(3).x - PARK_X).abs() > 10.0, "not parked");
 }
 
 #[test]

@@ -350,7 +350,7 @@ export class Hud {
       [{ key: "T" }, "taunt", { key: "H" }, "honk / siren"],
       [{ key: "E" }, "by a manhole: down the sewer", { icon: "manhole" }, { key: "W" }, { key: "A" }, { key: "S" }, { key: "D" }, "scurry", { key: "Space" }, "climb out"],
       [{ icon: "gull" }, "out? a seagull:", { icon: "mouse" }, "poop", { key: "E" }, "snatch", { key: "Space" }, { key: "Shift" }, "up · down", { key: "V" }, "watch instead"],
-      [{ key: "M" }, "mute", { key: "B" }, "next tune", { key: "N" }, "netcode", { key: "Tab" }, "scores", { key: "F1" }, "help"],
+      [{ key: "M" }, "mute", { key: "-" }, { key: "=" }, "volume", { key: "B" }, "next tune", { key: "N" }, "netcode", { key: "Tab" }, "scores", { key: "F1" }, "help"],
     ];
     // (rows close enough that the lot stays clear of the weapon rack at 720p)
     let y = 20;

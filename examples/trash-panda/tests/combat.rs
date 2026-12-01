@@ -2,11 +2,11 @@
 mod common;
 use common::*;
 use engine_sdk::Client;
-use trash_panda_room::ids::*;
-use trash_panda_room::model::GrenadeRt;
-use trash_panda_room::msg::ServerMsg;
-use trash_panda_sim::consts::*;
-use trash_panda_sim::sim::GrenadeLike;
+use trash_panda::state::ids::*;
+use trash_panda::state::model::GrenadeRt;
+use trash_panda::room::msg::ServerMsg;
+use trash_panda::sim::consts::*;
+use trash_panda::sim::step::GrenadeLike;
 
 /// An open stretch of street: (x, z, yaw) with `len` m of clear line of sight at shooting height.
 fn open_lane(r: &Rig, len: f64) -> (f64, f64, f64) {
@@ -39,7 +39,7 @@ fn duel(gap: f64) -> (Rig, f64) {
     r.place(1, x, z);
     r.place(2, x + yaw.sin() * gap, z + yaw.cos() * gap);
     for id in [1, 2] {
-        r.room.players.get_mut(&id).unwrap().sim.yaw = yaw;
+        r.room.players.get_mut(&id).unwrap().motion.yaw = yaw;
     }
     r.tick(1);
     r.place(1, x, z);
@@ -70,7 +70,7 @@ fn the_shot_message_carries_the_aim_for_everyone_to_trace() {
     let (mut r, yaw) = duel(12.0);
     r.room.fire(1, yaw, 0.1, false, 1000.0, 3);
     let shot = r.host.received(2).into_iter().find_map(|m| if let ServerMsg::Shot { ox, oz, yaw: y, pitch, .. } = m { Some((ox, oz, y, pitch)) } else { None }).unwrap();
-    let s = r.sim(1);
+    let s = r.motion(1);
     assert_eq!(shot.0, (s.x * 100.0).round() as i32);
     assert_eq!(shot.1, (s.z * 100.0).round() as i32);
     assert!(((f64::from(shot.2) / 10000.0) - yaw).abs() < 1e-3);
@@ -91,7 +91,7 @@ fn a_shot_off_target_misses_and_the_shooter_hears_nothing() {
 fn the_shot_is_judged_where_the_shooter_saw_the_target_not_where_it_is() {
     let (mut r, yaw) = duel(12.0);
     // the target is in line now, but on the shooter's screen it was 6 m to the side
-    let s2 = r.sim(2);
+    let s2 = r.motion(2);
     r.host.script_rewind(2, 1, v3((s2.x + yaw.cos() * 6.0) as f32, 0.0, (s2.z - yaw.sin() * 6.0) as f32));
     r.room.fire(1, yaw, 0.0, false, 1000.0, 1);
     assert_eq!(hp(&r, 2), 100, "it had already moved: a miss");
@@ -99,7 +99,7 @@ fn the_shot_is_judged_where_the_shooter_saw_the_target_not_where_it_is() {
 
     // and the other way round: off to the side now, but in line when the shooter fired
     let (mut r, yaw) = duel(12.0);
-    let s = r.sim(2);
+    let s = r.motion(2);
     r.place(2, s.x + yaw.cos() * 6.0, s.z - yaw.sin() * 6.0);
     r.room.interest_update(1);
     r.host.script_rewind(2, 1, v3(s.x as f32, 0.0, s.z as f32));
@@ -124,7 +124,7 @@ fn poses_are_recorded_every_tick_for_players_cars_and_townsfolk() {
     assert!(poses.contains_key(&1) && poses.contains_key(&2));
     assert!(poses.contains_key(&car_eid(1)) && poses.contains_key(&npc_eid(0)));
     let (p, _) = poses[&1];
-    assert!((f64::from(p.x) - r.sim(1).x).abs() < 1e-3);
+    assert!((f64::from(p.x) - r.motion(1).x).abs() < 1e-3);
 }
 
 #[test]
@@ -140,8 +140,8 @@ fn only_what_the_shooters_client_was_sent_can_be_hit() {
 fn drivers_hiders_and_sewer_dwellers_are_no_targets_for_a_bullet() {
     for m in [mode::DRIVING, mode::HIDDEN, mode::SEWER] {
         let (mut r, yaw) = duel(12.0);
-        r.room.players.get_mut(&2).unwrap().sim.mode = m;
-        r.room.players.get_mut(&2).unwrap().sim.veh = 3;
+        r.room.players.get_mut(&2).unwrap().motion.mode = m;
+        r.room.players.get_mut(&2).unwrap().motion.veh = 3;
         r.room.view.show(Client::new(1), 2);
         r.room.fire(1, yaw, 0.0, false, 1000.0, 1);
         assert_eq!(hp(&r, 2), 100, "mode {m}");
@@ -151,7 +151,7 @@ fn drivers_hiders_and_sewer_dwellers_are_no_targets_for_a_bullet() {
 #[test]
 fn the_dead_cant_be_shot_and_you_cant_shoot_yourself() {
     let (mut r, yaw) = duel(12.0);
-    r.room.players.get_mut(&2).unwrap().sim.mode = mode::DEAD;
+    r.room.players.get_mut(&2).unwrap().motion.mode = mode::DEAD;
     r.room.fire(1, yaw, 0.0, false, 1000.0, 1);
     assert_eq!(hp(&r, 2), 100);
     assert_eq!(hp(&r, 1), 100);
@@ -160,19 +160,19 @@ fn the_dead_cant_be_shot_and_you_cant_shoot_yourself() {
 #[test]
 fn a_shotgun_blast_adds_up_its_pellets_and_knocks_you_down() {
     let (mut r, yaw) = duel(3.0);
-    r.room.players.get_mut(&1).unwrap().sim.weapon = weapon::SHOTGUN;
+    r.room.players.get_mut(&1).unwrap().motion.weapon = weapon::SHOTGUN;
     r.room.fire(1, yaw, 0.0, false, 1000.0, 1);
     let lost = 100 - hp(&r, 2);
     assert!(lost > 22 && lost <= 7 * 11, "close range: most pellets: {lost}");
-    assert_eq!(r.sim(2).mode, mode::KNOCKED, "most of a blast in you knocks you off your feet");
-    assert!(r.sim(2).timer > 0);
+    assert_eq!(r.motion(2).mode, mode::KNOCKED, "most of a blast in you knocks you off your feet");
+    assert!(r.motion(2).timer > 0);
 }
 
 #[test]
 fn a_single_pellet_only_nudges_a_raccoon_on_foot() {
     let (mut r, yaw) = duel(12.0);
     r.room.fire(1, yaw, 0.0, false, 1000.0, 1);
-    let s = r.sim(2);
+    let s = r.motion(2);
     assert_eq!(s.mode, mode::FOOT);
     assert!((s.vx * yaw.sin() + s.vz * yaw.cos() - WEAPONS[1].knockback).abs() < 1e-9, "pushed away from the shooter");
 }
@@ -180,16 +180,16 @@ fn a_single_pellet_only_nudges_a_raccoon_on_foot() {
 #[test]
 fn the_paw_slap_hits_a_short_cone_knocks_down_and_lands_in_reach_only() {
     let (mut r, yaw) = duel(1.2);
-    r.room.players.get_mut(&1).unwrap().sim.weapon = weapon::FISTS;
+    r.room.players.get_mut(&1).unwrap().motion.weapon = weapon::FISTS;
     r.room.fire(1, yaw, 0.0, false, 1000.0, 5);
     assert_eq!(hp(&r, 2), 100 - 18);
-    assert_eq!(r.sim(2).mode, mode::KNOCKED);
-    assert!((r.sim(2).vx - yaw.sin() * 7.0).abs() < 1e-9);
+    assert_eq!(r.motion(2).mode, mode::KNOCKED);
+    assert!((r.motion(2).vx - yaw.sin() * 7.0).abs() < 1e-9);
     assert!(r.host.received(1).contains(&ServerMsg::Hit { t: 5 }));
     assert!(r.host.received(2).iter().any(|m| matches!(m, ServerMsg::Punch { s: 1 })));
     // out of reach, and behind
     let (mut r, yaw) = duel(3.0);
-    r.room.players.get_mut(&1).unwrap().sim.weapon = weapon::FISTS;
+    r.room.players.get_mut(&1).unwrap().motion.weapon = weapon::FISTS;
     r.room.fire(1, yaw, 0.0, false, 1000.0, 5);
     assert_eq!(hp(&r, 2), 100);
     r.room.fire(1, yaw + std::f64::consts::PI, 0.0, false, 1000.0, 6);
@@ -201,22 +201,22 @@ fn a_gull_is_shooed_by_a_shot_not_hurt() {
     let (mut r, yaw) = duel(12.0);
     {
         let p = r.room.players.get_mut(&2).unwrap();
-        p.sim.mode = mode::GULL;
-        p.sim.y = 1.0;
+        p.motion.mode = mode::GULL;
+        p.motion.y = 1.0;
     }
     r.room.view.show(Client::new(1), 2);
-    r.host.script_rewind(2, 1, v3(r.sim(2).x as f32, 1.0, r.sim(2).z as f32));
+    r.host.script_rewind(2, 1, v3(r.motion(2).x as f32, 1.0, r.motion(2).z as f32));
     r.room.fire(1, yaw, 0.0, false, 1000.0, 1);
     assert_eq!(hp(&r, 2), 100, "nothing hurts a gull");
-    assert!(r.sim(2).timer > 0, "it tumbles a moment");
+    assert!(r.motion(2).timer > 0, "it tumbles a moment");
     assert!(r.host.received(1).iter().any(|m| matches!(m, ServerMsg::Shoo { s: 2, b: 1 })));
 }
 
 #[test]
 fn shooting_townsfolk_launches_them_pays_the_shooter_and_scares_the_street() {
     let (mut r, yaw) = duel(14.0);
-    r.room.players.get_mut(&2).unwrap().sim.mode = mode::DEAD;
-    let s = r.sim(1);
+    r.room.players.get_mut(&2).unwrap().motion.mode = mode::DEAD;
+    let s = r.motion(1);
     {
         let n = &mut r.room.npcs[0];
         n.state = npc_state::WALK;
@@ -244,8 +244,8 @@ fn shooting_townsfolk_launches_them_pays_the_shooter_and_scares_the_street() {
 #[test]
 fn a_parked_car_takes_shot_damage_until_it_burns() {
     let (mut r, yaw) = duel(14.0);
-    r.room.players.get_mut(&2).unwrap().sim.mode = mode::DEAD;
-    let s = r.sim(1);
+    r.room.players.get_mut(&2).unwrap().motion.mode = mode::DEAD;
+    let s = r.motion(1);
     let id = (AI_TRAFFIC + 1) as i32;
     {
         let c = r.room.car_mut(id).unwrap();
@@ -294,16 +294,16 @@ fn a_trash_can_in_the_line_of_fire_loses_its_lid_and_the_hider_pops_out() {
     // someone hides in it
     {
         let p = r.room.players.get_mut(&2).unwrap();
-        p.sim.mode = mode::HIDDEN;
-        p.sim.veh = bi as i32;
-        p.sim.x = b.x;
-        p.sim.z = b.z;
+        p.motion.mode = mode::HIDDEN;
+        p.motion.veh = bi as i32;
+        p.motion.x = b.x;
+        p.motion.z = b.z;
     }
     r.room.interest_update(1);
     r.host.clear();
     r.room.fire(1, dir + std::f64::consts::PI, -0.0, false, 1000.0, 1);
     assert!(r.room.bin_lid_off(bi as i32), "the lid flew off");
-    assert_eq!(r.sim(2).mode, mode::KNOCKED, "popped out, dazed");
+    assert_eq!(r.motion(2).mode, mode::KNOCKED, "popped out, dazed");
     assert_eq!(hp(&r, 2), 100, "unhurt: the can took it");
     let m = r.msgs();
     assert!(m.iter().any(|m| matches!(m, ServerMsg::Bin { c, s: 2, b: 1, .. } if *c == bi as i32)));
@@ -327,19 +327,19 @@ fn a_blast_hurts_by_distance_knocks_everyone_over_and_spares_hiders() {
         let d = |i: usize| (r.room.town.city.bins[i].x - x).hypot(r.room.town.city.bins[i].z - z);
         d(a).total_cmp(&d(b))
     });
-    r.room.players.get_mut(&3).unwrap().sim.mode = mode::HIDDEN;
-    r.room.players.get_mut(&3).unwrap().sim.veh = far.unwrap() as i32;
+    r.room.players.get_mut(&3).unwrap().motion.mode = mode::HIDDEN;
+    r.room.players.get_mut(&3).unwrap().motion.veh = far.unwrap() as i32;
     r.room.explode(x, 0.4, z, 6.5, 95.0, 4, false);
     assert!(hp(&r, 1) < hp(&r, 2) && hp(&r, 2) < 100, "{} {}", hp(&r, 1), hp(&r, 2));
     assert!(hp(&r, 1) <= 100 - 8, "at least 8");
-    assert_eq!(r.sim(1).mode, mode::KNOCKED);
+    assert_eq!(r.motion(1).mode, mode::KNOCKED);
     assert_eq!(hp(&r, 3), 100, "the can took the blast");
     assert_eq!(hp(&r, 4), 100);
     assert!(r.host.received(4).iter().any(|m| matches!(m, ServerMsg::Boom { car: false, .. })), "heard 160 m around");
     // kills credit the owner
     r.room.explode(x, 0.4, z, 6.5, 999.0, 4, false);
     assert_eq!(r.room.info(4).unwrap().kills, 2, "1 and 2: the hider in its can survives the second blast too");
-    assert_eq!(r.sim(3).mode, mode::HIDDEN);
+    assert_eq!(r.motion(3).mode, mode::HIDDEN);
 }
 
 #[test]
@@ -406,10 +406,10 @@ fn a_car_that_burns_goes_up_as_a_wreck_and_hurts_its_driver() {
     r.place(1, x + 30.0, z);
     {
         let p = r.room.players.get_mut(&2).unwrap();
-        p.sim.mode = mode::DRIVING;
-        p.sim.veh = id;
-        p.sim.x = x;
-        p.sim.z = z;
+        p.motion.mode = mode::DRIVING;
+        p.motion.veh = id;
+        p.motion.x = x;
+        p.motion.z = z;
     }
     r.room.damage_car(id, 500.0, 1);
     assert_eq!(r.room.car(id).unwrap().state, 1);
@@ -421,7 +421,7 @@ fn a_car_that_burns_goes_up_as_a_wreck_and_hurts_its_driver() {
     assert!(!c.siren && c.driver == NOBODY);
     assert!(c.wreck_until > r.room.now);
     assert!(hp(&r, 2) < 100, "70 to the driver, who was thrown out");
-    assert_ne!(r.sim(2).mode, mode::DRIVING);
+    assert_ne!(r.motion(2).mode, mode::DRIVING);
     assert!(r.msgs().iter().any(|m| matches!(m, ServerMsg::Boom { car: true, .. })));
     assert!(r.room.info(1).unwrap().score >= 25, "who set it alight is paid for the wreck (and what its blast did)");
 }
@@ -448,16 +448,16 @@ fn a_fast_car_runs_a_raccoon_over_and_the_feed_names_the_bumper() {
     }
     {
         let p = r.room.players.get_mut(&1).unwrap();
-        p.sim.mode = mode::DRIVING;
-        p.sim.veh = id;
-        p.sim.x = x;
-        p.sim.z = z;
+        p.motion.mode = mode::DRIVING;
+        p.motion.veh = id;
+        p.motion.x = x;
+        p.motion.z = z;
     }
     // (a player-driven car does its own running over in its driver's step; the server's pass is for AI/free cars)
     r.room.car_mut(id).unwrap().driver = NOBODY;
-    r.room.players.get_mut(&1).unwrap().sim.mode = mode::FOOT;
+    r.room.players.get_mut(&1).unwrap().motion.mode = mode::FOOT;
     // reach the victim: put the car right on them
-    let v = r.sim(2);
+    let v = r.motion(2);
     {
         let c = r.room.car_mut(id).unwrap();
         c.x = v.x - yaw.sin() * 1.5;
@@ -466,7 +466,7 @@ fn a_fast_car_runs_a_raccoon_over_and_the_feed_names_the_bumper() {
     r.host.clear();
     r.room.step_collisions(DT);
     assert!(hp(&r, 2) < 100, "bumper damage {}", hp(&r, 2));
-    assert_eq!(r.sim(2).mode, mode::KNOCKED);
+    assert_eq!(r.motion(2).mode, mode::KNOCKED);
     assert!(r.msgs().iter().any(|m| matches!(m, ServerMsg::Splat { s: 2, .. })), "flattened on screen");
 }
 
@@ -579,8 +579,8 @@ fn a_train_through_a_free_car_throws_it_into_the_air() {
     let mut r = Rig::warmup();
     r.join(1);
     r.tick(1);
-    let mut pose = trash_panda_sim::train::CarPose::default();
-    trash_panda_sim::train::train_car_pose(0, r.room.now, &mut pose);
+    let mut pose = trash_panda::sim::train::CarPose::default();
+    trash_panda::sim::train::train_car_pose(0, r.room.now, &mut pose);
     let id = (AI_TRAFFIC + 1) as i32;
     {
         let c = r.room.car_mut(id).unwrap();

@@ -1,8 +1,8 @@
 //! The battle-royale fumes: a circle that closes in stages (port of `zone.ts`).
 
-use crate::consts::STEP_UP;
-use crate::rng::Mulberry32;
-use crate::town::Town;
+use crate::sim::consts::STEP_UP;
+use crate::sim::rng::Mulberry32;
+use crate::sim::town::Town;
 
 pub const ZONE_R0: f64 = 185.0;
 pub const ZONE_BOUND: f64 = 150.0;

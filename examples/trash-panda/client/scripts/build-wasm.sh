@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
-# Build trash_panda_predict.wasm (the Rust player step the browser predicts with) into public/.
+# `cyg build` the single game crate and publish its sliced prediction half (game.predict.wasm) into public/.
 set -eu
 cd "$(dirname "$0")/../../../.."
-cargo build -p trash-panda-predict --target wasm32-unknown-unknown --release
-cp target/wasm32-unknown-unknown/release/trash_panda_predict.wasm examples/trash-panda/client/public/trash_panda_predict.wasm
+cargo run -q -p cyg -- build --dir examples/trash-panda --no-client --out target/trash-panda-dist
+cp target/trash-panda-dist/game.predict.wasm examples/trash-panda/client/public/game.predict.wasm

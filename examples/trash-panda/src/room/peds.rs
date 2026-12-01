@@ -1,10 +1,10 @@
 //! Server-driven townsfolk (port of `Pedestrians.ts`): stroll the sidewalks, panic at gunfire, fly when hit.
 
-use trash_panda_sim::consts::*;
-use trash_panda_sim::sim::{step_npc_flight, wrap_angle, NpcBody, RunOver};
+use crate::sim::consts::*;
+use crate::sim::step::{step_npc_flight, wrap_angle, NpcBody, RunOver};
 
-use crate::game::TownRoom;
-use crate::model::{Brain, NpcRt};
+use crate::room::game::TownRoom;
+use crate::state::model::{Brain, NpcRt};
 
 impl TownRoom {
     pub fn peds_populate(&mut self) {

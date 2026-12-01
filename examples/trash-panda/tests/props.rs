@@ -5,10 +5,10 @@ mod common;
 use common::*;
 use engine_sdk::{Client, CygMessage};
 use proptest::prelude::*;
-use trash_panda_room::game::INPUT_BUFFER;
-use trash_panda_room::ids::*;
-use trash_panda_room::msg::ServerMsg;
-use trash_panda_sim::consts::*;
+use trash_panda::room::game::INPUT_BUFFER;
+use trash_panda::state::ids::*;
+use trash_panda::room::msg::ServerMsg;
+use trash_panda::sim::consts::*;
 
 // ---------------------------------------------------------------- id ranges
 proptest! {
@@ -61,7 +61,7 @@ fn the_blocks_hold_what_the_world_can_ever_make() {
     assert!(r.room.town.city.bins.len() as i32 <= SPAN);
     assert!(r.room.town.city.poles.len() as i32 <= SPAN);
     assert!(r.room.town.sewer.manholes.len() as i32 <= SPAN);
-    assert!(r.room.town.city.pickups.len() < trash_panda_room::model::LOOSE_KEY0 as usize);
+    assert!(r.room.town.city.pickups.len() < trash_panda::state::model::LOOSE_KEY0 as usize);
     assert!(ROUND_ID >= roster_eid(SPAN - 1) && GARBAGE_ID < ID_END);
 }
 
@@ -92,7 +92,7 @@ proptest! {
     #[test]
     fn arbitrary_bytes_never_panic_the_message_decoder(b in proptest::collection::vec(any::<u8>(), 0..200)) {
         let _ = ServerMsg::decode_bin(&b);
-        let _ = trash_panda_room::msg::ClientMsg::decode_bin(&b);
+        let _ = trash_panda::room::msg::ClientMsg::decode_bin(&b);
     }
 }
 
@@ -109,12 +109,12 @@ proptest! {
         r.join(1);
         r.join(2);
         for (n, f) in frames.iter().enumerate() {
-            r.room.on_frame(1 + (n as i32 % 3), n as u32, f);
+            r.frame(1 + (n as i32 % 3), n as u32, f);
         }
         prop_assert!(r.room.queued(1) <= INPUT_BUFFER);
         r.tick(ticks);
         for p in r.room.players.values() {
-            let s = p.sim;
+            let s = p.motion;
             for v in [s.x, s.y, s.z, s.vx, s.vy, s.vz, s.yaw, s.lx, s.ly, s.lz, p.aim] {
                 prop_assert!(v.is_finite());
             }
@@ -189,19 +189,19 @@ fn apply(r: &mut Rig, op: &Op) {
         Op::Advance(ms) => r.advance(f64::from(*ms)),
         Op::HideInCan(i, b) => {
             if let Some(p) = r.room.players.get_mut(i) {
-                if p.sim.mode == mode::FOOT {
-                    p.sim.mode = mode::HIDDEN;
-                    p.sim.veh = i32::from(*b) % r.room.town.city.bins.len() as i32;
+                if p.motion.mode == mode::FOOT {
+                    p.motion.mode = mode::HIDDEN;
+                    p.motion.veh = i32::from(*b) % r.room.town.city.bins.len() as i32;
                     r.room.bins_on_hide(*i);
                 }
             }
         }
         Op::Dive(i, moving) => {
             if let Some(p) = r.room.players.get_mut(i) {
-                if p.sim.mode == mode::FOOT {
-                    p.sim.mode = mode::SEWER;
-                    p.sim.lz = 0.0;
-                    p.sim.vx = if *moving { 2.0 } else { 0.0 };
+                if p.motion.mode == mode::FOOT {
+                    p.motion.mode = mode::SEWER;
+                    p.motion.lz = 0.0;
+                    p.motion.vx = if *moving { 2.0 } else { 0.0 };
                     r.room.sewers_on_dive(*i, 0);
                 }
             }
@@ -213,15 +213,15 @@ fn apply(r: &mut Rig, op: &Op) {
         Op::Move(i, a, b) => {
             let (x, z) = spot(*i, *a, *b);
             if let Some(p) = r.room.players.get_mut(i) {
-                p.sim.x = x;
-                p.sim.z = z;
+                p.motion.x = x;
+                p.motion.z = z;
             }
         }
         Op::Spectate(a, b) => r.room.spectate(*a, *b),
-        Op::Frame(i, f) => r.room.on_frame(*i, 1, f),
+        Op::Frame(i, f) => r.frame(*i, 1, f),
         Op::Kill(i) => r.room.damage_player(*i, 999.0, None, "zone", -1),
         Op::Hit(a, b) => {
-            let (x, z) = r.room.players.get(b).map_or((0.0, 0.0), |p| (p.sim.x, p.sim.z));
+            let (x, z) = r.room.players.get(b).map_or((0.0, 0.0), |p| (p.motion.x, p.motion.z));
             r.room.explode(x, 0.5, z, 6.5, 40.0, *a, false)
         }
     }
@@ -245,7 +245,7 @@ fn check(r: &mut Rig) -> Result<(), TestCaseError> {
             let secret = r.room.is_secret(s);
             if secret && s != watched {
                 prop_assert!(!r.visible(v, s), "{s} is a secret from {v}");
-                let (x, z) = (r.room.players[&s].sim.x as f32, r.room.players[&s].sim.z as f32);
+                let (x, z) = (r.room.players[&s].motion.x as f32, r.room.players[&s].motion.z as f32);
                 prop_assert!(!contains(&bytes, &x.to_le_bytes()), "x of secret {s} in {v}'s snapshot");
                 prop_assert!(!contains(&bytes, &z.to_le_bytes()), "z of secret {s} in {v}'s snapshot");
             }
@@ -265,7 +265,7 @@ fn check(r: &mut Rig) -> Result<(), TestCaseError> {
         prop_assert_eq!(r.room.roster_st.get(roster_eid(i)).is_some(), r.room.roster.contains_key(&i));
     }
     for p in r.room.players.values() {
-        prop_assert!(p.sim.x.is_finite() && p.sim.z.is_finite() && (0..=100).contains(&p.hp));
+        prop_assert!(p.motion.x.is_finite() && p.motion.z.is_finite() && (0..=100).contains(&p.hp));
     }
     Ok(())
 }

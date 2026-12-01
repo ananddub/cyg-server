@@ -1,6 +1,6 @@
 //! A player's outfit, packed in the 32-bit `look` (port of `outfit.ts`; swatch labels are client-only).
 
-use crate::rng::Mulberry32;
+use crate::sim::rng::Mulberry32;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Swatch {

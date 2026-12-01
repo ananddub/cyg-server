@@ -411,6 +411,31 @@
       #load-tip:has(span:empty) { visibility: hidden; }
       #load-tip span { transition: opacity .3s ease; }
       @media (prefers-reduced-motion: reduce) { #load-bar::after { animation: none; } #load-tip span { transition: none; } }
+      /* the corner volume control: over the menu and the game, never in the way (pointer-events only on itself) */
+      #audio {
+        --u: clamp(0.7px, min(calc(100dvh / 760), calc(100vw / 1100)), 1.7px);
+        position: fixed; right: calc(14 * var(--u)); bottom: calc(14 * var(--u)); z-index: 30; display: flex; align-items: center; gap: calc(8 * var(--u));
+        padding: calc(5 * var(--u)) calc(12 * var(--u)) calc(5 * var(--u)) calc(6 * var(--u)); background: var(--sheet); border: calc(2 * var(--u)) solid var(--ink);
+        border-radius: calc(999 * var(--u)); box-shadow: 0 calc(3 * var(--u)) 0 var(--ink); opacity: .5; transition: opacity .15s; user-select: none; -webkit-user-select: none;
+      }
+      #audio:hover, #audio:focus-within { opacity: 1; }
+      #audio button {
+        all: unset; box-sizing: border-box; cursor: pointer; width: calc(30 * var(--u)); height: calc(30 * var(--u)); min-width: 24px; min-height: 24px; display: grid; place-items: center;
+        border-radius: 50%; background: var(--sun); color: var(--ink); transition: background .12s;
+      }
+      #audio button:hover { background: #fff; }
+      #audio button:focus-visible { outline: calc(3 * var(--u)) solid var(--sky); outline-offset: calc(2 * var(--u)); }
+      #audio svg { width: 62%; height: 62%; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+      #audio .x, #audio.off .wave { display: none; }
+      #audio.off .x { display: inline; }
+      #audio.off button { background: var(--pink); }
+      #audio input {
+        --fill: 60%; -webkit-appearance: none; appearance: none; width: calc(96 * var(--u)); min-width: 64px; height: calc(8 * var(--u)); min-height: 6px; margin: 0; cursor: pointer;
+        border-radius: 99px; background: linear-gradient(90deg, var(--sun) var(--fill), rgba(255, 255, 255, .25) var(--fill));
+      }
+      #audio.off input { background: linear-gradient(90deg, var(--pink) var(--fill), rgba(255, 255, 255, .25) var(--fill)); }
+      #audio input::-webkit-slider-thumb { -webkit-appearance: none; width: calc(16 * var(--u)); height: calc(16 * var(--u)); min-width: 12px; min-height: 12px; border-radius: 50%; background: #fff; border: calc(2.5 * var(--u)) solid var(--ink); }
+      #audio input::-moz-range-thumb { width: calc(12 * var(--u)); height: calc(12 * var(--u)); border-radius: 50%; background: #fff; border: calc(2.5 * var(--u)) solid var(--ink); }
     </style>
   </head>
   <body>
@@ -489,6 +514,10 @@
         <span class="label">LOADING…</span>
         <small class="sub"><span id="status"></span><span class="enter">or press <kbd class="for-keys">Enter</kbd><kbd class="for-pad" data-pad="a"></kbd></span></small>
       </button>
+    </div>
+    <div id="audio" role="group" aria-label="Sound">
+      <button id="audio-mute" type="button" aria-label="Mute"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor"/><path class="wave" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/><path class="x" d="M17 9l5 6M22 9l-5 6"/></svg></button>
+      <input id="audio-vol" type="range" min="0" max="100" step="1" value="60" aria-label="Volume">
     </div>
     <script type="module" src="/src/client/main.ts"></script>
   </body>

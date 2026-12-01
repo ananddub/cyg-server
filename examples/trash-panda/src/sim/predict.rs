@@ -1,117 +1,16 @@
-//! Glue to the cyg prediction ABI: the 27 sim fields as a `PredictState`, the wire input frame as a
+//! Glue to the cyg prediction ABI: `PlayerMotion` (the 27 sim fields, `#[derive(PredictState)]` right
+//! on the sim's own struct: no f32 mirror) as the predicted state, the wire input frame as a
 //! `PredictInput` (+ `CygInput` with the `cyg` feature), and the cars a client saw as a `PredictWorld`.
 //!
 //! `predict_step_fn` is the body of the `#[predict_step]` export (kept un-annotated here so the
 //! sim crate stays an rlib that both the room and a browser wasm can link without extra exports).
 
-use cyg_shared_engine::{PredictInput, PredictState, PredictWorld};
+use cyg_shared_engine::{PredictInput, PredictWorld};
 
-use crate::consts::{BIN_REACH, GULL_SNATCH_R, PICKUP_FOOD, TICK_RATE};
-use crate::sim::{in_pickup_reach, in_snatch_reach, step_player, InputLike, Player, SeenCar, SeenManhole, SeenNpc, SeenPickup, SimCtx, WorldView};
-use crate::town::Town;
-use crate::train::CarPose;
-
-/// The raccoon's 27 simulated fields, in `SIM_FIELDS` order, as the f32 values prediction carries.
-#[derive(Debug, Clone, Copy, Default, PartialEq, PredictState)]
-pub struct Raccoon {
-    pub x: f32,
-    pub y: f32,
-    pub z: f32,
-    pub vx: f32,
-    pub vy: f32,
-    pub vz: f32,
-    pub yaw: f32,
-    pub mode: f32,
-    pub veh: f32,
-    pub lx: f32,
-    pub ly: f32,
-    pub lz: f32,
-    pub lyaw: f32,
-    pub steer: f32,
-    pub yaw_rate: f32,
-    pub grounded: f32,
-    pub weapon: f32,
-    pub ammo1: f32,
-    pub ammo2: f32,
-    pub ammo3: f32,
-    pub ammo4: f32,
-    pub cd: f32,
-    pub timer: f32,
-    pub zoomies: f32,
-    pub charge: f32,
-    pub coyote: f32,
-    pub stench: f32,
-}
-
-impl Raccoon {
-    pub fn to_player(&self) -> Player {
-        let f = |v: f32| f64::from(v);
-        let i = |v: f32| if v.is_finite() { v.round() as i32 } else { 0 };
-        Player {
-            x: f(self.x),
-            y: f(self.y),
-            z: f(self.z),
-            vx: f(self.vx),
-            vy: f(self.vy),
-            vz: f(self.vz),
-            yaw: f(self.yaw),
-            mode: i(self.mode),
-            veh: i(self.veh),
-            lx: f(self.lx),
-            ly: f(self.ly),
-            lz: f(self.lz),
-            lyaw: f(self.lyaw),
-            steer: f(self.steer),
-            yaw_rate: f(self.yaw_rate),
-            grounded: self.grounded != 0.0,
-            weapon: i(self.weapon),
-            ammo1: i(self.ammo1),
-            ammo2: i(self.ammo2),
-            ammo3: i(self.ammo3),
-            ammo4: i(self.ammo4),
-            cd: i(self.cd),
-            timer: i(self.timer),
-            zoomies: i(self.zoomies),
-            charge: i(self.charge),
-            coyote: i(self.coyote),
-            stench: i(self.stench),
-        }
-    }
-
-    pub fn from_player(p: &Player) -> Raccoon {
-        let f = |v: f64| v as f32;
-        let i = |v: i32| v as f32;
-        Raccoon {
-            x: f(p.x),
-            y: f(p.y),
-            z: f(p.z),
-            vx: f(p.vx),
-            vy: f(p.vy),
-            vz: f(p.vz),
-            yaw: f(p.yaw),
-            mode: i(p.mode),
-            veh: i(p.veh),
-            lx: f(p.lx),
-            ly: f(p.ly),
-            lz: f(p.lz),
-            lyaw: f(p.lyaw),
-            steer: f(p.steer),
-            yaw_rate: f(p.yaw_rate),
-            grounded: if p.grounded { 1.0 } else { 0.0 },
-            weapon: i(p.weapon),
-            ammo1: i(p.ammo1),
-            ammo2: i(p.ammo2),
-            ammo3: i(p.ammo3),
-            ammo4: i(p.ammo4),
-            cd: i(p.cd),
-            timer: i(p.timer),
-            zoomies: i(p.zoomies),
-            charge: i(p.charge),
-            coyote: i(p.coyote),
-            stench: i(p.stench),
-        }
-    }
-}
+use crate::sim::consts::{BIN_REACH, GULL_SNATCH_R, PICKUP_FOOD, TICK_RATE};
+use crate::sim::step::{in_pickup_reach, in_snatch_reach, step_player, InputLike, PlayerMotion, SeenCar, SeenManhole, SeenNpc, SeenPickup, SimCtx, WorldView};
+use crate::sim::town::Town;
+use crate::sim::train::CarPose;
 
 /// Button bits of [`Cmd::Frame::buttons`].
 pub mod button {
@@ -126,7 +25,7 @@ pub mod button {
 
 /// One input frame on the wire: sticks as int8 ×100, `aim` in rad, `pitch` in 1/10000 rad.
 #[derive(Debug, Clone, Copy, PartialEq, PredictInput)]
-#[cfg_attr(feature = "cyg", derive(engine_sdk::CygInput))]
+#[derive(engine_sdk::CygInput)]
 pub enum Cmd {
     Frame { mx: i8, mz: i8, throttle: i8, steer: i8, aim: f32, pitch: i16, buttons: u8, weapon: u8 },
 }
@@ -182,6 +81,17 @@ pub struct WorldPickup {
     pub z: f32,
 }
 
+/// A townsperson a car can hit, as the client sees them (on their feet or lying KO, none our own car
+/// already sent flying), reckoned to the input's time: where the server rewinds them to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, PredictWorld)]
+pub struct WorldNpc {
+    /// Their index in the room's `npcs` (the key a run-over names them by).
+    pub key: u32,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
 /// What the predicted step reads that isn't the static town or a train: the room clock, the cars,
 /// loot, and the few bits of dynamic state a bin / lamp post / manhole adds to the static town.
 #[derive(Debug, Clone, Default, PartialEq, PredictWorld)]
@@ -192,6 +102,9 @@ pub struct World {
     pub hp_full: u8,
     /// 1 while the sewer is flooded (no manhole to enter).
     pub flooded: u8,
+    /// 1 while the round is frozen before GO (the server's `round_frozen(arrival time)`): movement and
+    /// actions are dead, so the prediction must not slide the raccoon the server won't move.
+    pub frozen: u8,
     #[predict_world(max = 16)]
     pub cars: Vec<WorldCar>,
     #[predict_world(max = 32)]
@@ -205,6 +118,9 @@ pub struct World {
     /// Manholes whose lid is off.
     #[predict_world(max = 16)]
     pub open_manholes: Vec<u16>,
+    /// Townsfolk near enough for a car to hit.
+    #[predict_world(max = 16)]
+    pub npcs: Vec<WorldNpc>,
 }
 
 impl WorldCar {
@@ -229,7 +145,7 @@ impl WorldCar {
 }
 
 impl WorldView for World {
-    fn cars(&self, x: f64, z: f64, r: f64, f: &mut dyn FnMut(&SeenCar)) {
+    fn cars(&self, x: f64, z: f64, r: f64, f: &mut impl FnMut(&SeenCar)) {
         for c in &self.cars {
             let s = c.seen();
             if (s.pose.x - x).powi(2) + (s.pose.z - z).powi(2) <= r * r {
@@ -264,7 +180,14 @@ impl WorldView for World {
         with_town(|t| t.poles_near(x, z, r, &mut near));
         out.extend(near.into_iter().filter(|i| !self.poles_down.contains(&(*i as u16))));
     }
-    fn npcs(&self, _: f64, _: f64, _: f64, _: f64, _: &mut smallvec::SmallVec<[SeenNpc; 8]>) {}
+    fn npcs(&self, x: f64, z: f64, r: f64, _: f64, out: &mut smallvec::SmallVec<[SeenNpc; 8]>) {
+        for n in &self.npcs {
+            let (nx, ny, nz) = (f64::from(n.x), f64::from(n.y), f64::from(n.z));
+            if (nx - x).powi(2) + (nz - z).powi(2) <= r * r {
+                out.push(SeenNpc { key: n.key, x: nx, y: ny, z: nz });
+            }
+        }
+    }
     fn manhole(&self, x: f64, z: f64, r: f64) -> Option<SeenManhole> {
         if self.flooded != 0 {
             return None;
@@ -308,14 +231,46 @@ pub fn town_rc() -> std::rc::Rc<Town> {
     TOWN.with(std::rc::Rc::clone)
 }
 
-/// The predicted step: `Raccoon` + one input frame + the frozen world → the next `Raccoon`.
-/// The body of a `#[predict_step]` export (`fn step(&mut Raccoon, &Cmd, &World)`).
-pub fn predict_step_fn(r: &mut Raccoon, cmd: &Cmd, world: &World) {
+thread_local! {
+    /// What the last predicted step set off (see [`events_bytes`]).
+    static EVENTS: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The one-way events of the newest [`predict_step_fn`], little-endian: `u8` n, then n lamp posts
+/// knocked over (`u16` index, `i32` fall), then `u8` m, then m townsfolk run over (`u32` key, 7 x `f32`:
+/// x y z vx vy vz at). The state fields can't say these (a post that fell, a body that flew), and a
+/// predicted car that doesn't remember them hits the very same post / person again on its next step.
+pub fn events_bytes() -> Vec<u8> {
+    EVENTS.with(|e| e.borrow().clone())
+}
+
+fn record_events(ctx: &SimCtx) {
+    EVENTS.with(|e| {
+        let mut b = e.borrow_mut();
+        b.clear();
+        b.push(ctx.knocked.len().min(255) as u8);
+        for k in ctx.knocked.iter().take(255) {
+            b.extend_from_slice(&(k.i as u16).to_le_bytes());
+            b.extend_from_slice(&k.fall.to_le_bytes());
+        }
+        b.push(ctx.run_over.len().min(255) as u8);
+        for h in ctx.run_over.iter().take(255) {
+            b.extend_from_slice(&h.key.to_le_bytes());
+            for v in [h.x, h.y, h.z, h.vx, h.vy, h.vz, h.at] {
+                b.extend_from_slice(&(v as f32).to_le_bytes());
+            }
+        }
+    });
+}
+
+/// The predicted step: `PlayerMotion` + one input frame + the frozen world → the next `PlayerMotion`.
+/// The body of a `#[predict_step]` export (`fn step(&mut PlayerMotion, &Cmd, &World)`).
+pub fn predict_step_fn(p: &mut PlayerMotion, cmd: &Cmd, world: &World) {
     let input = cmd.to_input();
     with_town(|town| {
         let mut ctx = SimCtx::new(1.0 / TICK_RATE, world.server_time);
-        let mut p = r.to_player();
-        step_player(town, &mut ctx, &mut p, &input, world);
-        *r = Raccoon::from_player(&p);
+        ctx.frozen = world.frozen != 0;
+        step_player(town, &mut ctx, p, &input, world);
+        record_events(&ctx);
     });
 }

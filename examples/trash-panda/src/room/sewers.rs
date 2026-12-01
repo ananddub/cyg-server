@@ -11,14 +11,14 @@
 
 use std::collections::BTreeMap;
 
-use trash_panda_sim::consts::*;
-use trash_panda_sim::sewer::sewer_flooded;
-use trash_panda_sim::sim::air_left;
+use crate::sim::consts::*;
+use crate::sim::sewer::sewer_flooded;
+use crate::sim::step::air_left;
 
-use crate::game::TownRoom;
-use crate::ids::*;
-use crate::model::lid_byte;
-use crate::msg::{hole_event, icon, ServerMsg};
+use crate::room::game::TownRoom;
+use crate::state::ids::*;
+use crate::state::model::lid_byte;
+use crate::room::msg::{hole_event, icon, ServerMsg};
 
 #[derive(Debug, Clone, Default)]
 pub struct SewersRt {
@@ -47,7 +47,7 @@ impl TownRoom {
     /// dive (`BIN_REVEAL_MS`), or it has set off along a pipe already (which pipe, and which way, is the secret).
     pub fn sewer_secret(&self, sid: i32) -> bool {
         let Some(p) = self.players.get(&sid) else { return false };
-        p.sim.mode == mode::SEWER && (p.sim.vx != 0.0 || self.now - self.sewers.down_at.get(&sid).copied().unwrap_or(f64::NEG_INFINITY) >= BIN_REVEAL_MS)
+        p.motion.mode == mode::SEWER && (p.motion.vx != 0.0 || self.now - self.sewers.down_at.get(&sid).copied().unwrap_or(f64::NEG_INFINITY) >= BIN_REVEAL_MS)
     }
 
     /// `sid`'s step went down manhole `i` (dove in, or fell into the open hole): its lid rattles shut over them.
@@ -63,7 +63,7 @@ impl TownRoom {
         self.sewers.down_at.remove(&sid);
         self.reveal(sid);
         let Some(p) = self.players.get(&sid) else { return };
-        let yaw = p.sim.vx.atan2(p.sim.vz) + std::f64::consts::PI;
+        let yaw = p.motion.vx.atan2(p.motion.vz) + std::f64::consts::PI;
         self.sewers_open(i, yaw);
         let Some(m) = self.hole(i) else { return };
         self.broadcast_near(&ServerMsg::Manhole { m: i, s: sid, e: hole_event::OUT }, m.0, m.1, NEAR_EVENTS, Some(sid));
@@ -99,10 +99,10 @@ impl TownRoom {
         let ids: Vec<i32> = self.players.keys().copied().collect();
         for sid in ids {
             let Some(p) = self.players.get(&sid) else { continue };
-            if p.sim.mode != mode::SEWER || p.sim.vx != 0.0 {
+            if p.motion.mode != mode::SEWER || p.motion.vx != 0.0 {
                 continue;
             }
-            let Some(m) = self.hole(p.sim.lz as i32) else { continue };
+            let Some(m) = self.hole(p.motion.lz as i32) else { continue };
             if (m.0 - x).powi(2) + (m.1 - z).powi(2) > MANHOLE_BLAST_R.powi(2) {
                 continue;
             }
@@ -122,12 +122,12 @@ impl TownRoom {
     /// moment: gassed out, or the round's over. Not their step's doing: their client corrects.
     pub fn sewers_eject(&mut self, sid: i32, yaw: f64, dazed: bool) {
         let Some(p) = self.players.get_mut(&sid) else { return };
-        if p.sim.mode != mode::SEWER {
+        if p.motion.mode != mode::SEWER {
             return;
         }
-        let i = p.sim.lz as i32;
+        let i = p.motion.lz as i32;
         let m = usize::try_from(i).ok().and_then(|i| self.town.sewer.manholes.get(i)).map(|m| (m.x, m.z));
-        let s = &mut p.sim;
+        let s = &mut p.motion;
         s.mode = if dazed { mode::KNOCKED } else { mode::FOOT };
         s.veh = -1;
         if let Some(m) = m {
@@ -167,20 +167,20 @@ impl TownRoom {
         let ids: Vec<i32> = self.players.keys().copied().collect();
         for sid in ids {
             let Some(p) = self.players.get(&sid) else { continue };
-            if p.sim.mode != mode::SEWER {
+            if p.motion.mode != mode::SEWER {
                 continue;
             }
             if flooded {
-                let yaw = p.sim.yaw;
+                let yaw = p.motion.yaw;
                 self.sewers_eject(sid, yaw, false);
                 continue;
             }
-            if air_left(p.sim.stench) > SEWER_COUGH_S || now < self.sewers.cough_at.get(&sid).copied().unwrap_or(0.0) {
+            if air_left(p.motion.stench) > SEWER_COUGH_S || now < self.sewers.cough_at.get(&sid).copied().unwrap_or(0.0) {
                 continue;
             }
             self.sewers.cough_at.insert(sid, now + SEWER_COUGH_MS);
             // (from the manhole they're under, or last passed)
-            let i = p.sim.lz as i32;
+            let i = p.motion.lz as i32;
             if let Some(m) = self.hole(i) {
                 self.broadcast_near(&ServerMsg::Manhole { m: i, s: NOBODY, e: hole_event::COUGH }, m.0, m.1, NEAR_EVENTS, Some(sid));
             }

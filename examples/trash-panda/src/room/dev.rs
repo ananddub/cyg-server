@@ -1,11 +1,11 @@
 //! Test/dev hooks (the original's `dbg_*` messages). The handlers always exist (tests drive them); the wire
 //! entry points are only routed with the `dev` feature.
 
-use trash_panda_sim::consts::*;
-use trash_panda_sim::sim::{add_ammo, get_ammo};
-use trash_panda_sim::train::TRAIN_SLOTS;
+use crate::sim::consts::*;
+use crate::sim::step::{add_ammo, get_ammo};
+use crate::sim::train::TRAIN_SLOTS;
 
-use crate::game::TownRoom;
+use crate::room::game::TownRoom;
 
 impl TownRoom {
     /// Teleport yourself. With `yaw` while driving, the car comes along (and faces `yaw`).
@@ -15,11 +15,11 @@ impl TownRoom {
         }
         let Some(p) = self.players.get_mut(&sid) else { return };
         p.life = p.life.wrapping_add(1);
-        let driving = p.sim.mode == mode::DRIVING;
-        let veh = p.sim.veh;
+        let driving = p.motion.mode == mode::DRIVING;
+        let veh = p.motion.veh;
         if driving {
             if let Some(yaw) = yaw.filter(|v| v.is_finite()) {
-                let s = &mut p.sim;
+                let s = &mut p.motion;
                 s.x = x;
                 s.z = z;
                 s.y = 0.0;
@@ -41,8 +41,8 @@ impl TownRoom {
             }
         }
         // (a gull stays a gull: up where it was, or at `y`)
-        if p.sim.mode == mode::GULL {
-            let s = &mut p.sim;
+        if p.motion.mode == mode::GULL {
+            let s = &mut p.motion;
             s.x = x;
             s.z = z;
             s.y = y.unwrap_or(s.y);
@@ -55,7 +55,7 @@ impl TownRoom {
         if driving {
             self.release_car(sid);
         }
-        let s = &mut self.players.get_mut(&sid).unwrap().sim;
+        let s = &mut self.players.get_mut(&sid).unwrap().motion;
         s.x = x;
         s.z = z;
         s.y = y.unwrap_or(0.0);
@@ -75,12 +75,12 @@ impl TownRoom {
         if slot < 0 || slot as usize >= TRAIN_SLOTS || !u.is_finite() || !self.players.contains_key(&sid) {
             return;
         }
-        if self.players[&sid].sim.mode == mode::DRIVING {
+        if self.players[&sid].motion.mode == mode::DRIVING {
             self.release_car(sid);
         }
         let p = self.players.get_mut(&sid).unwrap();
         p.life = p.life.wrapping_add(1);
-        let s = &mut p.sim;
+        let s = &mut p.motion;
         s.charge = 0;
         s.mode = mode::TRAIN;
         s.veh = slot;
@@ -97,8 +97,8 @@ impl TownRoom {
     /// Give yourself the zoomies for `s` seconds (0 ends them).
     pub fn dbg_zoomies(&mut self, sid: i32, s: f64) {
         if let Some(p) = self.players.get_mut(&sid) {
-            if p.sim.mode != mode::DEAD && s.is_finite() {
-                p.sim.zoomies = ticks(s).clamp(0, 0xffff);
+            if p.motion.mode != mode::DEAD && s.is_finite() {
+                p.motion.zoomies = ticks(s).clamp(0, 0xffff);
             }
         }
     }
@@ -106,7 +106,7 @@ impl TownRoom {
     /// Set your own health (to get knocked out quickly in a scripted round).
     pub fn dbg_hp(&mut self, sid: i32, hp: i32) {
         if let Some(p) = self.players.get_mut(&sid) {
-            if p.sim.mode != mode::DEAD {
+            if p.motion.mode != mode::DEAD {
                 p.hp = hp.clamp(1, PLAYER_MAX_HP as i32);
             }
         }
@@ -118,8 +118,8 @@ impl TownRoom {
             return;
         }
         if let Some(p) = self.players.get_mut(&sid) {
-            let have = get_ammo(&p.sim, w) as i32;
-            add_ammo(&mut p.sim, w, n - have);
+            let have = get_ammo(&p.motion, w) as i32;
+            add_ammo(&mut p.motion, w, n - have);
         }
     }
 
@@ -137,15 +137,15 @@ impl TownRoom {
     pub fn dbg_sewer(&mut self, sid: i32, i: i32) {
         let Some(m) = usize::try_from(i).ok().and_then(|i| self.town.sewer.manholes.get(i)).map(|m| (m.x, m.z, m.edge, m.s)) else { return };
         let Some(p) = self.players.get(&sid) else { return };
-        if p.sim.mode == mode::DEAD || p.sim.mode == mode::GULL {
+        if p.motion.mode == mode::DEAD || p.motion.mode == mode::GULL {
             return;
         }
-        if p.sim.mode == mode::DRIVING {
+        if p.motion.mode == mode::DRIVING {
             self.release_car(sid);
         }
         let p = self.players.get_mut(&sid).unwrap();
         p.life = p.life.wrapping_add(1);
-        let s = &mut p.sim;
+        let s = &mut p.motion;
         s.mode = mode::SEWER;
         s.veh = m.2 as i32;
         s.lx = m.3;

@@ -234,5 +234,5 @@ pub fn hash32(ints: &[i32]) -> u32 {
 
 /// Snap to 1/1024 m (`q`).
 pub fn q(v: f64) -> f64 {
-    crate::consts::js_round(v * 1024.0) / 1024.0
+    crate::sim::consts::js_round(v * 1024.0) / 1024.0
 }

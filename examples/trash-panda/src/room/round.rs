@@ -5,16 +5,16 @@
 
 use std::collections::BTreeMap;
 
-use trash_panda_sim::consts::*;
-use trash_panda_sim::rng::Mulberry32;
-use trash_panda_sim::sim::local_to_world;
-use trash_panda_sim::train::{train_point_world, CarPose};
-use trash_panda_sim::zone::*;
+use crate::sim::consts::*;
+use crate::sim::rng::Mulberry32;
+use crate::sim::step::local_to_world;
+use crate::sim::train::{train_point_world, CarPose};
+use crate::sim::zone::*;
 
-use crate::game::TownRoom;
-use crate::ids::NOBODY;
-use crate::model::PickupRt;
-use crate::msg::{icon, round_event, ServerMsg};
+use crate::room::game::TownRoom;
+use crate::state::ids::NOBODY;
+use crate::state::model::PickupRt;
+use crate::room::msg::{icon, round_event, ServerMsg};
 
 #[derive(Debug, Clone, Copy)]
 pub struct RoundOptions {
@@ -126,7 +126,7 @@ impl TownRoom {
             return;
         }
         if let Some(p) = self.players.get_mut(&killer) {
-            if p.sim.mode != mode::DEAD {
+            if p.motion.mode != mode::DEAD {
                 p.hp = (p.hp + KILL_HEAL as i32).min(PLAYER_MAX_HP as i32);
             }
         }
@@ -148,7 +148,7 @@ impl TownRoom {
     /// sending inputs (a dropped connection): place them from what they ride instead.
     pub fn live_pos(&self, sid: i32) -> (f64, f64) {
         let Some(p) = self.players.get(&sid) else { return (0.0, 0.0) };
-        let s = &p.sim;
+        let s = &p.motion;
         if s.mode == mode::TRAIN {
             return train_point_world(s.veh.max(0) as usize % TRAIN_SLOTS_N, self.now, s.lx, s.lz);
         }
@@ -290,7 +290,7 @@ impl TownRoom {
         r.winner = winner;
         // a winner hiding in a trash can (or down the sewer) hops out for the victory lap
         if winner != NOBODY && self.players.contains_key(&winner) {
-            let yaw = self.players[&winner].sim.yaw;
+            let yaw = self.players[&winner].motion.yaw;
             self.bins_eject(winner, 0.0, 0.0, false);
             self.sewers_eject(winner, yaw, false);
         }
@@ -331,7 +331,7 @@ impl TownRoom {
         for sid in all {
             let Some(p) = self.players.get(&sid) else { continue };
             let Some(info) = self.roster.get_mut(&sid) else { continue };
-            let sitting = info.status != player_status::PLAYING || p.sim.mode == mode::DEAD || p.sim.mode == mode::GULL;
+            let sitting = info.status != player_status::PLAYING || p.motion.mode == mode::DEAD || p.motion.mode == mode::GULL;
             info.status = player_status::PLAYING;
             info.place = 0;
             if sitting {
@@ -409,7 +409,7 @@ impl TownRoom {
         let ids: Vec<i32> = self.players.keys().copied().collect();
         for sid in ids {
             let Some(p) = self.players.get(&sid) else { continue };
-            if p.sim.mode == mode::DEAD || !self.is_playing(sid) {
+            if p.motion.mode == mode::DEAD || !self.is_playing(sid) {
                 continue;
             }
             let (x, z) = self.live_pos(sid);
@@ -425,7 +425,7 @@ impl TownRoom {
                 continue;
             }
             // fumigated: a trash can or the sewer doesn't keep the gas out, and nobody stays in one coughing
-            let (m, name) = (self.players[&sid].sim.mode, self.players[&sid].name.clone());
+            let (m, name) = (self.players[&sid].motion.mode, self.players[&sid].name.clone());
             let (zx, zz) = (self.round.zs.x, self.round.zs.z);
             if m == mode::HIDDEN {
                 self.bins_eject(sid, zx - x, zz - z, false);
@@ -534,8 +534,8 @@ impl TownRoom {
         let mut taken: Vec<(f64, f64)> = Vec::new();
         if from_players {
             for (sid, p) in &self.players {
-                if self.is_playing(*sid) && p.sim.mode != mode::DEAD {
-                    taken.push((p.sim.x, p.sim.z));
+                if self.is_playing(*sid) && p.motion.mode != mode::DEAD {
+                    taken.push((p.motion.x, p.motion.z));
                 }
             }
         }
@@ -564,4 +564,4 @@ impl TownRoom {
 }
 
 /// `train::TRAIN_SLOTS` as a `usize` for slot arithmetic.
-const TRAIN_SLOTS_N: usize = trash_panda_sim::train::TRAIN_SLOTS;
+const TRAIN_SLOTS_N: usize = crate::sim::train::TRAIN_SLOTS;

@@ -1,9 +1,9 @@
 //! The traffic lanes (port of `lanes.ts`), built from the street graph.
 
-use crate::consts::LANE_OFFSET;
-use crate::geom::{line_at, make_line, p2, Line, LinePoint, P2};
-use crate::layout::{EDGE_NO_CARS, EDGE_NO_TRAFFIC};
-use crate::town::Roads;
+use crate::sim::consts::LANE_OFFSET;
+use crate::sim::geom::{line_at, make_line, p2, Line, LinePoint, P2};
+use crate::sim::layout::{EDGE_NO_CARS, EDGE_NO_TRAFFIC};
+use crate::sim::town::Roads;
 
 #[derive(Debug, Clone)]
 pub struct Lane {

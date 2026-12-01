@@ -11,13 +11,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use trash_panda_sim::consts::*;
-use trash_panda_sim::hitscan::RACCOON_TOP;
-use trash_panda_sim::sim::{step_drop, GrenadeLike, DROP_SUBSTEP};
-use trash_panda_sim::town::circle_obb;
+use crate::sim::consts::*;
+use crate::sim::hitscan::RACCOON_TOP;
+use crate::sim::step::{step_drop, GrenadeLike, DROP_SUBSTEP};
+use crate::sim::town::circle_obb;
 
-use crate::game::TownRoom;
-use crate::msg::ServerMsg;
+use crate::room::game::TownRoom;
+use crate::room::msg::ServerMsg;
 
 /// V (fly / watch) is heeded at most this often (ms).
 const TOGGLE_MS: f64 = 1500.0;
@@ -74,7 +74,7 @@ impl TownRoom {
         if now < self.gulls.toggled_at.get(&sid).copied().unwrap_or(f64::NEG_INFINITY) + TOGGLE_MS {
             return false;
         }
-        let s = p.sim;
+        let s = p.motion;
         if on {
             if !self.gulls.watchers.remove(&sid) && s.mode != mode::DEAD {
                 return false;
@@ -115,7 +115,7 @@ impl TownRoom {
             let ids: Vec<i32> = self.players.keys().copied().collect();
             for sid in ids {
                 let Some(p) = self.players.get(&sid) else { continue };
-                if p.sim.mode != mode::DEAD || self.gulls.watchers.contains(&sid) {
+                if p.motion.mode != mode::DEAD || self.gulls.watchers.contains(&sid) {
                     continue;
                 }
                 let Some(info) = self.roster.get(&sid) else { continue };
@@ -138,7 +138,7 @@ impl TownRoom {
     /// hiding: that would give them away), else over the middle of the circle.
     fn gulls_hatch(&mut self, sid: i32) {
         let Some(p) = self.players.get(&sid) else { return };
-        let s = p.sim;
+        let s = p.motion;
         let (mut x, mut z, mut y, mut cd) = (s.x, s.z, 0.0, 0);
         let parked = (s.x - PARK_X).abs() < 1.0 && (s.z - PARK_Z).abs() < 1.0;
         let back = self.gulls.landed.remove(&sid);
@@ -146,7 +146,7 @@ impl TownRoom {
             (x, y, z, cd) = (b.0, b.1, b.2, b.3);
         } else if parked {
             let wid = self.watching(sid);
-            let w = self.players.get(&wid).filter(|w| wid != sid && !hidden(w.sim.mode)).map(|w| (w.sim.x, w.sim.z));
+            let w = self.players.get(&wid).filter(|w| wid != sid && !hidden(w.motion.mode)).map(|w| (w.motion.x, w.motion.z));
             if let Some((wx, wz)) = w {
                 let a = self.rand() * std::f64::consts::PI * 2.0;
                 x = wx + a.cos() * 8.0;
@@ -158,7 +158,7 @@ impl TownRoom {
         }
         let floor = self.town.ground_height(x, z, 40.0);
         let p = self.players.get_mut(&sid).unwrap();
-        let s = &mut p.sim;
+        let s = &mut p.motion;
         s.mode = mode::GULL;
         s.veh = -1;
         s.x = x;
@@ -201,29 +201,29 @@ impl TownRoom {
     /// moment. Not its step's doing: its client corrects onto it.
     pub fn gulls_shoo(&mut self, sid: i32, by: i32, dx: f64, dz: f64) {
         let Some(p) = self.players.get(&sid) else { return };
-        if p.sim.mode != mode::GULL || p.sim.timer > 0 {
+        if p.motion.mode != mode::GULL || p.motion.timer > 0 {
             return;
         }
         self.gulls_drop_carried(sid);
         let l = dx.hypot(dz).max(1e-12);
         let p = self.players.get_mut(&sid).unwrap();
-        p.sim.timer = ticks(GULL_SHOO_S);
-        p.sim.vx = (dx / l) * 6.0;
-        p.sim.vz = (dz / l) * 6.0;
-        p.sim.vy = 3.0;
-        let (x, z) = (p.sim.x, p.sim.z);
+        p.motion.timer = ticks(GULL_SHOO_S);
+        p.motion.vx = (dx / l) * 6.0;
+        p.motion.vz = (dz / l) * 6.0;
+        p.motion.vy = 3.0;
+        let (x, z) = (p.motion.x, p.motion.z);
         self.broadcast_near(&ServerMsg::Shoo { s: sid, b: by }, x, z, NEAR_EVENTS, None);
     }
 
     /// Whatever gull `sid` carries falls from where it is.
     fn gulls_drop_carried(&mut self, sid: i32) {
         let Some(p) = self.players.get(&sid) else { return };
-        let s = p.sim;
+        let s = p.motion;
         if self.loot_carried(sid).is_some() {
             self.loot_drop(sid, GrenadeLike { x: s.x, y: s.y - 0.35, z: s.z, vx: s.vx * 0.5, vy: s.vy.min(0.0), vz: s.vz * 0.5 });
         }
         if s.mode == mode::GULL {
-            self.players.get_mut(&sid).unwrap().sim.veh = -1;
+            self.players.get_mut(&sid).unwrap().motion.veh = -1;
         }
     }
 
@@ -266,12 +266,12 @@ impl TownRoom {
             if sid == d.owner || !self.is_playing(sid) {
                 continue;
             }
-            let m = p.sim.mode;
+            let m = p.motion.mode;
             if m == mode::DEAD || m == mode::HIDDEN || m == mode::SEWER || m == mode::GULL {
                 continue;
             }
             if m == mode::DRIVING {
-                let Some(car) = self.car(p.sim.veh) else { continue };
+                let Some(car) = self.car(p.motion.veh) else { continue };
                 let t = CAR_TYPES[car.kind];
                 if d.g.y > car.y + t.roof + 0.1 || d.g.y < car.y + t.roof * 0.4 {
                     continue;
@@ -281,11 +281,11 @@ impl TownRoom {
                 }
                 continue;
             }
-            if d.g.y < p.sim.y || d.g.y > p.sim.y + RACCOON_TOP + 0.15 {
+            if d.g.y < p.motion.y || d.g.y > p.motion.y + RACCOON_TOP + 0.15 {
                 continue;
             }
             let r = PLAYER_RADIUS + POOP_R;
-            if (d.g.x - p.sim.x).powi(2) + (d.g.z - p.sim.z).powi(2) <= r * r {
+            if (d.g.x - p.motion.x).powi(2) + (d.g.z - p.motion.z).powi(2) <= r * r {
                 return Some(sid);
             }
         }

@@ -1,10 +1,10 @@
 //! Traffic, townsfolk, trash cans, the sewer, lamp posts, loose loot, gulls and Garbage Day.
 mod common;
 use common::*;
-use trash_panda_room::ids::*;
-use trash_panda_room::msg::ServerMsg;
-use trash_panda_sim::consts::*;
-use trash_panda_sim::sim::GrenadeLike;
+use trash_panda::state::ids::*;
+use trash_panda::room::msg::ServerMsg;
+use trash_panda::sim::consts::*;
+use trash_panda::sim::step::GrenadeLike;
 
 fn live(n: i32) -> Rig {
     let mut r = Rig::new();
@@ -20,8 +20,8 @@ fn only(r: &mut Rig, ids: &[i32]) {
     // park everyone but `ids` out of the way (and out of the round's way)
     for (&id, p) in r.room.players.iter_mut() {
         if !ids.contains(&id) {
-            p.sim.x = PARK_X;
-            p.sim.z = PARK_Z;
+            p.motion.x = PARK_X;
+            p.motion.z = PARK_Z;
         }
     }
 }
@@ -348,8 +348,8 @@ fn trying_a_can_somebody_hides_in_tells_both_of_you() {
     r.tick(1);
     {
         let p = r.room.players.get_mut(&2).unwrap();
-        p.sim.mode = mode::HIDDEN;
-        p.sim.veh = 4;
+        p.motion.mode = mode::HIDDEN;
+        p.motion.veh = 4;
     }
     assert_eq!(r.room.bin_occupant(4), 2);
     r.room.bins_knock(4, 1);
@@ -383,22 +383,22 @@ fn getting_hurt_in_a_can_hops_you_out_unhurt_by_the_can_and_a_hit_pops_you_dazed
     let b = r.room.town.city.bins[1];
     {
         let p = r.room.players.get_mut(&1).unwrap();
-        p.sim.mode = mode::HIDDEN;
-        p.sim.veh = 1;
-        p.sim.x = b.x;
-        p.sim.z = b.z;
+        p.motion.mode = mode::HIDDEN;
+        p.motion.veh = 1;
+        p.motion.x = b.x;
+        p.motion.z = b.z;
     }
     r.room.bins_hit(1, 2, 1.0, 0.0);
-    assert_eq!(r.sim(1).mode, mode::KNOCKED);
-    assert_eq!(r.sim(1).vy, BIN_POP_UP);
-    assert_eq!(r.sim(1).timer, ticks(BIN_POP_DAZE));
+    assert_eq!(r.motion(1).mode, mode::KNOCKED);
+    assert_eq!(r.motion(1).vy, BIN_POP_UP);
+    assert_eq!(r.motion(1).timer, ticks(BIN_POP_DAZE));
     {
         let p = r.room.players.get_mut(&1).unwrap();
-        p.sim.mode = mode::HIDDEN;
-        p.sim.veh = 1;
+        p.motion.mode = mode::HIDDEN;
+        p.motion.veh = 1;
     }
     r.room.damage_player(1, 10.0, Some(2), "zone", -1);
-    assert_eq!(r.sim(1).mode, mode::FOOT, "the fumes hop you out");
+    assert_eq!(r.motion(1).mode, mode::FOOT, "the fumes hop you out");
     assert_eq!(r.room.players[&1].hp, 90);
 }
 
@@ -441,7 +441,7 @@ fn diving_climbing_and_scurrying_make_noise_for_those_nearby_only() {
     r.room.sewers_rattle(2, &[0, 1]);
     assert!(r.host.received(1).contains(&ServerMsg::Manhole { m: 0, s: -1, e: 2 }), "the secret has no name on it");
     r.host.clear();
-    r.room.players.get_mut(&2).unwrap().sim.vx = 1.0;
+    r.room.players.get_mut(&2).unwrap().motion.vx = 1.0;
     r.room.sewers_on_climb(2, 0);
     assert!(r.room.sewer_is_open(0));
     assert!(r.host.received(1).iter().any(|m| matches!(m, ServerMsg::Manhole { m: 0, s: 2, e: 1 })));
@@ -456,25 +456,25 @@ fn a_stink_bomb_gasses_out_whoever_is_under_a_nearby_manhole() {
     r.place(1, m.x + 20.0, m.z);
     {
         let p = r.room.players.get_mut(&2).unwrap();
-        p.sim.mode = mode::SEWER;
-        p.sim.lz = 3.0;
-        p.sim.x = m.x;
-        p.sim.z = m.z;
-        p.sim.vx = 0.0;
+        p.motion.mode = mode::SEWER;
+        p.motion.lz = 3.0;
+        p.motion.x = m.x;
+        p.motion.z = m.z;
+        p.motion.vx = 0.0;
     }
     r.room.sewers_blast(m.x + 1.0, m.z, 1);
-    assert_eq!(r.sim(2).mode, mode::KNOCKED);
-    assert_eq!(r.sim(2).timer, ticks(0.8));
+    assert_eq!(r.motion(2).mode, mode::KNOCKED);
+    assert_eq!(r.motion(2).timer, ticks(0.8));
     assert!(r.room.sewer_is_open(3));
     assert!(r.msgs().iter().any(|m| matches!(m, ServerMsg::Feed { text, .. } if text == "p1 gassed p2 out of the sewer!")));
     // someone off down a pipe is out of reach of the blast
     {
         let p = r.room.players.get_mut(&2).unwrap();
-        p.sim.mode = mode::SEWER;
-        p.sim.vx = 2.0;
+        p.motion.mode = mode::SEWER;
+        p.motion.vx = 2.0;
     }
     r.room.sewers_blast(m.x, m.z, 1);
-    assert_eq!(r.sim(2).mode, mode::SEWER);
+    assert_eq!(r.motion(2).mode, mode::SEWER);
 }
 
 #[test]
@@ -482,8 +482,8 @@ fn the_sewer_floods_for_the_showdown_and_washes_everyone_out() {
     let mut r = live(3);
     {
         let p = r.room.players.get_mut(&2).unwrap();
-        p.sim.mode = mode::SEWER;
-        p.sim.lz = 1.0;
+        p.motion.mode = mode::SEWER;
+        p.motion.lz = 1.0;
     }
     assert!(!r.room.is_flooded());
     // down to two with more than two having entered: the showdown
@@ -492,7 +492,7 @@ fn the_sewer_floods_for_the_showdown_and_washes_everyone_out() {
     assert!(r.room.is_flooded());
     r.host.clear();
     r.tick(1);
-    assert_eq!(r.sim(2).mode, mode::FOOT, "washed out");
+    assert_eq!(r.motion(2).mode, mode::FOOT, "washed out");
     assert!(r.msgs().iter().any(|m| matches!(m, ServerMsg::Feed { text, .. } if text == "The sewer is flooding!")));
 }
 
@@ -506,11 +506,11 @@ fn a_breathless_raccoon_down_there_coughs_through_its_manhole() {
     r.tick(1);
     {
         let p = r.room.players.get_mut(&2).unwrap();
-        p.sim.mode = mode::SEWER;
-        p.sim.lz = 2.0;
-        p.sim.x = m.x;
-        p.sim.z = m.z;
-        p.sim.stench = trash_panda_sim::sim::SEWER_AIR - 20;
+        p.motion.mode = mode::SEWER;
+        p.motion.lz = 2.0;
+        p.motion.x = m.x;
+        p.motion.z = m.z;
+        p.motion.stench = trash_panda::sim::step::SEWER_AIR - 20;
     }
     r.refresh();
     r.room.sewers_step();
@@ -543,7 +543,7 @@ fn a_gull_snatches_a_can_empty_carries_it_drops_it_and_someone_grabs_it_once() {
     r.room.loot_snatch(1, key);
     assert!(!r.room.pickups[&key].active, "the can is empty until it refills");
     let loose = r.room.loot_carried(1).expect("carrying");
-    assert!(loose >= trash_panda_room::model::LOOSE_KEY0);
+    assert!(loose >= trash_panda::state::model::LOOSE_KEY0);
     assert_eq!(r.room.pickups[&loose].kind, kind);
     assert!(r.room.pickups[&loose].loose && !r.room.pickups[&loose].active);
     // carried loot never goes stale
@@ -618,15 +618,15 @@ fn knocked_out_gull() -> Rig {
 #[test]
 fn a_knocked_out_raccoon_hatches_as_a_gull_after_the_tombstone_moment() {
     let mut r = knocked_out_gull();
-    let (dx, dz) = (r.sim(3).x, r.sim(3).z);
-    assert_eq!(r.sim(3).mode, mode::DEAD);
+    let (dx, dz) = (r.motion(3).x, r.motion(3).z);
+    assert_eq!(r.motion(3).mode, mode::DEAD);
     r.host.clear();
     r.advance(GULL_HATCH_MS - 500.0);
     r.tick(1);
-    assert_eq!(r.sim(3).mode, mode::DEAD, "not yet");
+    assert_eq!(r.motion(3).mode, mode::DEAD, "not yet");
     r.advance(600.0);
     r.tick(1);
-    let s = r.sim(3);
+    let s = r.motion(3);
     assert_eq!(s.mode, mode::GULL);
     assert!((s.x - dx).hypot(s.z - dz) < 1.0, "out of its tombstone");
     assert!(s.y > 1.0);
@@ -646,11 +646,11 @@ fn droppings_splat_on_the_living_score_for_the_gull_and_slide_off_a_just_pooped_
     r.tick(1);
     {
         let p = r.room.players.get_mut(&3).unwrap();
-        p.sim.mode = mode::GULL;
+        p.motion.mode = mode::GULL;
     }
     r.refresh();
     let score = r.room.info(3).unwrap().score;
-    let s1 = r.sim(1);
+    let s1 = r.motion(1);
     r.room.gulls_poop(3, GrenadeLike { x: s1.x, y: s1.y + 1.0, z: s1.z, vx: 0.0, vy: 0.0, vz: 0.0 });
     r.tick(1);
     let hits: Vec<ServerMsg> = r.msgs().into_iter().filter(|m| matches!(m, ServerMsg::Pooped { .. })).collect();
@@ -659,7 +659,7 @@ fn droppings_splat_on_the_living_score_for_the_gull_and_slide_off_a_just_pooped_
     assert!(r.room.gulls.drops.is_empty());
     // again straight away: it slides off, no score
     r.host.clear();
-    let s1 = r.sim(1);
+    let s1 = r.motion(1);
     r.room.gulls_poop(3, GrenadeLike { x: s1.x, y: s1.y + 1.0, z: s1.z, vx: 0.0, vy: 0.0, vz: 0.0 });
     r.tick(1);
     assert!(r.msgs().iter().any(|m| matches!(m, ServerMsg::Pooped { v: 1, h: false, .. })));
@@ -672,11 +672,11 @@ fn a_gull_scores_for_at_most_eight_fresh_splats_a_round() {
     r.place(1, -60.0, -60.0);
     r.room.damage_player(3, 999.0, Some(2), "x", -1);
     r.tick(1);
-    r.room.players.get_mut(&3).unwrap().sim.mode = mode::GULL;
+    r.room.players.get_mut(&3).unwrap().motion.mode = mode::GULL;
     let score = r.room.info(3).unwrap().score;
     for _ in 0..12 {
         r.room.gulls.immune_until.clear();
-        let s1 = r.sim(1);
+        let s1 = r.motion(1);
         r.room.gulls_poop(3, GrenadeLike { x: s1.x, y: s1.y + 1.0, z: s1.z, vx: 0.0, vy: 0.0, vz: 0.0 });
         r.tick(1);
         r.room.players.get_mut(&1).unwrap().hp = 100;
@@ -689,13 +689,13 @@ fn a_dropping_that_misses_lands_and_is_forgotten_and_the_dead_are_not_targets() 
     let mut r = live(3);
     r.room.damage_player(3, 999.0, Some(2), "x", -1);
     r.tick(1);
-    r.room.players.get_mut(&3).unwrap().sim.mode = mode::GULL;
+    r.room.players.get_mut(&3).unwrap().motion.mode = mode::GULL;
     r.room.gulls_poop(3, GrenadeLike { x: 0.0, y: 20.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0 });
     assert_eq!(r.room.gulls.drops.len(), 1);
     r.tick(150);
     assert!(r.room.gulls.drops.is_empty());
     // your own droppings don't hit you
-    r.room.gulls_poop(3, GrenadeLike { x: r.sim(3).x, y: r.sim(3).y - 0.2, z: r.sim(3).z, vx: 0.0, vy: 0.0, vz: 0.0 });
+    r.room.gulls_poop(3, GrenadeLike { x: r.motion(3).x, y: r.motion(3).y - 0.2, z: r.motion(3).z, vx: 0.0, vy: 0.0, vz: 0.0 });
     r.tick(60);
     assert_eq!(r.count(|m| matches!(m, ServerMsg::Pooped { v: 3, .. })), 0);
 }
@@ -703,14 +703,14 @@ fn a_dropping_that_misses_lands_and_is_forgotten_and_the_dead_are_not_targets() 
 #[test]
 fn a_shooed_gull_drops_its_loot_and_tumbles() {
     let mut r = knocked_out_gull();
-    r.room.players.get_mut(&3).unwrap().sim.mode = mode::GULL;
-    r.room.players.get_mut(&3).unwrap().sim.y = 5.0;
+    r.room.players.get_mut(&3).unwrap().motion.mode = mode::GULL;
+    r.room.players.get_mut(&3).unwrap().motion.y = 5.0;
     r.room.loot_snatch(3, 2);
     assert!(r.room.loot_carried(3).is_some());
     r.host.clear();
     r.room.gulls_shoo(3, 1, 1.0, 0.0);
     assert_eq!(r.room.loot_carried(3), None, "it lets go");
-    assert!(r.sim(3).timer > 0 && r.sim(3).vx > 5.0);
+    assert!(r.motion(3).timer > 0 && r.motion(3).vx > 5.0);
     assert!(r.msgs().iter().any(|m| matches!(m, ServerMsg::Shoo { s: 3, b: 1 })));
     // and while tumbling a second shoo does nothing new
     r.host.clear();
@@ -723,19 +723,19 @@ fn landing_and_taking_off_again_with_v_is_no_teleport() {
     let mut r = knocked_out_gull();
     r.advance(GULL_HATCH_MS + 100.0);
     r.tick(1);
-    assert_eq!(r.sim(3).mode, mode::GULL);
-    let p = r.sim(3);
-    r.room.players.get_mut(&3).unwrap().sim.cd = 7;
+    assert_eq!(r.motion(3).mode, mode::GULL);
+    let p = r.motion(3);
+    r.room.players.get_mut(&3).unwrap().motion.cd = 7;
     r.advance(2000.0);
     assert!(r.room.gulls_toggle(3, false));
-    assert_eq!(r.sim(3).mode, mode::DEAD, "landed: parked off the map like any spectator");
-    assert!((r.sim(3).x - PARK_X).abs() < 1.0);
+    assert_eq!(r.motion(3).mode, mode::DEAD, "landed: parked off the map like any spectator");
+    assert!((r.motion(3).x - PARK_X).abs() < 1.0);
     assert!(r.room.gulls_wants_to_watch(3));
     r.advance(2000.0);
     assert!(r.room.gulls_toggle(3, true));
     r.advance(100.0);
     r.tick(2);
-    let q = r.sim(3);
+    let q = r.motion(3);
     assert_eq!(q.mode, mode::GULL);
     assert!((q.x - p.x).hypot(q.z - p.z) < 3.0, "from where it landed");
     assert_eq!(q.cd, 7, "its dropping isn't a moment readier");
@@ -749,20 +749,20 @@ fn a_late_joiner_hatches_over_whoever_they_watch_never_over_a_hider() {
     r.room.spectate(3, 1);
     r.advance(1300.0);
     r.tick(1);
-    let s = r.sim(3);
+    let s = r.motion(3);
     assert_eq!(s.mode, mode::GULL);
     assert!((s.x + 80.0).hypot(s.z + 80.0) < 12.0 && s.y > 10.0, "{s:?}");
     // watching a hider: over the middle of the circle instead
     let mut r = live(2);
     r.join(3);
     r.place(1, -80.0, -80.0);
-    r.room.players.get_mut(&1).unwrap().sim.mode = mode::HIDDEN;
-    r.room.players.get_mut(&1).unwrap().sim.veh = 0;
+    r.room.players.get_mut(&1).unwrap().motion.mode = mode::HIDDEN;
+    r.room.players.get_mut(&1).unwrap().motion.veh = 0;
     r.room.spectate(3, 1);
     r.advance(1300.0);
     r.tick(1);
     let (zx, zz) = (r.room.round.zs.x, r.room.round.zs.z);
-    let s = r.sim(3);
+    let s = r.motion(3);
     assert_eq!(s.mode, mode::GULL);
     assert!((s.x - zx).hypot(s.z - zz) < 1.0, "over the circle's middle, not over the hider");
 }
@@ -806,7 +806,7 @@ fn garbage_day_sets_off_a_truck_that_brings_a_golden_dumpster_and_bursts_into_lo
     }
     assert_eq!(phases, vec![garbage_phase::COMING, garbage_phase::LOWERING, garbage_phase::LOCKED, garbage_phase::OPEN], "{phases:?}");
     let crate_ = r.room.garbage_crate().expect("solid once down");
-    assert_eq!(crate_.id, trash_panda_sim::sim::CRATE_ID);
+    assert_eq!(crate_.id, trash_panda::sim::step::CRATE_ID);
     assert!(r.msgs().iter().any(|m| matches!(m, ServerMsg::Garbage { e: 0 })), "the truck beeped");
     assert!(r.msgs().iter().any(|m| matches!(m, ServerMsg::Feed { text, .. } if text == "The golden dumpster burst open!")));
     let loose = r.room.pickups.values().filter(|p| p.loose).count();
@@ -889,12 +889,12 @@ fn whoever_rides_or_drives_the_truck_is_put_off_when_it_goes_home() {
     let tid = r.room.garbage.truck;
     {
         let p = r.room.players.get_mut(&1).unwrap();
-        p.sim.mode = mode::ROOF;
-        p.sim.veh = tid;
+        p.motion.mode = mode::ROOF;
+        p.motion.veh = tid;
     }
     let life = r.room.players[&1].life;
     r.room.garbage_reset();
-    assert_eq!(r.sim(1).mode, mode::FOOT);
-    assert_eq!(r.sim(1).veh, -1);
+    assert_eq!(r.motion(1).mode, mode::FOOT);
+    assert_eq!(r.motion(1).veh, -1);
     assert_ne!(r.room.players[&1].life, life, "the client resets its prediction");
 }

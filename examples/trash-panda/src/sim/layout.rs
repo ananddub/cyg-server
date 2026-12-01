@@ -2,7 +2,7 @@
 //! edge flags, the district polygons and what picks a look for a spot. The street graph itself is
 //! baked (see `town`).
 
-use crate::geom::{in_poly, p2, P2};
+use crate::sim::geom::{in_poly, p2, P2};
 
 pub const EDGE_NO_CARS: u32 = 1;
 pub const EDGE_NO_TRAFFIC: u32 = 2;
@@ -77,8 +77,8 @@ pub fn area_at(ds: &[District], x: f64, z: f64) -> Option<AreaKey> {
 
 /// A pick from `0..len` that's always the same for the same spot (the client and the server agree).
 pub fn pick_at(len: usize, x: f64, z: f64, salt: i32) -> usize {
-    let a = crate::consts::js_round(x * 16.0) as i32;
-    let b = crate::consts::js_round(z * 16.0) as i32;
+    let a = crate::sim::consts::js_round(x * 16.0) as i32;
+    let b = crate::sim::consts::js_round(z * 16.0) as i32;
     let mut h: i32 = a.wrapping_mul(73856093) ^ b.wrapping_mul(19349663) ^ salt.wrapping_mul(83492791);
     h = (h ^ ((h as u32) >> 13) as i32).wrapping_mul(0x5bd1e995);
     h ^= ((h as u32) >> 15) as i32;

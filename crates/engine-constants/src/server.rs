@@ -32,6 +32,9 @@ pub const MAX_COMMAND_BACKLOG: usize = 32;
 pub const TARGET_COMMAND_BACKLOG: usize = 2;
 pub const MAX_COMMAND_CREDIT: u32 = 8;
 pub const MAX_COMMANDS_PER_TICK: usize = 4;
+/// Ticks a missing command number is waited for before later ones run without it
+/// (input arrival jitter reorders commands; running N+1 first would drop N for good).
+pub const MAX_COMMAND_GAP_HOLD_TICKS: u32 = 3;
 
 // ─── Webhook & Matchmaking Bounds ────────────────────────────────────────────
 

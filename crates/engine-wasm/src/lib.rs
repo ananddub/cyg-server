@@ -19,6 +19,8 @@ pub use state::{HostState, OutboundDelta};
 pub type WasmPreInstance = wasmtime::InstancePre<HostState>;
 
 #[cfg(test)]
+mod abi_fuzz_tests;
+#[cfg(test)]
 mod review_tests;
 #[cfg(test)]
 mod sync_tests;

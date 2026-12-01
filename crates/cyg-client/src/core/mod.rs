@@ -14,6 +14,7 @@
 //! | `smoothing` | interpolated reading of the state |
 //! | `command` | numbered player commands and their acknowledgement |
 //! | `predict` | predicting the player's own entity |
+//! | `reconcile` | state in tick order, and acknowledgements matched to their tick's state |
 //! | `transport` | the native connection |
 
 mod apply;
@@ -25,6 +26,7 @@ mod event;
 mod predict;
 mod protocol;
 mod query;
+mod reconcile;
 mod reader;
 mod smoothing;
 mod time;
@@ -79,6 +81,8 @@ pub struct ClientState {
     state_time: Option<(u32, f64)>,
     /// Wire `server_ms` of the `OP_TIME` stamp in the packet being applied.
     packet_stamp: Option<u32>,
+    /// Tick order of the state and the samples acknowledgements are matched to.
+    ticks: reconcile::Ticks,
     /// Past values of the fields the application wants smoothed.
     smooth: Interpolator,
     commands: command::Commands,
@@ -148,6 +152,7 @@ impl ClientState {
             local_ms: 0.0,
             state_time: None,
             packet_stamp: None,
+            ticks: reconcile::Ticks::default(),
             smooth: Interpolator::default(),
             commands: command::Commands::default(),
             tick_rate: None,

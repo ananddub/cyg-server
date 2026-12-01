@@ -28,6 +28,11 @@ struct Cli {
     #[arg(short, long)]
     tick_rate: Option<u32>,
 
+    /// Public IP announced in WebRTC ICE candidates (servers behind 1:1 NAT / cloud / Docker).
+    /// Overrides `control.public_ip` from the config.
+    #[arg(long, value_name = "IP")]
+    public_ip: Option<std::net::IpAddr>,
+
     /// Path to the default core `.wasm` room module (auto-cached as blake3 `.cwasm`).
     /// Overrides `wasm_module` from the config when given.
     #[arg(long)]
@@ -82,6 +87,10 @@ async fn main() -> Result<()> {
     }
     if let Some(tick_rate) = cli.tick_rate {
         cfg.tick_rate = tick_rate;
+    }
+
+    if let Some(ip) = cli.public_ip {
+        cfg.control.public_ip = Some(ip.to_string());
     }
 
     let cfg_wasm_module = cfg.wasm_module.clone();

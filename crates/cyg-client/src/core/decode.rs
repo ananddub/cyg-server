@@ -14,17 +14,29 @@ use crate::session::HEARTBEAT_NONCE;
 impl ClientState {
     /// Feed one framed datagram (UDP / DataChannel), reassembling fragments.
     pub fn feed_datagram(&mut self, packet: &[u8], now_ms: u64) {
+        self.feed_datagram_on(packet, now_ms, false);
+    }
+
+    /// [`Self::feed_datagram`] for a transport that has a reliable path of its own (the
+    /// WebRTC reliable data channel): `reliable_path` says the datagram came by it, since
+    /// its frames are not flagged. What came reliably is ordered with the acknowledgements
+    /// (see `reconcile`).
+    pub fn feed_datagram_on(&mut self, packet: &[u8], now_ms: u64, reliable_path: bool) {
         let Ok((hdr, body)) = decode_frame(packet) else {
             return;
         };
         match hdr.opcode {
             OPCODE_VOICE => self.feed_packet(packet),
             OPCODE_DELTA if hdr.frame_flags().contains(FrameFlags::FRAGMENTED) => {
+                self.ticks.reliable = Some(reliable_path || hdr.frame_flags().contains(FrameFlags::RELIABLE));
                 if let Ok(Some(full)) = self.fragments.push(body, now_ms) {
                     self.feed_payload(&full);
                 }
             }
-            OPCODE_DELTA => self.feed_payload(body),
+            OPCODE_DELTA => {
+                self.ticks.reliable = Some(reliable_path || hdr.frame_flags().contains(FrameFlags::RELIABLE));
+                self.feed_payload(body);
+            }
             _ => {}
         }
     }
@@ -60,6 +72,7 @@ impl ClientState {
             && raw[4..8] == [0; 4]
             && matches!(raw[8], TAG_STATE..=TAG_SCHEMA);
         let body = if framed { &raw[8..] } else { raw };
+        self.ticks.reliable = framed.then(|| raw[1] & 1 == 1);
         self.feed_payload(body);
     }
 

@@ -443,3 +443,41 @@ fn ws_mio_handshake_frames_probe_and_close_roundtrip() {
 
     client.join().unwrap();
 }
+
+fn data_channel_offer() -> String {
+    let mut rtc = str0m::Rtc::builder().build(Instant::now());
+    let mut api = rtc.sdp_api();
+    api.add_channel("reliable".into());
+    api.apply().expect("offer").0.to_sdp_string()
+}
+
+#[test]
+fn announced_candidates_adds_public_ip_with_bound_port() {
+    use crate::webrtc::announced_candidates;
+    let bound: SocketAddr = "172.16.0.4:7777".parse().unwrap();
+    let public: std::net::IpAddr = "172.198.56.113".parse().unwrap();
+    assert_eq!(announced_candidates(bound, None), vec![bound]);
+    assert_eq!(
+        announced_candidates(bound, Some(public)),
+        vec![bound, SocketAddr::new(public, 7777)]
+    );
+    // Announcing the bound IP itself does not duplicate it.
+    assert_eq!(announced_candidates(bound, Some(bound.ip())), vec![bound]);
+}
+
+#[test]
+fn webrtc_answer_contains_public_ip_candidate_only_when_set() {
+    use crate::webrtc::announced_candidates;
+    let offer = data_channel_offer();
+    let bound: SocketAddr = "172.16.0.4:7777".parse().unwrap();
+    let public: std::net::IpAddr = "172.198.56.113".parse().unwrap();
+
+    let (_, answer) =
+        WebRtcPeer::from_offer(&offer, &announced_candidates(bound, Some(public))).unwrap();
+    assert!(answer.contains("172.198.56.113 7777"), "public candidate missing:\n{answer}");
+    assert!(answer.contains("172.16.0.4 7777"), "local candidate missing:\n{answer}");
+
+    let (_, answer) = WebRtcPeer::from_offer(&offer, &announced_candidates(bound, None)).unwrap();
+    assert!(!answer.contains("172.198.56.113"), "unexpected public candidate:\n{answer}");
+    assert!(answer.contains("172.16.0.4 7777"));
+}

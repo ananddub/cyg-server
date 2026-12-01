@@ -49,6 +49,22 @@ impl Default for Commands {
 }
 
 impl Commands {
+    /// Forget the commands up to `number`: the server's captured values include them.
+    pub(super) fn trim_to(&mut self, number: u32) {
+        while self.pending.front().is_some_and(|&(pending, _)| pending <= number) {
+            self.pending.pop_front();
+            self.worlds.pop_front();
+        }
+    }
+
+    /// How many pending commands the server has not acknowledged yet. Those it has
+    /// acknowledged may wait on for the state of their tick (see
+    /// [`ClientState::pending_commands`]) but are never sent again.
+    fn unacked(&self) -> usize {
+        let acked = self.acked.map_or(0, |(number, _)| number);
+        self.pending.iter().rev().take_while(|(n, _)| *n > acked).count()
+    }
+
     /// A new connection starts without a backlog.
     pub fn clear(&mut self) {
         self.pending.clear();
@@ -96,7 +112,7 @@ impl ClientState {
             .round_trip_ms()
             .map_or(MIN_RESEND_MS, |rtt| (rtt * 1.25).max(MIN_RESEND_MS));
         let commands = &mut self.commands;
-        if commands.pending.is_empty() {
+        if commands.unacked() == 0 {
             commands.waiting = None;
             return None;
         }
@@ -118,7 +134,7 @@ impl ClientState {
     /// A frame with the latest pending commands, of which there is at least one.
     fn command_frame(&mut self) -> SmallVec<[u8; 256]> {
         let commands = &self.commands;
-        let count = commands.redundancy.min(commands.pending.len());
+        let count = commands.redundancy.min(commands.unacked());
         let skip = commands.pending.len() - count;
         let first = commands.pending[skip].0;
         let mut body = Vec::new();
@@ -145,8 +161,10 @@ impl ClientState {
         self.commands.acked
     }
 
-    /// Commands the server has not acknowledged, oldest first: what a prediction
-    /// replays on top of the server's state.
+    /// Commands the server's captured values (see [`Self::prediction_server`]) do
+    /// not include yet, oldest first: what a prediction replays on top of them.
+    /// Those are the unacknowledged ones, and the acknowledged ones whose tick's
+    /// state has not arrived (see [`Self::acknowledge_commands`]).
     pub fn pending_commands(&self) -> impl ExactSizeIterator<Item = (u32, &[u8])> {
         self.commands
             .pending
@@ -166,6 +184,10 @@ impl ClientState {
             .map(|((number, data), ctx)| (*number, &data[..], &ctx[..]))
     }
 
+    /// The server processed commands up to `number` in `tick`. The state of that
+    /// tick answers them, and it travels unreliably, so it may be late, lost, or
+    /// have been overtaken: a prediction takes it only once exactly that tick's
+    /// state is in (see `reconcile`). Until then the commands stay to be replayed.
     pub(super) fn acknowledge_commands(&mut self, number: u32, tick: u32) {
         // Acknowledgements of commands never sent are nonsense; older ones stale.
         let stale = self.commands.acked.is_some_and(|(last, _)| number < last);
@@ -173,17 +195,15 @@ impl ClientState {
             return;
         }
         self.commands.acked = Some((number, tick));
-        while self
-            .commands
-            .pending
-            .front()
-            .is_some_and(|&(pending, _)| pending <= number)
-        {
-            self.commands.pending.pop_front();
-            self.commands.worlds.pop_front();
+        if self.matches_ticks() {
+            self.ticks.ack(number, tick, self.local_ms);
+            self.reconcile_acks();
+        } else {
+            // Nothing predicts, or the state carries no ticks: the state at hand is
+            // the answer.
+            self.commands.trim_to(number);
+            self.capture_server_values();
         }
-        // The state of that tick came first: it answers these commands.
-        self.capture_server_values();
         let mut rejected = Vec::new();
         self.predicted_events.on_ack(number, &mut rejected);
         for (channel_id, key) in rejected {

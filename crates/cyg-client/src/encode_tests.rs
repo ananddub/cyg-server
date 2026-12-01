@@ -50,6 +50,7 @@ fn ping_carries_nonce_le() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "70k-iteration wrap loop is too slow under miri")]
 fn unreliable_seq_never_zero_after_wrap() {
     let mut c = ClientState::new();
     for _ in 0..70_000 {

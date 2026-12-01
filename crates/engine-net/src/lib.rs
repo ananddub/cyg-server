@@ -13,7 +13,7 @@ pub use quic::{
 };
 pub use tls::{ServerStream, load_tls};
 pub use udp::{MioPoller, MioUdpTransport, RecvMeta, ReliableUdpState, UDP_TOKEN};
-pub use webrtc::{WebRtcPeer, candidate_addr};
+pub use webrtc::{WebRtcPeer, announced_candidates, candidate_addr};
 pub use ws_mio::{
     MioWsConn, MioWsListener, WS_LISTENER_TOKEN, WS_MAX_MESSAGE_BYTES, WS_MAX_WRITE_BUFFER_BYTES,
     WS_PEER_TOKEN_BASE,

@@ -1,0 +1,45 @@
+{
+  "name": "@cyg/client",
+  "version": "0.1.0",
+  "description": "CYG browser / Node client: the cyg-web wasm netcode (join, state sync, prediction, reconciliation) and display smoothing",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ananddub/cyg-server.git",
+    "directory": "sdk/client/web"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "main": "./pkg/cyg_web.js",
+  "module": "./pkg/cyg_web.js",
+  "types": "./pkg/cyg_web.d.ts",
+  "exports": {
+    ".": {
+      "types": "./pkg/cyg_web.d.ts",
+      "default": "./pkg/cyg_web.js"
+    },
+    "./smooth": {
+      "types": "./smooth.d.ts",
+      "default": "./smooth.js"
+    },
+    "./cyg_web_bg.wasm": "./pkg/cyg_web_bg.wasm",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "pkg/cyg_web.js",
+    "pkg/cyg_web.d.ts",
+    "pkg/cyg_web_bg.wasm",
+    "pkg/cyg_web_bg.wasm.d.ts",
+    "smooth.js",
+    "smooth.d.ts",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "cargo build -p cyg-web --target wasm32-unknown-unknown --release --manifest-path ../../../Cargo.toml && wasm-bindgen --target web --out-dir pkg ../../../target/wasm32-unknown-unknown/release/cyg_web.wasm",
+    "test": "node --test --test-force-exit smooth.test.mjs codec.test.mjs",
+    "prepack": "npm run build"
+  }
+}

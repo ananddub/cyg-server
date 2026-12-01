@@ -37,6 +37,8 @@ mod drift_tests;
 #[cfg(test)]
 mod encode_tests;
 #[cfg(test)]
+mod fuzz_tests;
+#[cfg(test)]
 mod interpolation_tests;
 #[cfg(test)]
 mod matchmake_tests;
@@ -44,6 +46,8 @@ mod matchmake_tests;
 mod predicted_events_tests;
 #[cfg(test)]
 mod predictor_tests;
+#[cfg(test)]
+mod reconcile_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]

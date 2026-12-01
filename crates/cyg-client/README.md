@@ -26,6 +26,7 @@ Shared CYG client core compiled to both **C-ABI native libraries** (`.so`/`.dll`
 | [`src/interpolation.rs`](src/interpolation.rs) | Snapshot interpolation and angle-aware smoothing. |
 | [`src/prediction.rs`](src/prediction.rs) & [`src/predictor.rs`](src/predictor.rs) | `PredictionState`, `InterpBuffer`, `PredictedInput`, reconciliation & error easing. |
 | [`src/sim_reconciler.rs`](src/sim_reconciler.rs) | `SimReconciler`, `SimBinding` for multi-field world rollback. |
+| [`src/core/reconcile.rs`](src/core/reconcile.rs) | Tick order of state (per-field staleness guard) and ack `(number, tick)` matched to the state *of that tick*: every received value is kept with its tick, a tick counts as complete once its unreliable frame (or two ticks after it) is in, and a frame completing an adopted tick is adopted again. Needs reliable-channel frames flagged (`feed_datagram_on`). |
 | [`src/drift.rs`](src/drift.rs) | `Drift`, `DriftStatus`, and dead-reckoning extrapolation. |
 | [`src/spawns.rs`](src/spawns.rs) & [`src/predicted_events.rs`](src/predicted_events.rs) | `SpawnStore` and `PredictedEventStore` for optimistic local actions. |
 | [`src/session.rs`](src/session.rs) & [`src/matchmake.rs`](src/matchmake.rs) | Room seat lifecycle, reconnection policy, and URL/token parsing. |

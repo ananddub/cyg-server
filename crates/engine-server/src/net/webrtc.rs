@@ -5,7 +5,7 @@ use std::time::Instant;
 use engine_bus::{Bus, PeerId, Via};
 use engine_manager::RoomRegistry;
 use bytes::Bytes;
-use engine_net::{MioUdpTransport, WebRtcPeer};
+use engine_net::{MioUdpTransport, WebRtcPeer, announced_candidates};
 use engine_webrtc_protocol::{FrameFlags, decode_frame};
 use engine_signaling::{SignalHub, SignalMsg};
 use smallvec::SmallVec;
@@ -79,6 +79,7 @@ pub(crate) fn drain_webrtc_controls(
     state: &mut NetState,
     ctrl_rx: &Option<std::sync::mpsc::Receiver<WebRtcControl>>,
     local_addr: SocketAddr,
+    public_ip: Option<std::net::IpAddr>,
     now_ms: u64,
     bus: &Bus,
 ) {
@@ -99,7 +100,7 @@ pub(crate) fn drain_webrtc_controls(
                     let _ = reply.send(Err("connection limit reached".into()));
                     continue;
                 }
-                match WebRtcPeer::from_offer(&sdp, &[local_addr]) {
+                match WebRtcPeer::from_offer(&sdp, &announced_candidates(local_addr, public_ip)) {
                     Ok((rtc, answer_sdp)) => {
                         // Namespaced and numbered, so a signaling client can never
                         // name (and take over) another peer's session.

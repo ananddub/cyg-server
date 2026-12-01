@@ -257,16 +257,16 @@ impl Room {
         fields: JsValue,
         step_fn: js_sys::Function,
     ) -> Result<Prediction, JsValue> {
-        let rules = parse_rules(&fields)?
-            .into_iter()
-            .map(|(name, rule)| (name.into(), rule))
-            .collect();
+        let parsed = parse_rules(&fields)?;
+        let names: Vec<String> = parsed.iter().map(|(n, _)| n.clone()).collect();
+        let rules = parsed.into_iter().map(|(name, rule)| (name.into(), rule)).collect();
         self.inner.borrow_mut().core.predict(entity_id, rules);
         Ok(Prediction {
             entity_id,
             target: StepTarget::Js(step_fn),
             inner: Rc::clone(&self.inner),
             world_fn: None,
+            fields: names,
         })
     }
 
@@ -375,6 +375,7 @@ impl Room {
             }
             None => {}
         }
+        let angles = WasmStep::read_angles(&instance)?;
         let fields = match explicit_fields {
             Some(f) if !f.is_empty() => f,
             _ => WasmStep::read_fields(&instance)?
@@ -382,9 +383,18 @@ impl Room {
                     JsValue::from_str("predictWasm requires cyg_fields() export or options.fields")
                 })?
                 .into_iter()
-                .map(|f| (f, FieldRule::default()))
+                .map(|f| {
+                    // facings the module marked `#[predict(angle)]` take the short way round
+                    let rule = if angles.contains(&f) {
+                        rule_for(Some("radians"), None, 0.0)
+                    } else {
+                        FieldRule::default()
+                    };
+                    (f, rule)
+                })
                 .collect(),
         };
+        let names: Vec<String> = fields.iter().map(|(n, _)| n.clone()).collect();
         let rules = fields
             .into_iter()
             .map(|(name, rule)| (name.into(), rule))
@@ -395,6 +405,7 @@ impl Room {
             target: StepTarget::Wasm(wasm),
             inner: Rc::clone(&self.inner),
             world_fn,
+            fields: names,
         })
     }
 
@@ -859,13 +870,13 @@ impl Room {
         };
         let weak = Rc::downgrade(inner);
         wasm_bindgen_futures::spawn_local(async move {
-            let on_packet: Rc<dyn Fn(Vec<u8>)> = {
+            let on_packet: Rc<dyn Fn(Vec<u8>, bool)> = {
                 let weak = weak.clone();
-                Rc::new(move |bytes| {
+                Rc::new(move |bytes, reliable| {
                     if let Some(cell) = weak.upgrade()
                         && cell.borrow().conn_gen == generation
                     {
-                        Self::handle_datagram(&cell, &bytes);
+                        Self::handle_datagram(&cell, &bytes, reliable);
                     }
                 })
             };
@@ -984,11 +995,11 @@ impl Room {
     }
 
     /// A framed datagram off a WebRTC data channel (fragments reassembled by the core).
-    fn handle_datagram(inner: &Rc<RefCell<RoomInner>>, bytes: &[u8]) {
+    fn handle_datagram(inner: &Rc<RefCell<RoomInner>>, bytes: &[u8], reliable: bool) {
         {
             let mut b = inner.borrow_mut();
             b.core.set_time(now_ms());
-            b.core.feed_datagram(bytes, now_u64());
+            b.core.feed_datagram_on(bytes, now_u64(), reliable);
         }
         Self::drain_events(inner);
     }

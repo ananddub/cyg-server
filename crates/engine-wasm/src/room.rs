@@ -250,7 +250,9 @@ impl WasmRoom {
             if dt > 0.0 {
                 host.tick_seconds = dt;
             }
-            host.clock_ms += (dt as f64) * 1000.0;
+            if !host.clock_server {
+                host.clock_ms += (dt as f64) * 1000.0;
+            }
         }
         if let Some(ref f) = self.on_tick_fn {
             self.store.set_epoch_deadline(self.epoch_deadline);
@@ -270,6 +272,10 @@ impl WasmRoom {
         host.tick = tick;
         // Clients follow the wrap-around of the lower 32 bits.
         host.server_ms = server_ms as u32;
+        // The room clock is the server's own (full width): a guest reading it (trains, round timers, input
+        // stamps) agrees with the `serverTime` clients estimate, however long the server ran before this room.
+        host.clock_ms = server_ms as f64;
+        host.clock_server = true;
     }
 
     /// How far behind the server the player's client says it draws.

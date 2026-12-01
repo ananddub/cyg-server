@@ -27,6 +27,8 @@ pub struct PumpOptions {
     /// Roughly how often each peer's round trip is sampled. The spacing varies a
     /// little so that samples do not lock to a client's frame rate.
     pub rtt_probe_ms: u64,
+    /// Public IP announced as an extra WebRTC ICE host candidate (1:1 NAT).
+    pub public_ip: Option<std::net::IpAddr>,
 }
 
 impl Default for PumpOptions {
@@ -42,6 +44,7 @@ impl Default for PumpOptions {
             idle_timeout_ms: 30_000,
             heartbeat_idle_ms: 10_000,
             rtt_probe_ms: 1_000,
+            public_ip: None,
         }
     }
 }

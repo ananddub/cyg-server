@@ -21,7 +21,7 @@ Authoritative game host orchestrating the pinned simulation loop, multi-transpor
 | [`src/lib.rs`](src/lib.rs) | Crate root exporting `GameHost`, `ServerError`, `PacketKind`, `classify_packet`, `run_mio_udp_pump`, optional `tracy_layer`. |
 | [`src/host.rs`](src/host.rs) | `GameHost` lifecycle startup, thread spawning, and graceful shutdown (`WEBHOOK_SHUTDOWN_GRACE`). |
 | [`src/sim.rs`](src/sim.rs) | `SimLoopCtx`, `run_sim_loop`, `spawn_watchdog`, trap isolation (`MAX_CONSECUTIVE_TRAPS = 3`). |
-| [`src/commands.rs`](src/commands.rs) | Per-player `CommandQueue` with credit/backlog smoothing (`MAX_COMMAND_BACKLOG`, `MAX_COMMANDS_PER_TICK`). |
+| [`src/commands.rs`](src/commands.rs) | Per-player `CommandQueue` with credit/backlog smoothing (`MAX_COMMAND_BACKLOG`, `MAX_COMMANDS_PER_TICK`) and a short gap hold (`MAX_COMMAND_GAP_HOLD_TICKS`): a command that arrives after its successor runs in order instead of being dropped. |
 | [`src/matchmake.rs`](src/matchmake.rs) | Axum `/matchmake` router, seat reservation TTL, lobby event log, IP rate limiting. |
 | [`src/auth.rs`](src/auth.rs) | HS256 JWT verification (`verify_hs256`, `AuthError`). |
 | [`src/rooms.rs`](src/rooms.rs) | Matchmaker group queue & seat allocation helpers. |
@@ -37,3 +37,7 @@ Authoritative game host orchestrating the pinned simulation loop, multi-transpor
 cargo test -p engine-server
 ```
 Includes integration suites for `command_tests`, `feature_tests`, `rtt_tests`, `security_tests`, `udp_session_tests`, `ws_session_tests`, and `turmoil`/`shuttle` concurrency tests.
+
+## Public IP (NAT)
+
+`control.public_ip` (or `cyg-server --public-ip`) adds `public_ip:<udp port>` as an extra WebRTC ICE host candidate next to the local one (`PumpOptions::public_ip`). An unparsable value fails boot with `ServerError::InvalidPublicIp`.

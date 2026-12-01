@@ -79,6 +79,16 @@ impl WasmStep {
     }
 
     pub(crate) fn read_fields(instance: &JsValue) -> Result<Option<Vec<String>>, JsValue> {
+        Self::read_names(instance, "cyg_fields")
+    }
+
+    /// The facings (radians) the module declares with `#[predict(angle)]` (`cyg_angles`).
+    pub(crate) fn read_angles(instance: &JsValue) -> Result<Vec<String>, JsValue> {
+        Ok(Self::read_names(instance, "cyg_angles")?.unwrap_or_default())
+    }
+
+    /// A name list a module exports as `<export>_ptr` + `<export>_len` (or a packed `<export>()`).
+    fn read_names(instance: &JsValue, export: &str) -> Result<Option<Vec<String>>, JsValue> {
         let exports = js_sys::Reflect::get(instance, &"exports".into())?;
         let Ok(mem_val) = js_sys::Reflect::get(&exports, &"memory".into()) else {
             return Ok(None);
@@ -89,14 +99,14 @@ impl WasmStep {
         let mut ptr: u32 = 0;
         let mut len: u32 = 0;
         if let (Ok(ptr_fn), Ok(len_fn)) = (
-            js_sys::Reflect::get(&exports, &"cyg_fields_ptr".into())
+            js_sys::Reflect::get(&exports, &format!("{export}_ptr").into())
                 .and_then(|v| v.dyn_into::<js_sys::Function>()),
-            js_sys::Reflect::get(&exports, &"cyg_fields_len".into())
+            js_sys::Reflect::get(&exports, &format!("{export}_len").into())
                 .and_then(|v| v.dyn_into::<js_sys::Function>()),
         ) {
             ptr = ptr_fn.call0(&JsValue::NULL)?.as_f64().unwrap_or(0.0) as u32;
             len = len_fn.call0(&JsValue::NULL)?.as_f64().unwrap_or(0.0) as u32;
-        } else if let Ok(fields_fn) = js_sys::Reflect::get(&exports, &"cyg_fields".into())
+        } else if let Ok(fields_fn) = js_sys::Reflect::get(&exports, &export.into())
             .and_then(|v| v.dyn_into::<js_sys::Function>())
         {
             let packed = fields_fn.call0(&JsValue::NULL)?;
@@ -112,7 +122,7 @@ impl WasmStep {
         let u8arr = js_sys::Uint8Array::new_with_byte_offset_and_length(&memory.buffer(), ptr, len);
         let bytes = u8arr.to_vec();
         let text = String::from_utf8(bytes)
-            .map_err(|_| JsValue::from_str("cyg_fields is not valid UTF-8"))?;
+            .map_err(|_| JsValue::from_str("predict module name list is not valid UTF-8"))?;
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Ok(None);
@@ -226,6 +236,8 @@ pub struct Prediction {
     pub(crate) inner: Rc<RefCell<RoomInner>>,
     /// `options.world`: called once per input for the snapshot it is predicted in.
     pub(crate) world_fn: Option<js_sys::Function>,
+    /// The predicted fields, in slot order (what `view()` lays out).
+    pub(crate) fields: Vec<String>,
 }
 
 /// A synced `MapSchema` / `ArraySchema` (the nested collections of an entity).
@@ -542,6 +554,13 @@ impl Prediction {
             self.inner.borrow_mut().core.set_predicted(&values);
         }
         Ok(Some(seq))
+    }
+
+    /// The predicted field names in `view()` slot order: the module's own (`cyg_fields`) when
+    /// `predictWasm` was given none.
+    #[wasm_bindgen(getter)]
+    pub fn fields(&self) -> Vec<String> {
+        self.fields.clone()
     }
 
     /// Commands whose frozen world is still held (until the server answers them).

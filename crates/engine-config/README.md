@@ -35,3 +35,7 @@ Layered game server and runtime configuration using `figment` + `serde`, support
 ```bash
 cargo test -p engine-config
 ```
+
+## `control.public_ip`
+
+Optional IP announced in WebRTC ICE host candidates for servers behind 1:1 NAT (`public_ip = "172.198.56.113"`). Unset by default; the `cyg-server --public-ip` flag overrides it.

@@ -16,6 +16,12 @@ pub mod webhook;
 /// Empty JSON object, the payload of backend events that carry no data.
 pub(crate) const EMPTY_JSON: &[u8] = b"{}";
 
+/// Internals exposed for the integration tests (`tests/chaos_sim.rs`); not a stable API.
+#[doc(hidden)]
+pub mod testkit {
+    pub use crate::commands::CommandQueue;
+}
+
 pub use error::ServerError;
 pub use host::GameHost;
 

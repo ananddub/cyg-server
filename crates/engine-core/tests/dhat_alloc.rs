@@ -7,6 +7,7 @@ use engine_core::{EntityId, FixedClock, Hitbox, RewindManager, Shape, TransformS
 use glam::{Quat, Vec3};
 
 #[test]
+#[cfg_attr(miri, ignore = "dhat global allocator/quanta use unsupported asm")]
 fn dhat_zero_alloc_core_rewind_and_clock() {
     let _profiler = dhat::Profiler::builder().testing().build();
 

@@ -1639,6 +1639,36 @@ pub fn register_core_host(linker: &mut Linker<HostState>) -> WasmtimeResult<()> 
         },
     )?;
 
+    // `host_rewind_at_rtt` with the turn: x, y, z and the yaw about +Y (radians) the entity had.
+    linker.func_wrap(
+        ENV,
+        "host_rewind_pose_at_rtt",
+        |mut caller: Caller<'_, HostState>,
+         entity_id: i32,
+         player_id: i32,
+         tick_rate: f32,
+         out_ptr: i32|
+         -> i32 {
+            let snap = {
+                let host = caller.data();
+                let Some(ref r) = host.rewind else {
+                    return 0;
+                };
+                let back_ticks = (host.rewind_ms(player_id) / 1000.0) * tick_rate.max(1.0);
+                let target_tick = (host.tick as f32 - back_ticks).max(0.0);
+                r.sample(EntityId(entity_id as u32), target_tick)
+            };
+            let Some(snap) = snap else {
+                return 0;
+            };
+            let yaw = 2.0 * snap.rot.y.atan2(snap.rot.w);
+            let mut bytes = [0u8; 16];
+            (&mut bytes[..12]).put_vec3(snap.pos.x, snap.pos.y, snap.pos.z);
+            bytes[12..].copy_from_slice(&yaw.to_le_bytes());
+            i32::from(write_guest(&mut caller, out_ptr, &bytes))
+        },
+    )?;
+
     linker.func_wrap(
         ENV,
         "host_rewind_remove",

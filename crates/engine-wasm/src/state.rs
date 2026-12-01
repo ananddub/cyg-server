@@ -82,7 +82,12 @@ pub struct HostState {
     pub server_ms: u32,
     /// Close every guest-produced `TAG_STATE` frame with `OP_TIME` (default on).
     pub stamp_state: bool,
+    /// Room clock (`ctx.clock_ms()`), ms. Once the server has stamped a tick (`set_server_time`) it IS the
+    /// server's monotonic clock (ms since server start, the clock clients estimate); before that it just
+    /// counts the ticks' `dt`.
     pub clock_ms: f64,
+    /// `clock_ms` follows the server clock (set by `set_server_time`) rather than accumulating `dt`.
+    pub clock_server: bool,
     pub rng: RoomRng,
     pub rewind: Option<RewindManager>,
     /// How far behind the server a player draws others: the default, and what
@@ -211,6 +216,7 @@ impl HostState {
             server_ms: 0,
             stamp_state: true,
             clock_ms: 0.0,
+            clock_server: false,
             rng: RoomRng::from_u64(seed),
             rewind: features
                 .rewind

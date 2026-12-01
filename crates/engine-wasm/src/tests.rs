@@ -876,6 +876,23 @@ fn stamp_wraps_server_ms_to_32_bits_and_follows_set_server_time() {
     assert!(room.take_outbound()[0].data.ends_with(&stamp_bytes(2, 9)));
 }
 
+#[test]
+fn room_clock_is_the_server_clock_once_stamped() {
+    let (_rt, mut room) = stamp_room();
+    // before any server stamp the clock just counts the ticks' dt
+    room.call_on_tick(1, 0.5).expect("tick");
+    assert!((room.host().clock_ms - 500.0).abs() < 0.01);
+    // a room created long after the server started: its clock is the server's (full width), not 0-based,
+    // so a guest's stamps (trains, timers) agree with the `serverTime` clients estimate
+    room.set_server_time(2, (1u64 << 32) + 7_000);
+    assert_eq!(room.host().clock_ms, ((1u64 << 32) + 7_000) as f64);
+    // ticks no longer add dt on top of the stamped clock
+    room.call_on_tick(2, 0.5).expect("tick");
+    assert_eq!(room.host().clock_ms, ((1u64 << 32) + 7_000) as f64);
+    room.set_server_time(3, (1u64 << 32) + 7_033);
+    assert_eq!(room.host().clock_ms, ((1u64 << 32) + 7_033) as f64);
+}
+
 // ─── The guest SDK's declared imports and the host's linker agree ────────────
 fn val_ty(t: engine_sdk::abi::WasmTy) -> wasmtime::ValType {
     use engine_sdk::abi::WasmTy;

@@ -111,6 +111,11 @@ export class Prediction {
     command(data: Uint8Array | number[], world: any): number | undefined;
     view(dt_sec?: number | null, correction_rate?: number | null): Float32Array;
     /**
+     * The predicted field names in `view()` slot order: the module's own (`cyg_fields`) when
+     * `predictWasm` was given none.
+     */
+    readonly fields: string[];
+    /**
      * Commands whose frozen world is still held (until the server answers them).
      */
     readonly pendingWorlds: number;
@@ -263,6 +268,12 @@ export class RoomState {
 }
 
 /**
+ * The local clock `Room` stamps everything with (`serverTime`, `renderTime`, pings): monotonic
+ * milliseconds with sub-millisecond resolution. Read it to share the SDK's timebase.
+ */
+export function nowMs(): number;
+
+/**
  * WebSocket URL for a seat reservation `{ wsPort, wsPath, seatToken }`, as `cyg.js`'s `seatWsUrl`.
  */
 export function seatWsUrl(base_ws_url: string, seat: any): string;
@@ -319,7 +330,9 @@ export interface InitOutput {
     readonly lobby_onUpdate: (a: number, b: any) => void;
     readonly lobby_roomId: (a: number, b: number) => void;
     readonly lobby_rooms: (a: number) => any;
+    readonly nowMs: () => number;
     readonly prediction_command: (a: number, b: number, c: number, d: number, e: any) => void;
+    readonly prediction_fields: (a: number, b: number) => void;
     readonly prediction_pendingWorlds: (a: number) => number;
     readonly prediction_view: (a: number, b: number, c: number) => any;
     readonly room_clockRoundTrip: (a: number, b: number) => void;
@@ -385,32 +398,82 @@ export interface InitOutput {
     readonly roomstate_onRemove: (a: number, b: any) => void;
     readonly roomstate_rootId: (a: number) => number;
     readonly seatWsUrl: (a: number, b: number, c: number, d: any) => void;
+    readonly cyg_client_alloc: (a: number) => number;
+    readonly cyg_client_begin_resync: (a: number) => void;
+    readonly cyg_client_dealloc: (a: number, b: number) => void;
+    readonly cyg_client_free: (a: number) => void;
+    readonly cyg_client_matchmake_path: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
+    readonly cyg_client_new: () => number;
+    readonly cyg_client_reconnect_room_id: (a: number, b: number, c: number, d: number) => number;
+    readonly cyg_client_rooms_path: (a: number, b: number, c: number, d: number) => number;
+    readonly cyg_client_seat_url: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => number;
+    readonly cyg_client_take_changes: (a: number, b: number, c: number) => number;
+    readonly cyg_client_track_changes: (a: number) => void;
     readonly cyg_client_interpolate: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly cyg_client_reckon_f32: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly cyg_client_render_time: (a: number, b: number) => number;
     readonly cyg_client_sample: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly cyg_client_set_interpolation: (a: number, b: number, c: number) => void;
     readonly cyg_client_set_interpolation_curve: (a: number, b: number) => void;
-    readonly cyg_client_alloc: (a: number) => number;
+    readonly cyg_client_collection_ids: (a: number, b: number, c: number) => number;
+    readonly cyg_client_dump_collection: (a: number, b: number, c: number, d: number) => number;
+    readonly cyg_client_dump_entity: (a: number, b: number, c: number, d: number) => number;
+    readonly cyg_client_entity_ids: (a: number, b: number, c: number) => number;
+    readonly cyg_client_feed_packet: (a: number, b: number, c: number) => void;
+    readonly cyg_client_get_bool: (a: number, b: number, c: number, d: number, e: number) => number;
+    readonly cyg_client_get_f32: (a: number, b: number, c: number, d: number, e: number) => number;
+    readonly cyg_client_get_i32: (a: number, b: number, c: number, d: number, e: number) => number;
+    readonly cyg_client_get_str: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
+    readonly cyg_client_link_ok: (a: number) => number;
+    readonly cyg_client_pending_events: (a: number) => number;
+    readonly cyg_client_pop_event: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => number;
+    readonly cyg_client_root: (a: number) => number;
+    readonly cyg_client_schema_desc: (a: number, b: number, c: number) => number;
+    readonly cyg_client_session_closed: (a: number, b: number, c: number) => void;
+    readonly cyg_client_session_deadline: (a: number) => number;
+    readonly cyg_client_session_hold: (a: number, b: number, c: number) => number;
+    readonly cyg_client_session_holding: (a: number) => number;
+    readonly cyg_client_session_leave: (a: number, b: number) => void;
+    readonly cyg_client_session_poll: (a: number, b: number, c: number, d: number, e: number) => number;
+    readonly cyg_client_session_reconnect: (a: number, b: number) => number;
+    readonly cyg_client_session_start: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
+    readonly cyg_client_session_tick: (a: number, b: number) => void;
+    readonly cyg_client_clock_ping: (a: number, b: number, c: number, d: number) => number;
+    readonly cyg_client_clock_round_trip: (a: number) => number;
+    readonly cyg_client_command: (a: number, b: number, c: number, d: number, e: number) => number;
+    readonly cyg_client_command_ack: (a: number, b: number, c: number) => number;
+    readonly cyg_client_command_ctx: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
     readonly cyg_client_correct_prediction: (a: number, b: number, c: number) => void;
-    readonly cyg_client_dealloc: (a: number, b: number) => void;
     readonly cyg_client_drift_metrics: (a: number, b: number, c: number) => number;
     readonly cyg_client_drift_status: (a: number, b: number) => number;
+    readonly cyg_client_encode_input: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
+    readonly cyg_client_encode_msg: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
+    readonly cyg_client_encode_ping: (a: number, b: number, c: number, d: number) => number;
     readonly cyg_client_event_confirm: (a: number, b: number, c: bigint) => number;
     readonly cyg_client_event_confirm_channel: (a: number, b: number) => number;
     readonly cyg_client_event_has: (a: number, b: number, c: bigint) => number;
     readonly cyg_client_event_predict: (a: number, b: number, c: bigint, d: number, e: number) => number;
     readonly cyg_client_event_reject: (a: number, b: number, c: bigint) => number;
     readonly cyg_client_event_tick: (a: number, b: number) => void;
-    readonly cyg_client_free: (a: number) => void;
-    readonly cyg_client_new: () => number;
+    readonly cyg_client_interp_push: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly cyg_client_interp_sample: (a: number, b: number, c: number, d: number) => number;
+    readonly cyg_client_last_command: (a: number) => number;
+    readonly cyg_client_pending_command: (a: number, b: number, c: number, d: number, e: number) => number;
+    readonly cyg_client_pending_command_count: (a: number) => number;
+    readonly cyg_client_pending_command_ctx: (a: number, b: number, c: number, d: number) => number;
     readonly cyg_client_predict: (a: number, b: number) => void;
     readonly cyg_client_predict_field: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly cyg_client_predict_input: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly cyg_client_predicted: (a: number, b: number, c: number) => number;
     readonly cyg_client_prediction_server: (a: number, b: number, c: number, d: number) => number;
     readonly cyg_client_prediction_view: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly cyg_client_prediction_view_between: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
+    readonly cyg_client_reconcile: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly cyg_client_resend_commands: (a: number, b: number, c: number, d: number) => number;
+    readonly cyg_client_server_time: (a: number, b: number) => number;
+    readonly cyg_client_set_command_redundancy: (a: number, b: number) => void;
     readonly cyg_client_set_predicted: (a: number, b: number, c: number) => void;
+    readonly cyg_client_set_time: (a: number, b: number) => void;
     readonly cyg_client_sim_advance: (a: number, b: number, c: number) => void;
     readonly cyg_client_sim_bind: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly cyg_client_sim_clear: (a: number) => void;
@@ -424,69 +487,19 @@ export interface InitOutput {
     readonly cyg_client_spawn_predict: (a: number, b: number, c: bigint, d: number, e: number, f: number, g: number, h: number, i: number) => number;
     readonly cyg_client_spawn_server_id: (a: number, b: number) => number;
     readonly cyg_client_spawn_tick: (a: number, b: number, c: number) => void;
-    readonly cyg_client_stop_predicting: (a: number) => void;
-    readonly cyg_client_clock_ping: (a: number, b: number, c: number, d: number) => number;
-    readonly cyg_client_clock_round_trip: (a: number) => number;
-    readonly cyg_client_collection_ids: (a: number, b: number, c: number) => number;
-    readonly cyg_client_command: (a: number, b: number, c: number, d: number, e: number) => number;
-    readonly cyg_client_command_ack: (a: number, b: number, c: number) => number;
-    readonly cyg_client_command_ctx: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
-    readonly cyg_client_dump_collection: (a: number, b: number, c: number, d: number) => number;
-    readonly cyg_client_dump_entity: (a: number, b: number, c: number, d: number) => number;
-    readonly cyg_client_encode_input: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
-    readonly cyg_client_encode_msg: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
-    readonly cyg_client_encode_ping: (a: number, b: number, c: number, d: number) => number;
-    readonly cyg_client_entity_ids: (a: number, b: number, c: number) => number;
-    readonly cyg_client_get_bool: (a: number, b: number, c: number, d: number, e: number) => number;
-    readonly cyg_client_get_f32: (a: number, b: number, c: number, d: number, e: number) => number;
-    readonly cyg_client_get_i32: (a: number, b: number, c: number, d: number, e: number) => number;
-    readonly cyg_client_get_str: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
-    readonly cyg_client_last_command: (a: number) => number;
-    readonly cyg_client_link_ok: (a: number) => number;
-    readonly cyg_client_pending_command: (a: number, b: number, c: number, d: number, e: number) => number;
-    readonly cyg_client_pending_command_count: (a: number) => number;
-    readonly cyg_client_pending_command_ctx: (a: number, b: number, c: number, d: number) => number;
-    readonly cyg_client_resend_commands: (a: number, b: number, c: number, d: number) => number;
-    readonly cyg_client_root: (a: number) => number;
-    readonly cyg_client_schema_desc: (a: number, b: number, c: number) => number;
-    readonly cyg_client_server_time: (a: number, b: number) => number;
-    readonly cyg_client_set_command_redundancy: (a: number, b: number) => void;
-    readonly cyg_client_set_time: (a: number, b: number) => void;
     readonly cyg_client_state_time: (a: number, b: number, c: number) => number;
-    readonly cyg_client_tick_rate: (a: number) => number;
-    readonly cyg_client_interp_push: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
-    readonly cyg_client_interp_sample: (a: number, b: number, c: number, d: number) => number;
-    readonly cyg_client_predict_input: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
-    readonly cyg_client_reconcile: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly cyg_client_step_visual: (a: number, b: number, c: number, d: number) => void;
-    readonly cyg_client_feed_packet: (a: number, b: number, c: number) => void;
-    readonly cyg_client_matchmake_path: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
-    readonly cyg_client_pending_events: (a: number) => number;
-    readonly cyg_client_pop_event: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => number;
-    readonly cyg_client_reconnect_room_id: (a: number, b: number, c: number, d: number) => number;
-    readonly cyg_client_rooms_path: (a: number, b: number, c: number, d: number) => number;
-    readonly cyg_client_seat_url: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => number;
-    readonly cyg_client_begin_resync: (a: number) => void;
-    readonly cyg_client_session_closed: (a: number, b: number, c: number) => void;
-    readonly cyg_client_session_deadline: (a: number) => number;
-    readonly cyg_client_session_hold: (a: number, b: number, c: number) => number;
-    readonly cyg_client_session_holding: (a: number) => number;
-    readonly cyg_client_session_leave: (a: number, b: number) => void;
-    readonly cyg_client_session_poll: (a: number, b: number, c: number, d: number, e: number) => number;
-    readonly cyg_client_session_reconnect: (a: number, b: number) => number;
-    readonly cyg_client_session_start: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
-    readonly cyg_client_session_tick: (a: number, b: number) => void;
-    readonly cyg_client_take_changes: (a: number, b: number, c: number) => number;
-    readonly cyg_client_track_changes: (a: number) => void;
-    readonly __wasm_bindgen_func_elem_579: (a: number, b: number, c: any, d: any, e: any) => any;
-    readonly __wasm_bindgen_func_elem_1839: (a: number, b: number, c: number, d: any) => void;
-    readonly __wasm_bindgen_func_elem_1841: (a: number, b: number, c: any, d: any) => void;
-    readonly __wasm_bindgen_func_elem_577: (a: number, b: number, c: any) => any;
-    readonly __wasm_bindgen_func_elem_578: (a: number, b: number, c: any) => void;
-    readonly __wasm_bindgen_func_elem_578_112: (a: number, b: number, c: any) => void;
-    readonly __wasm_bindgen_func_elem_578_113: (a: number, b: number, c: any) => void;
-    readonly __wasm_bindgen_func_elem_578_114: (a: number, b: number, c: any) => void;
-    readonly __wasm_bindgen_func_elem_576: (a: number, b: number) => void;
+    readonly cyg_client_stop_predicting: (a: number) => void;
+    readonly cyg_client_tick_rate: (a: number) => number;
+    readonly __wasm_bindgen_func_elem_695: (a: number, b: number, c: any, d: any, e: any) => any;
+    readonly __wasm_bindgen_func_elem_1874: (a: number, b: number, c: number, d: any) => void;
+    readonly __wasm_bindgen_func_elem_1876: (a: number, b: number, c: any, d: any) => void;
+    readonly __wasm_bindgen_func_elem_693: (a: number, b: number, c: any) => any;
+    readonly __wasm_bindgen_func_elem_694: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_694_114: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_694_115: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_694_116: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_692: (a: number, b: number) => void;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_export: (a: number, b: number) => number;
     readonly __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;

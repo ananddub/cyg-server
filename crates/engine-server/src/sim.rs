@@ -171,6 +171,8 @@ impl SimState {
         )
         .and_then(|mut wr| {
             wr.set_room_info(meta.kind(), meta.options.as_deref());
+            // (the room clock is the server's from its first line: `on_create` may stamp timers with it)
+            wr.set_server_time(tick as i32, now_ms);
             wr.call_on_create().map(|()| wr)
         });
         match spawned {

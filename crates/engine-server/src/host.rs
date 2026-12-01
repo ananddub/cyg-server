@@ -37,6 +37,19 @@ pub(crate) fn resolve_bind(addr: &str, port: u16) -> Result<SocketAddr, ServerEr
     Ok(SocketAddr::new(ip, port))
 }
 
+/// Parses `control.public_ip` (blank counts as unset).
+pub(crate) fn parse_public_ip(raw: Option<&str>) -> Result<Option<IpAddr>, ServerError> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(None),
+        Some(s) => s
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse()
+            .map(Some)
+            .map_err(|_| ServerError::InvalidPublicIp(s.to_string())),
+    }
+}
+
 /// Resolves on Ctrl+C, or on `SIGTERM` (containers and service managers).
 async fn shutdown_signal() {
     #[cfg(unix)]
@@ -88,6 +101,7 @@ impl GameHost {
         if !cfg.webhook.url.is_empty() && crate::webhook::parse_url(&cfg.webhook.url).is_none() {
             return Err(ServerError::InvalidWebhookUrl);
         }
+        parse_public_ip(cfg.control.public_ip.as_deref())?;
         let issues = audit_secrets(&cfg);
         if !issues.is_empty() {
             return Err(ServerError::SecurityAudit(issues.len()));
@@ -176,6 +190,7 @@ impl GameHost {
             udp_secret: Some(self.udp_secret),
             require_udp_encryption: cfg.require_udp_encryption,
             tick_rate: u16::try_from(cfg.tick_rate).unwrap_or(0),
+            public_ip: parse_public_ip(cfg.control.public_ip.as_deref())?,
             ..PumpOptions::default()
         };
         self.supervisor.spawn_pinned("cyg-net-mio", 1, move |shutdown| {
@@ -287,5 +302,22 @@ impl GameHost {
     pub fn shutdown(&self) {
         self.supervisor.request_shutdown(Some(&self.bus));
         self.supervisor.join_all();
+    }
+}
+
+#[cfg(test)]
+mod public_ip_tests {
+    use super::parse_public_ip;
+
+    #[test]
+    fn parses_blank_valid_and_invalid() {
+        assert_eq!(parse_public_ip(None).unwrap(), None);
+        assert_eq!(parse_public_ip(Some("  ")).unwrap(), None);
+        assert_eq!(
+            parse_public_ip(Some("172.198.56.113")).unwrap(),
+            Some("172.198.56.113".parse().unwrap())
+        );
+        assert_eq!(parse_public_ip(Some("[::1]")).unwrap(), Some("::1".parse().unwrap()));
+        assert!(parse_public_ip(Some("not-an-ip")).is_err());
     }
 }

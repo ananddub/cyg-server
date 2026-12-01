@@ -17,6 +17,7 @@ impl ClientState {
     pub fn predict(&mut self, entity_id: i32, fields: Vec<(SmolStr, FieldRule)>) {
         self.predictor = Some(Predictor::new(entity_id, fields));
         self.replayed = 0;
+        self.ticks.clear_samples();
         self.capture_server_values();
     }
 
@@ -25,6 +26,7 @@ impl ClientState {
         if let Some(predictor) = self.predictor.as_mut() {
             predictor.add_field(SmolStr::new(name), rule);
             self.replayed = 0;
+            self.ticks.clear_samples();
             self.capture_server_values();
         }
     }
@@ -153,29 +155,34 @@ impl ClientState {
     }
 
     /// Take the state as the server's answer to the commands acknowledged so far.
-    /// Right only just after an acknowledgement, or when none is pending.
+    /// Right only when no command is pending, or the state is of the acknowledged
+    /// tick (see `reconcile`).
     pub(super) fn capture_server_values(&mut self) {
-        let Some(predictor) = self.predictor.as_ref() else {
-            return;
-        };
-        let mut values: SmallVec<[f32; MAX_PREDICTED_FIELDS]> = SmallVec::new();
-        for name in predictor.field_names() {
-            let value = match self.get_field(predictor.entity, name) {
-                Some(EntityValue::F32(v)) => *v,
-                Some(EntityValue::I32(v)) => *v as f32,
-                // flags and wide numbers predict as plain numbers too (`1.0` / `0.0` for a bool)
-                Some(EntityValue::Bool(v)) => f32::from(u8::from(*v)),
-                Some(EntityValue::F64(v)) => *v as f32,
-                Some(EntityValue::I64(v)) => *v as f32,
-                Some(EntityValue::U64(v)) => *v as f32,
-                _ => return,
-            };
-            values.push(value);
-        }
-        if let Some(predictor) = self.predictor.as_mut() {
+        if let (Some(values), Some(predictor)) = (self.read_predicted(), self.predictor.as_mut()) {
             predictor.capture(&values);
         }
         self.capture_sim_values();
+    }
+
+    /// The predicted fields as the state has them now; `None` if one is missing.
+    pub(super) fn read_predicted(&self) -> Option<SmallVec<[f32; MAX_PREDICTED_FIELDS]>> {
+        let predictor = self.predictor.as_ref()?;
+        predictor
+            .field_names()
+            .map(|name| self.get_field(predictor.entity, name).and_then(number))
+            .collect()
+    }
+
+    /// The sim reconciler's bound fields as the state has them now.
+    pub(super) fn read_sim(&self) -> Option<SmallVec<[f32; 32]>> {
+        if self.sim_reconciler.bindings().is_empty() {
+            return None;
+        }
+        self.sim_reconciler
+            .bindings()
+            .iter()
+            .map(|b| self.get_field(b.entity_id, &b.field).and_then(number))
+            .collect()
     }
 
     /// Spawn an optimistic local entity and return its stable `local_id`.
@@ -328,6 +335,7 @@ impl ClientState {
     pub fn sim_bind(&mut self, entity_id: i32, field: &str, rule: FieldRule) -> bool {
         let ok = self.sim_reconciler.bind(entity_id, field, rule);
         self.sim_replayed = 0;
+        self.ticks.clear_samples();
         self.capture_sim_values();
         ok
     }
@@ -382,23 +390,21 @@ impl ClientState {
     }
 
     pub(super) fn capture_sim_values(&mut self) {
-        if self.sim_reconciler.bindings().is_empty() {
-            return;
+        if let Some(values) = self.read_sim() {
+            self.sim_reconciler.capture(&values);
         }
-        let mut values: SmallVec<[f32; 32]> = SmallVec::new();
-        for b in self.sim_reconciler.bindings() {
-            let value = match self.get_field(b.entity_id, &b.field) {
-                Some(EntityValue::F32(v)) => *v,
-                Some(EntityValue::I32(v)) => *v as f32,
-                // flags and wide numbers predict as plain numbers too (`1.0` / `0.0` for a bool)
-                Some(EntityValue::Bool(v)) => f32::from(u8::from(*v)),
-                Some(EntityValue::F64(v)) => *v as f32,
-                Some(EntityValue::I64(v)) => *v as f32,
-                Some(EntityValue::U64(v)) => *v as f32,
-                _ => return,
-            };
-            values.push(value);
-        }
-        self.sim_reconciler.capture(&values);
     }
+}
+
+/// A synced value as a plain number; flags are `1.0` / `0.0`.
+pub(super) fn number(value: &EntityValue) -> Option<f32> {
+    Some(match value {
+        EntityValue::F32(v) => *v,
+        EntityValue::I32(v) => *v as f32,
+        EntityValue::Bool(v) => f32::from(u8::from(*v)),
+        EntityValue::F64(v) => *v as f32,
+        EntityValue::I64(v) => *v as f32,
+        EntityValue::U64(v) => *v as f32,
+        _ => return None,
+    })
 }

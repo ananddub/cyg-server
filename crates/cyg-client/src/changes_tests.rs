@@ -211,7 +211,7 @@ fn feed(c: &mut ClientState, operation: &[u8]) {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(4000))]
+    #![proptest_config(ProptestConfig::with_cases(if cfg!(miri) { 4 } else { 4000 }))]
 
     #[test]
     fn batches_keep_a_mirror_identical_to_the_core(
@@ -254,7 +254,8 @@ fn a_small_update_makes_a_small_batch() {
     let mut c = ClientState::new();
     c.track_changes();
     c.feed_packet(SCHEMA);
-    for id in 1..=5_000i32 {
+    let count: i32 = if cfg!(miri) { 50 } else { 5_000 };
+    for id in 1..=count {
         feed(&mut c, &op(1, id, &[0, 1, 1, 0, 0, 0]));
     }
     c.take_changes().expect("initial state");

@@ -2,6 +2,7 @@ use super::*;
 
 // ─── ADVERSARIAL: flood disconnect + strike reset must be deterministic ──────
 #[test]
+#[cfg_attr(miri, ignore = "governor/quanta uses cpuid inline asm")]
 fn adversarial_rate_limiter_disconnects_flooder_and_remove_resets_strikes() {
     use crate::rate_limit::{MessageRateLimits, RateDecision};
 
@@ -23,6 +24,7 @@ use bevy_ecs::prelude::*;
 use glam::{Quat, Vec3};
 
 #[test]
+#[cfg_attr(miri, ignore = "FixedClock uses quanta cpuid inline asm")]
 fn fixed_clock_advance_and_step_context() {
     let mut clock = FixedClock::new(128);
     let ctx1 = clock.advance();
@@ -113,6 +115,7 @@ fn player_input_buffer_orders_dedups_and_evicts() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "quanta cpuid inline asm")]
 fn governor_rate_limiter_drops_and_disconnects() {
     let mut rl = MessageRateLimits::new(2, 3);
     let session: SessionId = "player_1".into();
@@ -148,6 +151,7 @@ fn rewind_manager_interpolates_simd_transforms() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "quanta cpuid inline asm")]
 fn fixed_clock_pace_uses_quanta_and_spin_sleep() {
     let mut clock = FixedClock::new(100); // 10ms per tick
     let start = quanta::Instant::now();
@@ -224,12 +228,14 @@ fn position_and_velocity_add_and_convert() {
 
 // ─── Clock ───────────────────────────────────────────────────────────────────
 #[test]
+#[cfg_attr(miri, ignore = "quanta cpuid inline asm")]
 #[should_panic]
 fn fixed_clock_zero_rate_panics() {
     let _ = FixedClock::new(0);
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "quanta cpuid inline asm")]
 fn fixed_clock_dt_matches_rate() {
     for rate in [1u32, 20, 30, 60, 128, 1000] {
         let mut c = FixedClock::new(rate);
@@ -241,6 +247,7 @@ fn fixed_clock_dt_matches_rate() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "quanta cpuid inline asm")]
 fn fixed_clock_pace_recovers_when_behind() {
     let mut c = FixedClock::new(1000);
     std::thread::sleep(std::time::Duration::from_millis(20));
@@ -363,6 +370,7 @@ fn input_buffer_property_sorted_unique_output() {
 
 // ─── Rate limiter ────────────────────────────────────────────────────────────
 #[test]
+#[cfg_attr(miri, ignore = "quanta cpuid inline asm")]
 fn rate_limiter_zero_args_are_clamped() {
     let mut rl = MessageRateLimits::new(0, 0);
     let s: SessionId = "a".into();
@@ -371,6 +379,7 @@ fn rate_limiter_zero_args_are_clamped() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "quanta cpuid inline asm")]
 fn rate_limiter_sessions_are_independent() {
     let mut rl = MessageRateLimits::new(1, 5);
     let (a, b): (SessionId, SessionId) = ("a".into(), "b".into());
@@ -382,6 +391,7 @@ fn rate_limiter_sessions_are_independent() {
 
 // ─── Rewind ──────────────────────────────────────────────────────────────────
 #[test]
+#[cfg_attr(miri, ignore = "MAX_REWIND_ENTITIES loop too slow under Miri")]
 fn rewind_rejects_non_finite_and_caps_entities() {
     let mut rm = RewindManager::new(8);
     let e = EntityId(1);

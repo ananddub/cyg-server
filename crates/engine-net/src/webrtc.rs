@@ -47,6 +47,20 @@ pub fn candidate_addr(bound: SocketAddr) -> SocketAddr {
     SocketAddr::new(ip, bound.port())
 }
 
+/// ICE host candidate addresses for a socket bound to `bound`: the local one, plus
+/// the same port on `public_ip` when the server sits behind 1:1 NAT.
+pub fn announced_candidates(bound: SocketAddr, public_ip: Option<IpAddr>) -> Vec<SocketAddr> {
+    let local = candidate_addr(bound);
+    let mut out = vec![local];
+    if let Some(ip) = public_ip {
+        let public = SocketAddr::new(ip, local.port());
+        if public != local {
+            out.push(public);
+        }
+    }
+    out
+}
+
 /// Wraps a single peer's `str0m::Rtc` state machine (zero callbacks, deterministic polling).
 pub struct WebRtcPeer {
     pub rtc: Rtc,

@@ -102,6 +102,16 @@ impl PlayerInputBuffer {
         self.queue.front()
     }
 
+    /// Whether the oldest queued command skips a number after the last consumed one
+    /// (numbering starts at 1)
+    /// (an earlier command is still in flight, or lost).
+    #[inline]
+    pub fn gap_before_head(&self) -> bool {
+        self.queue
+            .front()
+            .is_some_and(|i| i.seq > self.last_consumed_seq.saturating_add(1))
+    }
+
     pub fn last_consumed_seq(&self) -> u64 {
         self.last_consumed_seq
     }

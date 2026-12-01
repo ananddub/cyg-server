@@ -31,6 +31,9 @@ pub enum ServerError {
     #[error("webhook.url must be an http:// or https:// URL")]
     InvalidWebhookUrl,
 
+    #[error("invalid control.public_ip: {0:?}")]
+    InvalidPublicIp(String),
+
     #[error("invalid bind address: {0:?}")]
     InvalidBindAddress(String),
 

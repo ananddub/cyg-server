@@ -178,6 +178,7 @@ Room tick rates, JWT auth, matchmaking rate limits, command queue, webhooks, Web
 | `TARGET_COMMAND_BACKLOG` | `usize` | `2` | Tuning Knob | Target command buffer depth before catch-up credit triggers. |
 | `MAX_COMMAND_CREDIT` | `u32` | `8` | Tuning Knob | Max ticks a player may bank ahead. |
 | `MAX_COMMANDS_PER_TICK` | `usize` | `4` | Safety Guard | Hard cap on commands executed per player per tick. |
+| `MAX_COMMAND_GAP_HOLD_TICKS` | `u32` | `3` | Tuning Knob | Ticks a missing command number is waited for (arrival jitter) before later ones run without it. |
 | `MAX_RESPONSE_BYTES` | `usize` | `256 * 1024` (256 KB) | Safety Guard | Max HTTP webhook response body handed back to a room. |
 | `WEBHOOK_POLL_INTERVAL` | `Duration` | `5ms` | Tuning Knob | Poll interval for async webhook dispatcher. |
 | `WEBHOOK_SHUTDOWN_GRACE` | `Duration` | `10s` | Tuning Knob | Grace period to flush queued webhooks on server shutdown. |

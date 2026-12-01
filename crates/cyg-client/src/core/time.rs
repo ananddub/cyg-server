@@ -9,6 +9,7 @@ impl ClientState {
     /// Report the local time before feeding packets that just arrived.
     pub fn set_time(&mut self, now_ms: f64) {
         self.local_ms = now_ms;
+        self.settle_acks(now_ms);
     }
 
     /// A clock ping to send now, if one is due. Call it often, for instance every
@@ -54,6 +55,7 @@ impl ClientState {
     pub(super) fn reset_time(&mut self) {
         self.clock.reset();
         self.state_time = None;
+        self.ticks.clear();
         self.smooth.clear();
     }
 

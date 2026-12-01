@@ -82,6 +82,9 @@ pub struct ControlConfig {
     /// Explicit dev opt-in: allow placeholder secrets even on non-loopback bind.
     #[default = false]
     pub dev_mode: bool,
+    /// Public IP announced in WebRTC ICE host candidates, for servers behind 1:1 NAT
+    /// (cloud VMs, Docker, reverse proxies). `None` announces the local address only.
+    pub public_ip: Option<String>,
     /// Browser origins allowed to call the HTTP API (`"*"` allows any).
     #[default(vec!["*".to_string()])]
     pub cors_origins: Vec<String>,

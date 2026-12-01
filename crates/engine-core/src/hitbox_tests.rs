@@ -54,7 +54,7 @@ impl Numbers {
 fn rays_enter_shapes_where_walking_along_them_does() {
     let mut random = Numbers(0x9E37_79B9);
     let (mut hits, mut misses) = (0, 0);
-    for round in 0..30_000 {
+    for round in 0..(if cfg!(miri) { 60 } else { 30_000 }) {
         let size = random.next().abs() * 1.5 + 0.2;
         let shape = match round % 3 {
             0 => Shape::Sphere {
@@ -96,7 +96,7 @@ fn rays_enter_shapes_where_walking_along_them_does() {
             }
         }
     }
-    assert!(hits > 5_000 && misses > 500, "{hits} hits, {misses} misses");
+    assert!(cfg!(miri) || (hits > 5_000 && misses > 500), "{hits} hits, {misses} misses");
 }
 
 #[test]
@@ -286,7 +286,7 @@ fn some_shape(random: &mut Numbers, round: u32) -> Shape {
 fn balls_touch_shapes_where_walking_along_them_does() {
     let mut random = Numbers(0x1234_5678);
     let (mut hits, mut misses) = (0, 0);
-    for round in 0..30_000 {
+    for round in 0..(if cfg!(miri) { 60 } else { 30_000 }) {
         let shape = some_shape(&mut random, round);
         let ball = random.next().abs() + 0.05;
         let origin = random.point(6.0);
@@ -321,13 +321,13 @@ fn balls_touch_shapes_where_walking_along_them_does() {
             }
         }
     }
-    assert!(hits > 5_000 && misses > 500, "{hits} hits, {misses} misses");
+    assert!(cfg!(miri) || (hits > 5_000 && misses > 500), "{hits} hits, {misses} misses");
 }
 
 #[test]
 fn the_nearest_point_is_as_far_as_the_shape() {
     let mut random = Numbers(0x0BAD_5EED);
-    for round in 0..30_000 {
+    for round in 0..(if cfg!(miri) { 60 } else { 30_000 }) {
         let shape = some_shape(&mut random, round);
         let point = random.point(5.0);
         let nearest = shape.nearest(point);

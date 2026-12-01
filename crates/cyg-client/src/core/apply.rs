@@ -16,6 +16,9 @@ impl ClientState {
     pub(super) fn apply_state_delta(&mut self, buf: &[u8]) {
         let mut reader = Reader::new(buf);
         self.packet_stamp = None;
+        // Applied in tick order: a late frame must not undo a newer one.
+        self.ticks.frame = Self::frame_tick(buf);
+        self.ticks.touched = false;
         // A truncated or unknown operation ends the packet.
         while !reader.is_empty() {
             if self.apply_operation(&mut reader).is_none() {
@@ -32,11 +35,22 @@ impl ClientState {
                 payload: buf.to_vec(),
             });
         }
+        // The state of this tick, for the acknowledgement that names it.
+        if let Some(tick) = self.ticks.frame.take()
+            && std::mem::take(&mut self.ticks.touched)
+        {
+            self.record_sample(tick);
+        }
         // With nothing pending, any state is current.
         if self.pending_commands().len() == 0 {
             self.capture_server_values();
         }
         self.push_event(ClientEvent::StateUpdated);
+    }
+
+    fn is_predicted_entity(&self, id: i32) -> bool {
+        self.predictor.as_ref().is_some_and(|p| p.entity == id)
+            || self.sim_reconciler.bindings().iter().any(|b| b.entity_id == id)
     }
 
     /// The map `id`, created if needed; `None` if `id` is an array.
@@ -125,6 +139,18 @@ impl ClientState {
             OP_UPSERT => {
                 let field = reader.u8()?;
                 let value = reader.value()?;
+                if let Some(tick) = self.ticks.frame
+                    && self.is_predicted_entity(id)
+                {
+                    // even from a frame older than what already set it: the state of its tick
+                    self.ticks.touched = true;
+                    if let Some(number) = super::predict::number(&value) {
+                        self.ticks.note(id, field, tick, number);
+                    }
+                }
+                if !self.ticks.admit(id, field) {
+                    return Some(());
+                }
                 self.record_smoothed(id, field, &value);
                 let tracker = &mut self.tracker;
                 let fields = self.entities.entry(id).or_insert_with(|| {
@@ -141,6 +167,7 @@ impl ClientState {
                 fields.insert(field, value);
             }
             OP_REMOVE => {
+                self.ticks.forget_entity(id);
                 self.smooth.remove_entity(id);
                 self.interp.remove(id);
                 if self.predictor.as_ref().is_some_and(|p| p.entity == id) {
@@ -222,6 +249,7 @@ impl ClientState {
             }
             OP_FIELD_CLEAR => {
                 let field = reader.u8()?;
+                self.ticks.forget_field(id, field);
                 self.smooth.remove_field(id, field);
                 if let Some(old) = self.entities.get_mut(&id).and_then(|f| f.remove(&field))
                     && let Some(tracker) = self.tracker.as_deref_mut()

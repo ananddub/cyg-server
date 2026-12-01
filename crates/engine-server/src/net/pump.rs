@@ -281,7 +281,14 @@ pub fn run_mio_udp_pump_with_options(
         let now_ms = start_time.elapsed().as_millis() as u64;
 
         state.flush_drops(&bus);
-        drain_webrtc_controls(&mut state, &webrtc_ctrl_rx, local_addr, now_ms, &bus);
+        drain_webrtc_controls(
+            &mut state,
+            &webrtc_ctrl_rx,
+            local_addr,
+            options.public_ip,
+            now_ms,
+            &bus,
+        );
 
         // 1a. Accept pending mio WebSocket TCP connections
         if ws_accept_ready && let Some(ref ws_l) = ws_listener {

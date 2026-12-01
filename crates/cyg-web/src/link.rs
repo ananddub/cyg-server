@@ -135,12 +135,12 @@ impl RtcLink {
     }
 
     /// Connect: offer over signaling, answer back, both data channels open. `on_packet` gets every
-    /// datagram; `on_close` is called once if the connection later goes down.
+    /// datagram and whether it came on the reliable channel; `on_close` is called once if the connection later goes down.
     pub(crate) async fn open(
         setup: &RtcSetup,
         room_id: &str,
         timeout_ms: i32,
-        on_packet: Rc<dyn Fn(Vec<u8>)>,
+        on_packet: Rc<dyn Fn(Vec<u8>, bool)>,
         on_close: Rc<dyn Fn()>,
     ) -> Result<Self, JsValue> {
         if !Self::supported() {
@@ -194,14 +194,14 @@ impl RtcLink {
         }
 
         // From here on packets and closes go to the room.
-        for ch in [&reliable, &unreliable] {
+        for (ch, in_order) in [(&reliable, true), (&unreliable, false)] {
             let on_packet = Rc::clone(&on_packet);
             let onmessage = Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
                 let data = ev.data();
                 if let Some(ab) = data.dyn_ref::<js_sys::ArrayBuffer>() {
-                    on_packet(js_sys::Uint8Array::new(ab).to_vec());
+                    on_packet(js_sys::Uint8Array::new(ab).to_vec(), in_order);
                 } else if let Some(u8arr) = data.dyn_ref::<js_sys::Uint8Array>() {
-                    on_packet(u8arr.to_vec());
+                    on_packet(u8arr.to_vec(), in_order);
                 }
             });
             ch.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));

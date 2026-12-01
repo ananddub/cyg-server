@@ -81,8 +81,14 @@ struct FieldSyncOpts {
     view_tag: Option<u8>,
 }
 
-fn parse_struct_entity_secret(attrs: &[Attribute]) -> Result<bool, Error> {
-    let mut entity_secret = false;
+struct StructSyncOpts {
+    entity_secret: bool,
+    /// Struct-level `default = "unreliable"`: the channel of fields with no explicit mark.
+    default_reliable: bool,
+}
+
+fn parse_struct_opts(attrs: &[Attribute]) -> Result<StructSyncOpts, Error> {
+    let mut opts = StructSyncOpts { entity_secret: false, default_reliable: true };
     for attr in attrs {
         if !attr.path.last().is_some_and(|p| p.to_string() == "sync") {
             continue;
@@ -95,24 +101,49 @@ fn parse_struct_entity_secret(attrs: &[Attribute]) -> Result<bool, Error> {
                     i += 1;
                 }
                 TokenTree::Ident(ident) if ident.to_string() == "view_entity" => {
-                    entity_secret = true;
+                    opts.entity_secret = true;
                     i += 1;
+                }
+                TokenTree::Ident(ident) if ident.to_string() == "default" => {
+                    let eq = matches!(tokens.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '=');
+                    let val = match tokens.get(i + 2) {
+                        Some(TokenTree::Literal(l)) => l.to_string(),
+                        Some(TokenTree::Ident(l)) => l.to_string(),
+                        _ => String::new(),
+                    };
+                    if !eq {
+                        return Err(Error::new_at_tokens(
+                            ident,
+                            "expected `default = \"reliable\"` or `default = \"unreliable\"`",
+                        ));
+                    }
+                    opts.default_reliable = match val.trim_matches('"') {
+                        "reliable" => true,
+                        "unreliable" => false,
+                        _ => {
+                            return Err(Error::new_at_tokens(
+                                ident,
+                                "`default` must be \"reliable\" or \"unreliable\"",
+                            ));
+                        }
+                    };
+                    i += 3;
                 }
                 other => {
                     return Err(Error::new_at_tokens(
                         other,
-                        "unknown struct-level `#[sync(...)]` option; expected `view_entity`",
+                        "unknown struct-level `#[sync(...)]` option; expected `view_entity` or `default = \"...\"`",
                     ));
                 }
             }
         }
     }
-    Ok(entity_secret)
+    Ok(opts)
 }
 
-fn parse_field_opts(attrs: &[Attribute]) -> Result<FieldSyncOpts, Error> {
+fn parse_field_opts(attrs: &[Attribute], default_reliable: bool) -> Result<FieldSyncOpts, Error> {
     let mut opts = FieldSyncOpts {
-        reliable: true,
+        reliable: default_reliable,
         view_tag: None,
     };
 
@@ -129,6 +160,10 @@ fn parse_field_opts(attrs: &[Attribute]) -> Result<FieldSyncOpts, Error> {
                 }
                 TokenTree::Ident(ident) if ident.to_string() == "unreliable" => {
                     opts.reliable = false;
+                    i += 1;
+                }
+                TokenTree::Ident(ident) if ident.to_string() == "reliable" => {
+                    opts.reliable = true;
                     i += 1;
                 }
                 TokenTree::Ident(ident) if ident.to_string() == "view" => {
@@ -159,7 +194,7 @@ fn parse_field_opts(attrs: &[Attribute]) -> Result<FieldSyncOpts, Error> {
                 other => {
                     return Err(Error::new_at_tokens(
                         other,
-                        "unknown `#[sync(...)]` option; expected `unreliable` or `view`",
+                        "unknown `#[sync(...)]` option; expected `reliable`, `unreliable` or `view`",
                     ));
                 }
             }
@@ -192,10 +227,11 @@ pub fn expand(input: TokenStream) -> TokenStream {
         }
     };
 
-    let entity_secret = match parse_struct_entity_secret(&s.attributes) {
+    let struct_opts = match parse_struct_opts(&s.attributes) {
         Ok(v) => v,
         Err(e) => return e.to_compile_error(),
     };
+    let entity_secret = struct_opts.entity_secret;
 
     let name = &s.name;
     let field_count = named.fields.len();
@@ -238,7 +274,7 @@ pub fn expand(input: TokenStream) -> TokenStream {
     for (idx, (f, _)) in named.fields.iter().enumerate() {
         let ident = &f.name;
         let ty = &f.ty;
-        let opts = match parse_field_opts(&f.attributes) {
+        let opts = match parse_field_opts(&f.attributes, struct_opts.default_reliable) {
             Ok(opts) => opts,
             Err(e) => return e.to_compile_error(),
         };

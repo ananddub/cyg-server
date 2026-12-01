@@ -11,8 +11,10 @@ pub mod ctx;
 pub mod envelope;
 pub mod input;
 pub mod messages;
+pub mod numbering;
 pub mod plugins;
 pub mod room;
+pub mod schema_registry;
 pub mod state;
 
 pub use abi::{
@@ -64,3 +66,8 @@ mod tests;
 mod view_entity_tests;
 #[cfg(test)]
 mod wire_migration_tests;
+
+/// Sentinel the macro-generated glue feeds [`numbering::resolve`] for an input without a command number
+/// (`on_input`); room code never sees it.
+#[doc(hidden)]
+pub const UNNUMBERED: u32 = u32::MAX;

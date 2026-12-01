@@ -619,3 +619,27 @@ fn auto_sync_room_trait_preserves_state_view_filtering() {
         assert_eq!(h.sent_to[0].0, 1);
     });
 }
+
+/// Struct-level `default = "unreliable"`: only `#[sync(reliable)]` fields ride the reliable channel.
+#[derive(Debug, Clone, PartialEq, Default, crate::Serialize, crate::Deserialize, StateSync)]
+#[sync(default = "unreliable")]
+pub struct Drifter {
+    pub x: f32,
+    pub z: f32,
+    #[sync(reliable)]
+    pub kind: u8,
+}
+
+#[test]
+fn struct_level_default_unreliable_splits_channels() {
+    let mut t = MapTracker::<Drifter>::new();
+    t.insert(1, Drifter { x: 1.0, z: 2.0, kind: 3 });
+    let _ = t.take_split();
+    t.get_mut(1).unwrap().x = 5.0;
+    let s = t.take_split();
+    assert!(s.reliable.is_none(), "x moved on the unreliable channel only");
+    assert!(s.unreliable.is_some());
+    t.get_mut(1).unwrap().kind = 4;
+    let s = t.take_split();
+    assert!(s.reliable.is_some(), "explicit #[sync(reliable)] stays reliable");
+}

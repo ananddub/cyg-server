@@ -87,10 +87,44 @@ pub fn run_step(
 pub trait PredictState: Sized {
     /// Field names, in the order JS must list them.
     const FIELDS: &'static [&'static str];
+    /// Fields that are facings in radians (`#[predict(angle)]`): reconciled the short way round.
+    /// Exported as `cyg_angles`, so `room.predictWasm(entity, wasm)` needs no field list at all.
+    const ANGLES: &'static [&'static str] = &[];
     /// Build the state from the flat values. Missing trailing values are `0.0`.
     fn load(vals: &[f32]) -> Self;
     /// Write the state back into the flat values (extra slots are left untouched).
     fn store(&self, vals: &mut [f32]);
+}
+
+/// A scalar a [`PredictState`] field can be: carried as one `f32` slot. Integers round (and a
+/// non-finite slot reads as `0`), `bool` is `!= 0`, `f64` widens, so the simulation's own state
+/// struct is the predicted state (no parallel `f32` mirror to keep in step).
+pub trait PredictScalar: Copy {
+    fn from_slot(v: f32) -> Self;
+    fn to_slot(self) -> f32;
+}
+
+macro_rules! scalar_float {
+    ($($t:ty),+) => {$(
+        impl PredictScalar for $t {
+            #[inline] fn from_slot(v: f32) -> Self { v as $t }
+            #[inline] fn to_slot(self) -> f32 { self as f32 }
+        }
+    )+};
+}
+macro_rules! scalar_int {
+    ($($t:ty),+) => {$(
+        impl PredictScalar for $t {
+            #[inline] fn from_slot(v: f32) -> Self { if v.is_finite() { v.round() as $t } else { 0 } }
+            #[inline] fn to_slot(self) -> f32 { self as f32 }
+        }
+    )+};
+}
+scalar_float!(f32, f64);
+scalar_int!(i8, i16, i32, i64, u8, u16, u32, u64);
+impl PredictScalar for bool {
+    #[inline] fn from_slot(v: f32) -> Self { v != 0.0 }
+    #[inline] fn to_slot(self) -> f32 { if self { 1.0 } else { 0.0 } }
 }
 
 /// A command decoded from the bytes sent with `pred.command(bytes)`.
@@ -383,6 +417,28 @@ macro_rules! __export_predict_buffers {
             ((s.len() as u64) << 32) | (s.as_ptr() as usize as u32 as u64)
         }
 
+        static __CYG_ANGLES_BYTES: ::std::sync::OnceLock<Vec<u8>> = ::std::sync::OnceLock::new();
+
+        fn __cyg_angles_slice() -> &'static [u8] {
+            __CYG_ANGLES_BYTES
+                .get_or_init(|| {
+                    $crate::wasm_step::format_fields_json(
+                        <$state as $crate::wasm_step::PredictState>::ANGLES,
+                    )
+                })
+                .as_slice()
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn cyg_angles_ptr() -> *const u8 {
+            __cyg_angles_slice().as_ptr()
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn cyg_angles_len() -> u32 {
+            __cyg_angles_slice().len() as u32
+        }
+
         #[unsafe(no_mangle)]
         pub extern "C" fn cyg_vals_buf(len: u32) -> *mut f32 {
             $crate::wasm_step::alloc_vals_ptr(len)
@@ -391,6 +447,36 @@ macro_rules! __export_predict_buffers {
         #[unsafe(no_mangle)]
         pub extern "C" fn cyg_cmd_buf(len: u32) -> *mut u8 {
             $crate::wasm_step::alloc_cmd_ptr(len)
+        }
+    };
+}
+
+/// Backing store for the `cyg_predict_events_*` exports (`#[predict_step(events = path)]`): the
+/// newest events buffer, kept alive while the browser reads it.
+#[doc(hidden)]
+pub fn __events_ptr(bytes: Vec<u8>) -> *const u8 {
+    thread_local! { static OUT: ::std::cell::RefCell<Vec<u8>> = const { ::std::cell::RefCell::new(Vec::new()) }; }
+    OUT.with(|o| {
+        let mut o = o.borrow_mut();
+        *o = bytes;
+        o.as_ptr()
+    })
+}
+
+/// Exports `cyg_predict_events_ptr` / `cyg_predict_events_len` over `$events: fn() -> Vec<u8>`:
+/// what the newest `cyg_predict_step*` set off beyond its state fields. Prefer
+/// `#[predict_step(events = path)]` to naming this directly.
+#[macro_export]
+macro_rules! export_predict_events {
+    ($events:path) => {
+        #[unsafe(no_mangle)]
+        pub extern "C" fn cyg_predict_events_ptr() -> *const u8 {
+            $crate::wasm_step::__events_ptr($events())
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn cyg_predict_events_len() -> u32 {
+            $events().len() as u32
         }
     };
 }

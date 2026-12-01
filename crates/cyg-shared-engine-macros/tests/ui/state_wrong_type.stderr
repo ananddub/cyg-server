@@ -1,5 +1,5 @@
-error: #[derive(PredictState)] fields must have type `f32`
+error: #[derive(PredictState)] fields must be scalars: `f32`, `f64`, an integer or `bool`
  --> tests/ui/state_wrong_type.rs:3:39
   |
-3 | #[derive(PredictState)] struct S { x: f64 }
-  |                                       ^^^
+3 | #[derive(PredictState)] struct S { x: String }
+  |                                       ^^^^^^

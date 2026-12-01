@@ -57,7 +57,7 @@ fn assert_wasm(p: &Path) {
 fn help_and_version_work() {
     let out = ok(cyg().arg("--help").output().unwrap(), "--help");
     let text = String::from_utf8_lossy(&out.stdout);
-    for cmd in ["new", "dev", "build"] {
+    for cmd in ["new", "init", "dev", "build"] {
         assert!(text.contains(cmd), "help lists {cmd}: {text}");
     }
     ok(cyg().arg("--version").output().unwrap(), "--version");
@@ -106,8 +106,9 @@ fn basic_scaffold_builds_wasm_types_and_client() {
     assert!(cfg.get("cli").is_none(), "[cli] is dev-time only");
     if client {
         assert!(out.join("client/index.html").is_file());
-        let dts = std::fs::read_to_string(p.join("client/src/cyg.d.ts")).unwrap();
-        assert!(dts.contains("export interface World { players: number; ticks: number; }"), "{dts}");
+        let gen_ts = std::fs::read_to_string(p.join("client/src/cyg.gen.ts")).unwrap();
+        assert!(gen_ts.contains("export interface World") && gen_ts.contains("players: number;") && gen_ts.contains("connectMainRoom"), "{gen_ts}");
+        assert!(out.join("client/index.html").is_file());
     }
 }
 
@@ -130,6 +131,8 @@ fn predict_scaffold_builds_both_wasms_and_publishes_predict_to_the_client() {
     assert!(m.exports.iter().any(|e| e.name.starts_with("cyg_predict_")));
     assert!(!m.exports.iter().any(|e| e.name.starts_with("cyg_room_")));
     if client {
+        let gen_ts = std::fs::read_to_string(p.join("client/src/cyg.gen.ts")).unwrap();
+        assert!(gen_ts.contains("export interface PlayerSt") && gen_ts.contains("Move(dx: number, dz: number)"), "{gen_ts}");
         assert!(p.join("client/public/game.predict.wasm").is_file());
         assert!(out.join("client/game.predict.wasm").is_file(), "public/ files ship with the bundle");
     }
@@ -139,13 +142,18 @@ fn predict_scaffold_builds_both_wasms_and_publishes_predict_to_the_client() {
 
 #[test]
 fn trash_panda_is_discovered_without_configuration() {
-    let p = cyg::config::Project::discover(&repo().join("examples/trash-panda/room/src")).unwrap();
+    let p = cyg::config::Project::discover(&repo().join("examples/trash-panda/src")).unwrap();
     assert_eq!(p.name, "trash-panda");
-    assert_eq!(p.room.package, "trash-panda-room");
-    assert_eq!(p.predict.as_ref().unwrap().wasm_file_name(), "trash_panda_predict.wasm");
+    assert_eq!(p.room.package, "trash-panda");
+    assert!(p.is_single(), "one crate holds room + predict");
+    assert!(p.predict.is_none() && p.client_cfg.slice);
     assert!(p.client.as_ref().unwrap().join("package.json").is_file());
     assert_eq!(p.web_port(), 3000);
-    assert!(p.dts_out().unwrap().ends_with("examples/trash-panda/client/src/cyg.generated.d.ts"));
+    assert!(p.dts_out().is_none(), "the typed client replaces the loose .d.ts");
+    let (out, spec) = p.ts_gen().unwrap().unwrap();
+    assert!(out.ends_with("examples/trash-panda/client/src/net/cyg.gen.ts"));
+    assert_eq!((spec.room.as_deref(), spec.entities.len(), spec.singletons.len()), (Some("town"), 9, 2));
+    assert_eq!(spec.input.as_deref(), Some("trash_panda::sim::predict::Cmd"));
 }
 
 /// Full `cyg build --dir examples/trash-panda` (rebuilds the example's client bundle in place).
@@ -157,12 +165,14 @@ fn trash_panda_builds() {
         cyg().args(["build", "--dir"]).arg(repo().join("examples/trash-panda")).arg("--out").arg(t.path()).output().unwrap(),
         "cyg build trash-panda",
     );
-    assert_wasm(&t.path().join("room.wasm"));
-    assert_wasm(&t.path().join("predict.wasm"));
+    assert_wasm(&t.path().join("game.wasm"));
+    assert_wasm(&t.path().join("game.predict.wasm"));
     assert!(t.path().join("client/index.html").is_file());
-    assert!(t.path().join("client/trash_panda_predict.wasm").is_file());
-    let dts = std::fs::read_to_string(repo().join("examples/trash-panda/client/src/cyg.generated.d.ts")).unwrap();
-    assert!(dts.contains("export type ServerMsg") && dts.contains("export interface RoundSt"));
+    assert!(t.path().join("client/game.predict.wasm").is_file());
+    let gen_ts = std::fs::read_to_string(repo().join("examples/trash-panda/client/src/net/cyg.gen.ts")).unwrap();
+    for needle in ["export type ServerMsg", "export interface RoundSt", "export interface InputApi", "export class TownRoom", "export const connectTownRoom"] {
+        assert!(gen_ts.contains(needle), "cyg.gen.ts lacks `{needle}`");
+    }
 }
 
 #[cfg(unix)]

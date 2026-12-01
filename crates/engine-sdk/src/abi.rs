@@ -192,6 +192,12 @@ host_imports! {
         tick_rate: f32,
         out_ptr: *mut f32,
     ) -> i32 = 0;
+    fn host_rewind_pose_at_rtt(
+        entity_id: i32,
+        player_id: i32,
+        tick_rate: f32,
+        out_ptr: *mut f32,
+    ) -> i32 = 0;
     fn host_rewind_remove(entity_id: i32);
     fn host_rewind_record_pose(
         entity_id: i32,
@@ -719,6 +725,14 @@ mod stubs {
         with_mock_host(|h| {
             let Some(p) = h.rewind_at_rtt else { return 0 };
             unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), out_ptr, 3) };
+            1
+        })
+    }
+    pub(super) unsafe fn host_rewind_pose_at_rtt(_: i32, _: i32, _: f32, out_ptr: *mut f32) -> i32 {
+        with_mock_host(|h| {
+            let Some(p) = h.rewind_at_rtt else { return 0 };
+            let out = [p[0], p[1], p[2], 0.0];
+            unsafe { std::ptr::copy_nonoverlapping(out.as_ptr(), out_ptr, 4) };
             1
         })
     }
@@ -1308,6 +1322,18 @@ pub fn rewind_at_rtt(entity_id: i32, player_id: i32, tick_rate: f32) -> Option<g
     let mut out = [0.0f32; 3];
     if unsafe { host_rewind_at_rtt(entity_id, player_id, tick_rate, out.as_mut_ptr()) } != 0 {
         Some(glam::Vec3::from_array(out))
+    } else {
+        None
+    }
+}
+
+/// [`rewind_at_rtt`] with the facing: where `entity_id` was on `player_id`'s screen and the yaw (radians,
+/// about +Y) it had, as recorded with [`rewind_record_pose`].
+#[inline]
+pub fn rewind_pose_at_rtt(entity_id: i32, player_id: i32, tick_rate: f32) -> Option<(glam::Vec3, f32)> {
+    let mut out = [0.0f32; 4];
+    if unsafe { host_rewind_pose_at_rtt(entity_id, player_id, tick_rate, out.as_mut_ptr()) } != 0 {
+        Some((glam::Vec3::new(out[0], out[1], out[2]), out[3]))
     } else {
         None
     }

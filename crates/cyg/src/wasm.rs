@@ -15,13 +15,19 @@ pub fn is_predict_export(name: &str) -> bool {
 /// Helper exports the browser needs next to `cyg_predict_*` (buffers, field table, memory).
 pub fn is_predict_support(name: &str) -> bool {
     is_predict_export(name)
-        || matches!(name, "memory" | "cyg_vals_buf" | "cyg_cmd_buf" | "cyg_fields" | "cyg_world_buf")
+        || matches!(name, "memory" | "cyg_vals_buf" | "cyg_cmd_buf")
+        // `cyg_fields{,_ptr,_len}`, `cyg_angles_{ptr,len}`, `cyg_world_buf`, `cyg_world_schema_{ptr,len,version}`
+        || name.starts_with("cyg_fields")
+        || name.starts_with("cyg_angles_")
+        || name.starts_with("cyg_world_")
 }
 
 #[derive(Default)]
 struct Callees {
     direct: Vec<FunctionId>,
-    indirect: bool,
+    /// Signatures of the `call_indirect`s in the body: a `call_indirect` of type `T` can only
+    /// reach a table function of exactly type `T` (any other target traps).
+    indirect: Vec<walrus::TypeId>,
 }
 
 impl Visitor<'_> for Callees {
@@ -31,8 +37,8 @@ impl Visitor<'_> for Callees {
     fn visit_ref_func(&mut self, i: &ir::RefFunc) {
         self.direct.push(i.func);
     }
-    fn visit_call_indirect(&mut self, _: &ir::CallIndirect) {
-        self.indirect = true;
+    fn visit_call_indirect(&mut self, i: &ir::CallIndirect) {
+        self.indirect.push(i.ty);
     }
 }
 
@@ -56,7 +62,7 @@ fn func_label(m: &Module, f: FunctionId) -> String {
 
 /// Names of host imports transitively reachable from the `cyg_predict_*` exports, with the
 /// predict export each is reached from. `call_indirect` is handled conservatively: it may reach
-/// every function that appears in an element segment or is `ref.func`'d.
+/// every function of the same signature that appears in an element segment or is `ref.func`'d.
 pub fn predict_host_imports(m: &Module) -> Vec<(String, String)> {
     let roots: Vec<(String, FunctionId)> = m
         .exports
@@ -91,8 +97,8 @@ pub fn predict_host_imports(m: &Module) -> Vec<(String, String)> {
             }
             let c = cache.entry(f).or_insert_with(|| callees(m, f));
             stack.extend(c.direct.iter().copied());
-            if c.indirect {
-                stack.extend(table_funcs.iter().copied());
+            for ty in &c.indirect {
+                stack.extend(table_funcs.iter().copied().filter(|t| m.funcs.get(*t).ty() == *ty));
             }
         }
     }
@@ -141,6 +147,14 @@ pub fn slice_predict(wasm: &[u8]) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn support_exports_cover_the_typed_predict_abi() {
+        for n in ["cyg_fields", "cyg_fields_ptr", "cyg_fields_len", "cyg_angles_ptr", "cyg_angles_len", "cyg_world_buf", "cyg_world_schema_ptr", "cyg_world_schema_len", "cyg_world_schema_version", "cyg_vals_buf", "cyg_cmd_buf", "memory"] {
+            assert!(super::is_predict_support(n), "{n}");
+        }
+        assert!(!super::is_predict_support("cyg_room_tick"));
+    }
+
     use super::*;
 
     /// Hand-built module: an `env::host` import, a pure fn, and a fn calling the host via `room`.

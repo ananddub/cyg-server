@@ -13,7 +13,8 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Scaffold a ready-to-run game project.
+    /// Scaffold a ready-to-run game project (`cyg init` is the same command).
+    #[command(visible_alias = "init")]
     New(NewArgs),
     /// Build, serve and watch: room/predict wasm, generated types and cyg-server (no client dev server).
     Dev(DevArgs),
@@ -25,7 +26,7 @@ pub enum Command {
 pub enum Template {
     /// Authoritative room + Vite client.
     Basic,
-    /// `basic` plus a shared-sim prediction wasm (`predict/`) for the browser.
+    /// A predicted multiplayer starter: one shared `step` the server runs and the browser predicts with (`game.predict.wasm`).
     Predict,
 }
 
@@ -41,6 +42,10 @@ pub struct NewArgs {
     /// Path to a cyg-server checkout (engine-sdk etc.); defaults to the one this `cyg` was built from.
     #[arg(long)]
     pub sdk_path: Option<PathBuf>,
+    /// Depend on `engine-sdk` / `cyg-shared-engine` from this git repository instead of the checkout's path
+    /// (the generated manifests then hold no machine-specific path).
+    #[arg(long)]
+    pub sdk_git: Option<String>,
 }
 
 #[derive(Debug, Args)]

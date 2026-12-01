@@ -21,7 +21,36 @@ fn strip_ref_type(tokens: &[TokenTree], expect_mut: bool) -> Option<TokenStream>
     (!inner.is_empty()).then(|| quote! { #(#inner)* })
 }
 
-pub fn expand(item_tokens: TokenStream) -> TokenStream {
+/// `events = path::to::fn` (a `fn() -> Vec<u8>`): also export `cyg_predict_events_{ptr,len}`.
+fn parse_events(attr: TokenStream) -> Result<Option<TokenStream>, TokenStream> {
+    let toks: Vec<TokenTree> = attr.into_iter().collect();
+    if toks.is_empty() {
+        return Ok(None);
+    }
+    let ok = matches!(&toks[0], TokenTree::Ident(i) if i == "events")
+        && matches!(toks.get(1), Some(TokenTree::Punct(p)) if p.as_char() == '=')
+        && toks.len() > 2;
+    if !ok {
+        return Err(Error::new_at_tokens(
+            &toks[0],
+            "#[predict_step] only accepts `events = path::to::fn` (a `fn() -> Vec<u8>`)",
+        )
+        .to_compile_error());
+    }
+    let path = &toks[2..];
+    Ok(Some(quote! { #(#path)* }))
+}
+
+pub fn expand(attr: TokenStream, item_tokens: TokenStream) -> TokenStream {
+    let events = match parse_events(attr) {
+        Ok(e) => e.map(|path| quote! { ::cyg_shared_engine::export_predict_events!(#path); }),
+        Err(e) => return e,
+    };
+    let body = expand_step(item_tokens);
+    quote! { #body #events }
+}
+
+fn expand_step(item_tokens: TokenStream) -> TokenStream {
     let parsed = match venial::parse_item(item_tokens.clone()) {
         Ok(item) => item,
         Err(e) => return e.to_compile_error(),

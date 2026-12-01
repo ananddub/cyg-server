@@ -12,6 +12,7 @@ pub mod dev;
 pub mod dts;
 pub mod scaffold;
 pub mod server;
+pub mod tsgen;
 pub mod wasm;
 pub mod watch;
 

@@ -1,6 +1,6 @@
 use crate::abi::{
     client_jitter, client_rtt, clock_ms, clock_ticks, finish_match, host_random_u32, kick_player,
-    rewind_at_rtt, rewind_record, rewind_remove, rewind_sample, room_id, set_view_delay,
+    rewind_at_rtt, rewind_pose_at_rtt, rewind_record, rewind_remove, rewind_sample, room_id, set_view_delay,
 };
 use crate::abi::{
     HitShape, Impact, RewindHit, add_hitbox, add_wall, clear_hitboxes, clear_walls,
@@ -347,6 +347,12 @@ impl RoomContext {
     #[inline]
     pub fn rewind_at_rtt(&self, entity_id: i32, pid: i32, tick_rate: f32) -> Option<glam::Vec3> {
         rewind_at_rtt(entity_id, pid, tick_rate)
+    }
+
+    /// [`Self::rewind_at_rtt`] with the yaw (radians, about +Y) the entity was facing.
+    #[inline]
+    pub fn rewind_pose_at_rtt(&self, entity_id: i32, pid: i32, tick_rate: f32) -> Option<(glam::Vec3, f32)> {
+        rewind_pose_at_rtt(entity_id, pid, tick_rate)
     }
 
     #[inline]

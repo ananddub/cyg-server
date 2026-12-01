@@ -8,9 +8,12 @@ mod predict_world;
 
 use proc_macro::TokenStream;
 
-/// Derive `cyg_shared_engine::PredictState` on a struct with `f32` fields,
-/// preserving field declaration order for JS `room.predictWasm(..., fields, ...)`.
-#[proc_macro_derive(PredictState)]
+/// Derive `cyg_shared_engine::PredictState` on a struct of scalar fields (`f32`, `f64`, integers,
+/// `bool`; each rides one `f32` slot), in declaration order. `#[predict(angle)]` marks a facing in
+/// radians. The module exports the names and angles (`cyg_fields`, `cyg_angles`), so
+/// `room.predictWasm(entity, wasm)` needs no field list: the simulation's own state struct is the
+/// predicted state, with nothing repeated in JS.
+#[proc_macro_derive(PredictState, attributes(predict))]
 pub fn derive_predict_state(input: TokenStream) -> TokenStream {
     predict_state::expand(input.into()).into()
 }
@@ -34,9 +37,11 @@ pub fn derive_predict_world(input: TokenStream) -> TokenStream {
 
 /// Attribute macro placed on `fn step(state: &mut State, input: &Input)` to export
 /// `cyg_vals_buf`, `cyg_cmd_buf`, and `cyg_predict_step` for `room.predictWasm(...)`.
+/// `#[predict_step(events = path::to::fn)]` also exports `cyg_predict_events_{ptr,len}` over
+/// `fn() -> Vec<u8>` (what the step set off beyond its fields): no raw `extern "C"` in user code.
 #[proc_macro_attribute]
-pub fn predict_step(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    predict_step::expand(item.into()).into()
+pub fn predict_step(attr: TokenStream, item: TokenStream) -> TokenStream {
+    predict_step::expand(attr.into(), item.into()).into()
 }
 
 #[cfg(test)]
@@ -67,8 +72,20 @@ mod tests {
         assert!(err(f, quote! { struct S; }).contains("at least one"));
         assert!(err(f, quote! { struct S {} }).contains("at least one"));
         assert!(err(f, quote! { struct S(f32); }).contains("at least one"));
-        assert!(err(f, quote! { struct S { x: f64 } }).contains("`f32`"));
-        assert!(err(f, quote! { struct S { x: Vec<f32> } }).contains("`f32`"));
+        assert!(err(f, quote! { struct S { x: Vec<f32> } }).contains("scalars"));
+        assert!(err(f, quote! { struct S { x: String } }).contains("scalars"));
+        assert!(err(f, quote! { struct S { #[predict(spin)] x: f32 } }).contains("angle"));
+    }
+
+    #[test]
+    fn state_takes_scalars_and_angles() {
+        let s = out(
+            crate::predict_state::expand,
+            quote! { struct S { #[predict(angle)] yaw: f64, hp: i32, up: bool } },
+        );
+        assert!(!s.contains("compile_error"), "{s}");
+        assert!(s.contains("ANGLES"), "{s}");
+        assert!(s.contains("[\"yaw\"]"), "{s}");
     }
 
     #[test]
@@ -134,7 +151,7 @@ mod tests {
 
     #[test]
     fn step_arity_and_ref_checks() {
-        let f = crate::predict_step::expand;
+        let f = |t| crate::predict_step::expand(TokenStream::new(), t);
         let ok2 = out(f, quote! { fn step(s: &mut S, i: &I) {} });
         assert!(ok2.contains("export_predict_step ! (S , I , step)"), "{ok2}");
         let ok3 = out(f, quote! { fn step(s: &mut S, i: &I, w: &W) {} });

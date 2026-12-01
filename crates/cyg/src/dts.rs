@@ -47,17 +47,34 @@ fn metadata(p: &Project) -> Result<Meta> {
     })
 }
 
-/// The generator's `main.rs` for `types` (pure; unit-tested).
-pub fn gen_main_rs(types: &[String], room_ident: &str) -> String {
+/// Separates the definitions in the generator's `defs` file (one per requested type, in order).
+pub const DEF_SEP: &str = "\n//--cyg-def--\n";
+
+fn qualify(t: &str, room_ident: &str) -> String {
+    let t = t.trim();
+    if t.starts_with(room_ident) { t.to_string() } else { format!("{room_ident}::{t}") }
+}
+
+/// The generator's `main.rs` (pure; unit-tested): writes the `.d.ts` of `types` to `argv[1]` and, when
+/// `extra` types are given, every definition (`types` then `extra`) joined by [`DEF_SEP`] to `argv[2]`.
+pub fn gen_main_rs(types: &[String], extra: &[String], room_ident: &str) -> String {
     let mut s = String::from(
-        "#![allow(unused_imports)]\nuse engine_sdk::{CygInput, CygMessage, StateSync};\n\nfn main() {\n    let out = std::env::args().nth(1).expect(\"output path\");\n    let defs: Vec<&str> = vec![\n",
+        "#![allow(unused_imports)]\nuse engine_sdk::{CygInput, CygMessage, StateSync};\n\nfn main() {\n    let mut args = std::env::args().skip(1);\n    let out = args.next().expect(\"output path\");\n    let defs: Vec<&str> = vec![\n",
     );
     for t in types {
-        let t = t.trim();
-        let t = if t.starts_with(room_ident) { t.to_string() } else { format!("{room_ident}::{t}") };
-        s.push_str(&format!("        <{t}>::ts_definition(),\n"));
+        s.push_str(&format!("        <{}>::ts_definition(),\n", qualify(t, room_ident)));
     }
-    s.push_str("    ];\n    engine_sdk::write_dts(out, &defs).expect(\"write d.ts\");\n}\n");
+    s.push_str("    ];\n    engine_sdk::write_dts(out, &defs).expect(\"write d.ts\");\n");
+    if !extra.is_empty() {
+        s.push_str("    let all: Vec<&str> = defs.into_iter().chain([\n");
+        for t in extra {
+            s.push_str(&format!("        <{}>::ts_definition(),\n", qualify(t, room_ident)));
+        }
+        s.push_str(&format!(
+            "    ]).collect();\n    let defs_out = args.next().expect(\"defs path\");\n    std::fs::write(defs_out, all.join({DEF_SEP:?})).expect(\"write defs\");\n"
+        ));
+    }
+    s.push_str("}\n");
     s
 }
 
@@ -80,32 +97,63 @@ fn write_if_changed(path: &Path, text: &str) -> Result<bool> {
     Ok(true)
 }
 
-/// Generate the definitions when `[cli].dts_types` is set. Returns the file written (or kept).
+/// Generate what `cyg.toml` asks for: the `.d.ts` (`[cli].dts_types`) and the typed client
+/// (`[cli].ts_out`). Returns the `.d.ts` written (or kept).
 pub fn generate(p: &Project) -> Result<Option<PathBuf>> {
-    let Some(out) = p.dts_out() else { return Ok(None) };
+    let dts_out = p.dts_out();
+    let ts = p.ts_gen()?;
+    if dts_out.is_none() && ts.is_none() {
+        return Ok(None);
+    }
+    let extra = ts.as_ref().map(|(_, s)| crate::tsgen::type_paths(s)).unwrap_or_default();
     let meta = metadata(p)?;
     let ident = p.room.artifact.clone();
     let dir = meta.target_dir.join("cyg-gen").join(&p.room.package);
     std::fs::create_dir_all(dir.join("src"))?;
     write_if_changed(&dir.join("Cargo.toml"), &gen_manifest(&ident, &p.room.package, &p.room.dir, &meta.engine_sdk_dep))?;
-    write_if_changed(&dir.join("src/main.rs"), &gen_main_rs(&p.cli.dts_types, &ident))?;
+    write_if_changed(&dir.join("src/main.rs"), &gen_main_rs(&p.cli.dts_types, &extra, &ident))?;
     let lock = meta.workspace_root.join("Cargo.lock");
     if lock.is_file() && !dir.join("Cargo.lock").exists() {
         std::fs::copy(&lock, dir.join("Cargo.lock"))?;
     }
-    eprintln!("cyg: generating {}", out.display());
     let tmp = dir.join("generated.d.ts");
-    run_checked(
-        Command::new("cargo")
-            .args(["run", "--quiet", "--manifest-path"])
-            .arg(dir.join("Cargo.toml"))
-            .arg("--")
-            .arg(&tmp)
-            .env("CARGO_TARGET_DIR", &meta.target_dir),
-    )?;
-    let text = std::fs::read_to_string(&tmp)?;
-    write_if_changed(&out, &text)?;
-    Ok(Some(out))
+    let defs_tmp = dir.join("generated.defs");
+    let mut cmd = Command::new("cargo");
+    cmd.args(["run", "--quiet", "--manifest-path"]).arg(dir.join("Cargo.toml")).arg("--").arg(&tmp);
+    if !extra.is_empty() {
+        cmd.arg(&defs_tmp);
+    }
+    eprintln!("cyg: generating {}", [dts_out.as_ref(), ts.as_ref().map(|(o, _)| o)].into_iter().flatten().map(|o| o.display().to_string()).collect::<Vec<_>>().join(", "));
+    run_checked(cmd.env("CARGO_TARGET_DIR", &meta.target_dir))?;
+    if let Some(out) = &dts_out {
+        write_if_changed(out, &std::fs::read_to_string(&tmp)?)?;
+    }
+    if let Some((out, spec)) = ts {
+        let text = std::fs::read_to_string(&defs_tmp)?;
+        let defs: crate::tsgen::Defs = p
+            .cli
+            .dts_types
+            .iter()
+            .chain(&extra)
+            .map(|t| qualify(t, &ident))
+            .zip(text.split(DEF_SEP).map(str::to_string))
+            .collect();
+        let spec = qualified(spec, &ident);
+        write_if_changed(&out, &crate::tsgen::render(&spec, &defs)?)?;
+    }
+    Ok(dts_out)
+}
+
+/// `spec` with every Rust path qualified by the room crate (as the generator calls them).
+fn qualified(mut s: crate::tsgen::Spec, ident: &str) -> crate::tsgen::Spec {
+    let q = |o: &mut Option<String>| *o = o.take().map(|t| qualify(&t, ident));
+    q(&mut s.server);
+    q(&mut s.client);
+    q(&mut s.input);
+    for (_, t) in s.entities.iter_mut().chain(s.singletons.iter_mut()) {
+        *t = qualify(t, ident);
+    }
+    s
 }
 
 #[cfg(test)]
@@ -114,10 +162,26 @@ mod tests {
 
     #[test]
     fn main_rs_calls_each_type_and_qualifies_bare_paths() {
-        let s = gen_main_rs(&["my_room::state::World".into(), " Input ".into()], "my_room");
+        let s = gen_main_rs(&["my_room::state::World".into(), " Input ".into()], &[], "my_room");
         assert!(s.contains("<my_room::state::World>::ts_definition(),"), "{s}");
         assert!(s.contains("<my_room::Input>::ts_definition(),"), "{s}");
         assert!(s.contains("engine_sdk::write_dts(out, &defs)"));
+        assert!(!s.contains("defs_out"), "no defs file unless the typed client is generated");
+    }
+
+    #[test]
+    fn main_rs_writes_every_definition_for_the_typed_client() {
+        let s = gen_main_rs(&["my_room::A".into()], &["B".into()], "my_room");
+        assert!(s.contains("<my_room::A>::ts_definition(),") && s.contains("<my_room::B>::ts_definition(),"), "{s}");
+        assert!(s.contains("//--cyg-def--"));
+    }
+
+    #[test]
+    fn spec_paths_are_qualified_like_the_generator_calls_them() {
+        let spec = crate::tsgen::Spec { server: Some("msg::S".into()), entities: vec![("p".into(), "my_room::P".into())], ..Default::default() };
+        let q = qualified(spec, "my_room");
+        assert_eq!(q.server.as_deref(), Some("my_room::msg::S"));
+        assert_eq!(q.entities[0].1, "my_room::P");
     }
 
     #[test]

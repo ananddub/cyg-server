@@ -1,4 +1,4 @@
-error: #[derive(PredictState)] requires a struct with at least one named `f32` field
+error: #[derive(PredictState)] requires a struct with at least one named scalar field
  --> tests/ui/state_unit.rs:3:10
   |
 3 | #[derive(PredictState)] struct S;

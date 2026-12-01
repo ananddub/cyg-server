@@ -25,6 +25,23 @@ pub struct CliSection {
     pub dts_types: Vec<String>,
     /// Where the generated definitions go (default `client/src/cyg.generated.d.ts`).
     pub dts_out: Option<String>,
+    /// Where the typed client (`cyg.gen.ts`: entity tables, `ServerMsg` + `onMessage`, typed input, `connect<Room>Room`)
+    /// is written. Setting it turns the generation on; see [`crate::tsgen`].
+    pub ts_out: Option<String>,
+    /// Import specifier of cyg-web as seen from `ts_out` (default `cyg-web`).
+    pub ts_web: Option<String>,
+    /// Room name joined by default (`town` → `TownRoom`, `connectTownRoom`).
+    pub ts_room: Option<String>,
+    /// Rust paths of the `CygMessage` enums (server → client / client → server) and the `CygInput` enum.
+    pub ts_server: Option<String>,
+    pub ts_client: Option<String>,
+    pub ts_input: Option<String>,
+    /// `"kind=rust::Path"` per synced entity kind, in id-block order.
+    #[serde(default)]
+    pub ts_entities: Vec<String>,
+    /// `"name=rust::Path"` per singleton entity (ids right after the last block).
+    #[serde(default)]
+    pub ts_singletons: Vec<String>,
 }
 
 /// The optional `[client]` table of `cyg.toml`.
@@ -173,6 +190,21 @@ impl Project {
     /// `web_port` from `cyg.toml` (the server default is 3000).
     pub fn web_port(&self) -> u16 {
         self.config.get("web_port").and_then(|v| v.as_integer()).map(|p| p as u16).unwrap_or(3000)
+    }
+
+    /// The typed-client generation (`[cli] ts_out`): where it goes and what it covers.
+    pub fn ts_gen(&self) -> Result<Option<(PathBuf, crate::tsgen::Spec)>> {
+        let Some(out) = &self.cli.ts_out else { return Ok(None) };
+        let spec = crate::tsgen::Spec {
+            web: self.cli.ts_web.clone().unwrap_or_else(|| "cyg-web".into()),
+            room: self.cli.ts_room.clone(),
+            server: self.cli.ts_server.clone(),
+            client: self.cli.ts_client.clone(),
+            input: self.cli.ts_input.clone(),
+            entities: crate::tsgen::parse_pairs(&self.cli.ts_entities, "ts_entities")?,
+            singletons: crate::tsgen::parse_pairs(&self.cli.ts_singletons, "ts_singletons")?,
+        };
+        Ok(Some((self.root.join(out), spec)))
     }
 
     pub fn dts_out(&self) -> Option<PathBuf> {

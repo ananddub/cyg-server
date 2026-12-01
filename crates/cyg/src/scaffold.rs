@@ -17,27 +17,70 @@ pub fn validate_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Every file of the project as `(relative path, contents)`; `sdk` is the cyg-server checkout.
-pub fn files(name: &str, template: Template, sdk: &Path) -> Vec<(String, String)> {
+/// Where a scaffolded project gets `engine-sdk` and `cyg-shared-engine` from.
+#[derive(Debug, Clone)]
+pub enum Sdk {
+    /// A cyg-server checkout, as the path written into `Cargo.toml` (relative to the project when it can be).
+    Path(String),
+    /// A git repository holding the workspace (no machine-specific paths at all).
+    Git(String),
+}
+
+impl Sdk {
+    fn dep(&self, krate: &str) -> String {
+        match self {
+            Sdk::Path(p) => format!("{krate} = {{ path = {:?} }}", format!("{}/crates/{krate}", p.trim_end_matches('/'))),
+            Sdk::Git(url) => format!("{krate} = {{ git = {url:?} }}"),
+        }
+    }
+}
+
+/// `to` as a path relative to the directory `from` (both absolute); `to` itself when they share no root.
+fn relative(from: &Path, to: &Path) -> PathBuf {
+    let (f, t): (Vec<_>, Vec<_>) = (from.components().collect(), to.components().collect());
+    let common = f.iter().zip(&t).take_while(|(a, b)| a == b).count();
+    // sharing only the root (`/tmp/x` vs `/home/y/cyg-server`) would climb to the root and back: keep it absolute
+    if common < 3 {
+        return to.to_path_buf();
+    }
+    let mut out = PathBuf::new();
+    for _ in common..f.len() {
+        out.push("..");
+    }
+    for c in &t[common..] {
+        out.push(c);
+    }
+    if out.as_os_str().is_empty() { PathBuf::from(".") } else { out }
+}
+
+/// Every file of the project as `(relative path, contents)`.
+pub fn files(name: &str, template: Template, sdk: &Sdk) -> Vec<(String, String)> {
     let ident = name.replace('-', "_");
     let predict = template == Template::Predict;
-    let sdk_s = sdk.display().to_string();
     let mut v: Vec<(String, String)> = Vec::new();
     let mut add = |p: &str, c: String| v.push((p.to_string(), c));
 
+    let mut deps = format!("{}\n", sdk.dep("engine-sdk"));
+    if predict {
+        deps.push_str(&format!("{}\n", sdk.dep("cyg-shared-engine")));
+    }
     add(
         "Cargo.toml",
         format!(
             "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
              # One crate, one wasm: `cyg build` emits game.wasm (cyg_room_*{}).\n\
              [lib]\ncrate-type = [\"cdylib\", \"rlib\"]\n\n\
-             [dependencies]\nengine-sdk = {{ path = {:?} }}\n{}\n[workspace]\n",
+             [dependencies]\n{deps}\n[workspace]\n",
             if predict { " + cyg_predict_*" } else { "" },
-            format!("{sdk_s}/crates/engine-sdk"),
-            "",
         ),
     );
     add(".gitignore", "/target/\nnode_modules/\ndist/\ngame.wasm\ngame.cwasm\ngame.predict.wasm\n".into());
+    let (entities, singletons) = if predict {
+        (format!("ts_entities = [\"players={ident}::PlayerSt\"]\n"), String::new())
+    } else {
+        (String::new(), format!("ts_singletons = [\"world={ident}::World\"]\n"))
+    };
+    let input = if predict { format!("ts_input = \"{ident}::Cmd\"\n") } else { String::new() };
     add(
         "cyg.toml",
         format!(
@@ -45,71 +88,118 @@ pub fn files(name: &str, template: Template, sdk: &Path) -> Vec<(String, String)
              name = \"{name}\"\nwasm_module = \"game.wasm\"\ntick_rate = 30\npatch_rate = 30\nmax_clients = 16\n\n\
              [rooms.main]\nmax_clients = 16\ntick_rate = 30\n\n\
              [client]\n# true: tree-shake the predict exports into a minimal game.predict.wasm for the browser\nslice = {predict}\n\n\
-             [cli]\n# TypeScript definitions for these types land in client/src/cyg.d.ts\n\
-             dts_types = [\"{ident}::World\"]\n"
+             [cli]\n# `cyg dev` / `cyg build` regenerate the typed client from your Rust types: state\n\
+             # interfaces, typed input senders and `connectMainRoom(..)`. Nothing in it is written by hand.\n\
+             ts_out = \"client/src/cyg.gen.ts\"\nts_web = \"./vendor/cyg-web/cyg_web.js\"\nts_room = \"main\"\n{input}{entities}{singletons}"
         ),
     );
-    add("src/lib.rs", room_rs(predict));
+    add("src/lib.rs", if predict { PREDICT_RS.to_string() } else { BASIC_RS.to_string() });
     add(
         "client/package.json",
         format!(
             "{{\n  \"private\": true,\n  \"name\": \"{name}-client\",\n  \"version\": \"0.1.0\",\n  \"type\": \"module\",\n  \"scripts\": {{\n    \"dev\": \"vite\",\n    \"build\": \"tsc --noEmit && vite build\"\n  }},\n  \"devDependencies\": {{\n    \"typescript\": \"^5.0.4\",\n    \"vite\": \"^8.2.1\"\n  }}\n}}\n"
         ),
     );
-    add("client/index.html", format!("<!doctype html>\n<html lang=\"en\">\n  <head>\n    <meta charset=\"UTF-8\" />\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n    <title>{name}</title>\n  </head>\n  <body>\n    <pre id=\"out\">connecting…</pre>\n    <script type=\"module\" src=\"/src/main.ts\"></script>\n  </body>\n</html>\n"));
+    add("client/index.html", format!("<!doctype html>\n<html lang=\"en\">\n  <head>\n    <meta charset=\"UTF-8\" />\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n    <title>{name}</title>\n    <style>body {{ margin: 0; background: #111; color: #ddd; font: 14px monospace; }} canvas {{ display: block; margin: 0 auto; }}</style>\n  </head>\n  <body>\n    {}\n    <script type=\"module\" src=\"/src/main.ts\"></script>\n  </body>\n</html>\n", if predict { "<canvas id=\"view\" width=\"640\" height=\"480\"></canvas>\n    <pre id=\"out\">connecting…</pre>" } else { "<pre id=\"out\">connecting…</pre>" }));
     add("client/vite.config.ts", "import { defineConfig } from \"vite\";\n\n// `cyg dev` only runs the backend; run `npm run dev` yourself and set VITE_SERVER_URL to the URL it prints.\nexport default defineConfig({ build: { outDir: \"dist\", target: \"esnext\" } });\n".into());
     add("client/tsconfig.json", "{\n  \"compilerOptions\": {\n    \"target\": \"ESNext\",\n    \"module\": \"ESNext\",\n    \"moduleResolution\": \"bundler\",\n    \"lib\": [\"ESNext\", \"DOM\", \"DOM.Iterable\"],\n    \"strict\": true,\n    \"noEmit\": true,\n    \"skipLibCheck\": true\n  },\n  \"include\": [\"src\"]\n}\n".into());
     add("client/src/env.d.ts", "/// <reference types=\"vite/client\" />\n".into());
-    add("client/src/cyg.d.ts", "// Regenerated by `cyg dev` / `cyg build` from your Rust types.\nexport {};\n".into());
-    add("client/src/main.ts", client_main(&ident, predict));
+    add("client/src/main.ts", if predict { PREDICT_MAIN_TS.to_string() } else { BASIC_MAIN_TS.to_string() });
     add(
         "README.md",
-        format!("# {name}\n\n```sh\ncyg dev     # build game.wasm, run cyg-server, rebuild + regenerate client/src/cyg.d.ts on save\ncyg build   # release bundle in ./dist (game.wasm, cyg.toml, client/{})\n```\n", if predict { ", game.predict.wasm" } else { "" }),
+        format!(
+            "# {name}\n\n```sh\ncyg dev     # build game.wasm, run cyg-server, rebuild + regenerate client/src/cyg.gen.ts on save\ncyg build   # release bundle in ./dist (game.wasm, cyg.toml, client/{})\ncd client && npm install && npm run dev   # the browser client\n```\n\n{}",
+            if predict { ", game.predict.wasm" } else { "" },
+            if predict {
+                "`src/lib.rs` is a predicted multiplayer starter: `PlayerSt` is both the synced state and the predicted state\n(`#[derive(StateSync, PredictState)]`), `step` is the one movement function the server runs per input and the\nbrowser runs ahead of the server (`game.predict.wasm`). Arrow keys / WASD move your square.\n"
+            } else {
+                "`src/lib.rs` is the smallest room: a synced `World` counter. `client/src/cyg.gen.ts` is generated from it.\n"
+            }
+        ),
     );
     v
 }
 
-fn client_main(_ident: &str, predict: bool) -> String {
-    let wasm_name = "game.predict.wasm";
-    let predict_block = if predict {
-        format!(
-            "\n// The shared-sim prediction wasm (src/lib.rs -> public/{wasm_name}). Hand it to\n// `room.predictWasm(entityId, bytes, {{ world }})` once your player entity exists.\nconst predictWasm = new Uint8Array(await (await fetch(\"/{wasm_name}\")).arrayBuffer());\nlog(`prediction wasm: ${{predictWasm.length}} bytes`);\n"
-        )
-    } else {
-        String::new()
-    };
-    format!(
-        r#"import init, {{ Client }} from "./vendor/cyg-web/cyg_web.js";
-import type {{}} from "./cyg";
+const BASIC_MAIN_TS: &str = r##"import { connectMainRoom, WORLD_ID } from "./cyg.gen";
 
 const out = document.getElementById("out")!;
 const lines: string[] = [];
-function log(line: string) {{
+function log(line: string) {
   lines.push(line);
   out.textContent = lines.slice(-20).join("\n");
-}}
-
-await init();
-const base = import.meta.env.VITE_SERVER_URL || `${{location.protocol}}//${{location.host}}`;
-const client = new Client(base);
-const room = await client.joinOrCreate("main", JSON.stringify({{}}));
-log(`joined room ${{room.roomId}} as ${{room.sessionId}} via ${{room.transport}}`);
-room.onStateChange(() => {{
-  log(`state: ${{room.state.entityCount}} synced entities`);
-}});
-{predict_block}"#
-    )
 }
 
-fn room_rs(predict: bool) -> String {
-    ROOM_RS.replace("// STEP\n", if predict { PREDICT_STEP } else { "" })
-}
+const base = import.meta.env.VITE_SERVER_URL || `${location.protocol}//${location.host}`;
+const room = await connectMainRoom(base);
+log(`joined room ${room.raw.roomId} as ${room.raw.sessionId} via ${room.raw.transport}`);
+room.raw.onStateChange(() => {
+  const world = room.raw.state.entity(WORLD_ID);
+  log(`players ${world?.get("players")} · ticks ${world?.get("ticks")}`);
+});
+"##;
 
-const ROOM_RS: &str = r#"//! The whole game in one crate: `cyg build` compiles it to a single `game.wasm`.
+const PREDICT_MAIN_TS: &str = r##"// A predicted multiplayer starter: your square moves the instant you press a key (the SAME `step` the
+// server runs, compiled to game.predict.wasm), the server's answer reconciles it, others are interpolated.
+import { connectMainRoom, eidOf } from "./cyg.gen";
+
+const canvas = document.getElementById("view") as HTMLCanvasElement;
+const g = canvas.getContext("2d")!;
+const out = document.getElementById("out")!;
+const SCALE = 20; // px per metre
+const STEP_MS = 1000 / 30; // the server's tick
+
+const base = import.meta.env.VITE_SERVER_URL || `${location.protocol}//${location.host}`;
+const room = await connectMainRoom(base);
+const raw = room.raw;
+const me = eidOf("players", Number(raw.sessionId));
+await room.ready(8000, () => raw.state.entity(me) !== undefined);
+
+// Other players are drawn a little in the past, between the server's patches.
+raw.interpolate({ x: true, z: true }, { delay: 100 });
+// The wasm names its own fields (`x`, `z`) and facings: nothing to list here.
+const wasm = new Uint8Array(await (await fetch(`${import.meta.env.BASE_URL}game.predict.wasm`)).arrayBuffer());
+const prediction = await raw.predictWasm(me, wasm);
+
+const keys = new Set<string>();
+addEventListener("keydown", (e) => keys.add(e.key.toLowerCase()));
+addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
+const axis = (neg: string[], pos: string[]) => (pos.some((k) => keys.has(k)) ? 100 : 0) - (neg.some((k) => keys.has(k)) ? 100 : 0);
+
+let last = performance.now();
+let acc = 0;
+function frame(now: number) {
+  acc += Math.min(250, now - last);
+  last = now;
+  // one input frame per server tick, stepped here at once and sent to the server
+  for (; acc >= STEP_MS; acc -= STEP_MS) {
+    prediction.command(room.input.Move(axis(["a", "arrowleft"], ["d", "arrowright"]), axis(["w", "arrowup"], ["s", "arrowdown"])), undefined);
+  }
+  g.fillStyle = "#111";
+  g.fillRect(0, 0, canvas.width, canvas.height);
+  const at = (x: number, z: number) => [canvas.width / 2 + x * SCALE, canvas.height / 2 + z * SCALE] as const;
+  for (const id of raw.state.entityIds()) {
+    if (id === me) continue;
+    g.fillStyle = "#6af";
+    const [px, py] = at(raw.sample(id, "x") ?? 0, raw.sample(id, "z") ?? 0);
+    g.fillRect(px - 8, py - 8, 16, 16);
+  }
+  const mine = prediction.view(0.016, 8); // [x, z]: the prediction, with a server correction eased in
+  if (mine.length) {
+    g.fillStyle = "#fc4";
+    const [px, py] = at(mine[0], mine[1]);
+    g.fillRect(px - 8, py - 8, 16, 16);
+    out.textContent = `you (${mine[0].toFixed(2)}, ${mine[1].toFixed(2)}) · ${raw.state.entityIds().length} players · ${prediction.pendingWorlds} unacked`;
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+"##;
+
+const BASIC_RS: &str = r##"//! The whole game in one crate: `cyg build` compiles it to a single `game.wasm`.
 
 use engine_sdk::{self as cyg, AutoSync, Client, GameRoom, JoinOptions, RoomContext, StateSync, StateTracker};
 
-/// Synced to every client; `#[derive(StateSync)]` also feeds `client/src/cyg.d.ts`.
+/// Synced to every client; `#[derive(StateSync)]` also feeds the generated `client/src/cyg.gen.ts`.
 #[derive(Debug, Clone, PartialEq, Default, StateSync)]
 pub struct World {
     pub players: i32,
@@ -137,20 +227,73 @@ impl GameRoom for MainRoom {
     fn on_tick(&mut self, _ctx: &RoomContext, _tick: i32, _dt: f32) {
         self.world.state.ticks += 1;
     }
-// STEP
 }
-"#;
+"##;
 
-const PREDICT_STEP: &str = r#"
-    // The pure simulation half: `#[cyg::room]` exports it as `cyg_predict_step` next to the
-    // `cyg_room_*` hooks. Keep it free of host calls: `cyg build` verifies that and, with
-    // `[client] slice = true`, tree-shakes it into `game.predict.wasm` for the browser.
-    fn on_step(&mut self, _ctx: &RoomContext, _tick: i32, _dt: f32) {
-        self.world.state.ticks += 1;
+const PREDICT_RS: &str = r##"//! A predicted multiplayer starter in one crate: `cyg build` compiles it to `game.wasm` (the room) and
+//! tree-shakes the `step` below into `game.predict.wasm`, so the browser runs the very code the server runs.
+
+use cyg_shared_engine::{PredictInput, PredictState, predict_step};
+use engine_sdk::{self as cyg, AutoSync, Client, CygInput, JoinOptions, MapTracker, StateSync};
+
+/// Metres per second at full stick, and the server's fixed step.
+pub const SPEED: f32 = 6.0;
+pub const DT: f32 = 1.0 / 30.0;
+
+/// One player: the synced state AND the predicted state. `default = "unreliable"` streams the
+/// position as often as it changes (mark `#[sync(reliable)]` on what must never be lost).
+#[derive(Debug, Clone, PartialEq, Default, StateSync, PredictState)]
+#[sync(default = "unreliable")]
+pub struct PlayerSt {
+    pub x: f32,
+    pub z: f32,
+}
+
+/// One input frame on the wire: the stick, -100..=100 on each axis.
+#[derive(Debug, Clone, Copy, PartialEq, PredictInput, CygInput)]
+pub enum Cmd {
+    Move { dx: i8, dz: i8 },
+}
+
+/// The shared step: the server applies it to every player's input, the browser applies it ahead of the
+/// server to your own. Keep it pure (no host calls): `cyg build` verifies that.
+#[predict_step]
+pub fn step(player: &mut PlayerSt, cmd: &Cmd) {
+    let Cmd::Move { dx, dz } = *cmd;
+    let stick = |v: i8| f32::from(v.clamp(-100, 100)) / 100.0;
+    player.x += stick(dx) * SPEED * DT;
+    player.z += stick(dz) * SPEED * DT;
+}
+
+#[derive(Default, AutoSync)]
+pub struct MainRoom {
+    #[sync]
+    players: MapTracker<PlayerSt>,
+}
+
+#[cyg::room(max_clients = 16)]
+impl MainRoom {
+    #[on_join]
+    fn joined(&mut self, client: Client, _options: JoinOptions) {
+        self.players.insert(client.id(), PlayerSt::default());
     }
-"#;
 
-/// Where the cyg-server checkout (for `engine-sdk` and the `cyg-web` bindings) lives.
+    #[on_leave]
+    fn left(&mut self, client: Client) {
+        self.players.remove(client.id());
+    }
+
+    /// A typed input frame (decoded through `CygInput`), numbered by the client for reconciliation.
+    #[on_step]
+    fn input(&mut self, client: Client, _number: u32, cmd: &Cmd) {
+        if let Some(player) = self.players.get_mut(client.id()) {
+            step(player, cmd);
+        }
+    }
+}
+"##;
+
+/// Where the cyg-server checkout (for `engine-sdk`, `cyg-shared-engine` and the `cyg-web` bindings) lives.
 fn sdk_root(arg: &Option<PathBuf>) -> Result<PathBuf> {
     let root = match arg {
         Some(p) => p.canonicalize().with_context(|| format!("--sdk-path {}", p.display()))?,
@@ -166,23 +309,28 @@ fn sdk_root(arg: &Option<PathBuf>) -> Result<PathBuf> {
 /// Create `<dir>/<name>`; returns its path.
 pub fn create(a: &NewArgs) -> Result<PathBuf> {
     validate_name(&a.name)?;
-    let sdk = sdk_root(&a.sdk_path)?;
+    let checkout = sdk_root(&a.sdk_path)?;
     let root = a.dir.join(&a.name);
     if root.exists() && std::fs::read_dir(&root)?.next().is_some() {
         bail!("{} already exists and is not empty", root.display());
     }
+    std::fs::create_dir_all(&root)?;
+    let sdk = match &a.sdk_git {
+        Some(url) => Sdk::Git(url.clone()),
+        None => Sdk::Path(relative(&root.canonicalize()?, &checkout).display().to_string().replace('\\', "/")),
+    };
     for (rel, text) in files(&a.name, a.template, &sdk) {
         let path = root.join(&rel);
         std::fs::create_dir_all(path.parent().expect("has parent"))?;
         std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
     }
     // Same dependency versions as the checkout, so an offline `cargo build` resolves.
-    let lock = sdk.join("Cargo.lock");
+    let lock = checkout.join("Cargo.lock");
     if lock.is_file() {
         std::fs::copy(&lock, root.join("Cargo.lock"))?;
     }
     // The browser bindings, vendored so the project is self-contained.
-    let pkg = sdk.join("sdk/client/web/pkg");
+    let pkg = checkout.join("sdk/client/web/pkg");
     if pkg.is_dir() {
         let dst = root.join("client/src/vendor/cyg-web");
         std::fs::create_dir_all(&dst)?;
@@ -213,51 +361,89 @@ mod tests {
         }
     }
 
+    fn path_sdk() -> Sdk {
+        Sdk::Path("../cyg-server".into())
+    }
+
     #[test]
     fn basic_is_a_single_crate_with_client() {
-        let f = files("my-game", Template::Basic, Path::new("/sdk"));
-        for p in ["cyg.toml", "Cargo.toml", "src/lib.rs", "client/package.json", "client/index.html", "client/src/main.ts", "client/src/cyg.d.ts"] {
+        let f = files("my-game", Template::Basic, &path_sdk());
+        for p in ["cyg.toml", "Cargo.toml", "src/lib.rs", "client/package.json", "client/index.html", "client/src/main.ts"] {
             get(&f, p);
         }
-        assert!(f.iter().all(|(n, _)| !n.starts_with("room/") && !n.starts_with("predict/")));
+        assert!(f.iter().all(|(n, _)| !n.starts_with("room/") && !n.starts_with("predict/") && n != "client/src/cyg.d.ts"));
         assert!(get(&f, "src/lib.rs").contains("#[cyg::room]"));
-        assert!(!get(&f, "src/lib.rs").contains("fn on_step"));
+        assert!(!get(&f, "src/lib.rs").contains("predict_step"));
         assert!(!get(&f, "client/src/main.ts").contains("predict"));
+        assert!(get(&f, "client/src/main.ts").contains("connectMainRoom"));
         assert!(get(&f, ".gitignore").contains("game.wasm"));
+        let cfg: toml::Value = toml::from_str(get(&f, "cyg.toml")).unwrap();
+        assert_eq!(cfg["cli"]["ts_out"].as_str(), Some("client/src/cyg.gen.ts"));
+        assert_eq!(cfg["cli"]["ts_singletons"][0].as_str(), Some("world=my_game::World"));
     }
 
     #[test]
-    fn predict_template_adds_predict_to_the_same_crate() {
-        let f = files("my-game", Template::Predict, Path::new("/sdk"));
-        assert!(get(&f, "src/lib.rs").contains("fn on_step"));
-        assert!(get(&f, "src/lib.rs").contains("#[cyg::room]"));
-        assert!(get(&f, "client/src/main.ts").contains("/game.predict.wasm"));
+    fn predict_template_is_a_working_predicted_multiplayer_starter() {
+        let f = files("my-game", Template::Predict, &path_sdk());
+        let lib = get(&f, "src/lib.rs");
+        // one struct is both the synced and the predicted state, one `step` is both the server's and the browser's
+        for needle in ["#[derive(Debug, Clone, PartialEq, Default, StateSync, PredictState)]", "#[sync(default = \"unreliable\")]", "#[predict_step]", "#[on_step]", "#[cyg::room(max_clients = 16)]", "PredictInput, CygInput"] {
+            assert!(lib.contains(needle), "{needle}");
+        }
+        assert!(lib.contains("player.x += stick(dx)") && lib.contains("step(player, cmd)"), "a real step, run by the server too: {lib}");
+        let ts = get(&f, "client/src/main.ts");
+        assert!(ts.contains(".predictWasm(me, wasm)") && ts.contains("game.predict.wasm") && ts.contains("room.input.Move("));
         let cfg: toml::Value = toml::from_str(get(&f, "cyg.toml")).unwrap();
         assert_eq!(cfg["client"]["slice"].as_bool(), Some(true));
+        assert_eq!(cfg["cli"]["ts_out"].as_str(), Some("client/src/cyg.gen.ts"));
+        assert_eq!(cfg["cli"]["ts_web"].as_str(), Some("./vendor/cyg-web/cyg_web.js"));
+        assert_eq!(cfg["cli"]["ts_input"].as_str(), Some("my_game::Cmd"));
+        assert_eq!(cfg["cli"]["ts_entities"][0].as_str(), Some("players=my_game::PlayerSt"));
     }
 
     #[test]
-    fn generated_manifests_are_valid_toml_with_sdk_paths() {
-        let f = files("my-game", Template::Predict, Path::new("/sdk"));
+    fn generated_manifests_are_valid_toml_with_clean_sdk_deps() {
+        let f = files("my-game", Template::Predict, &path_sdk());
         for p in ["Cargo.toml", "cyg.toml"] {
             toml::from_str::<toml::Value>(get(&f, p)).unwrap_or_else(|e| panic!("{p}: {e}"));
         }
         let m: toml::Value = toml::from_str(get(&f, "Cargo.toml")).unwrap();
         assert_eq!(m["package"]["name"].as_str(), Some("my-game"));
-        assert_eq!(m["dependencies"]["engine-sdk"]["path"].as_str(), Some("/sdk/crates/engine-sdk"));
+        assert_eq!(m["dependencies"]["engine-sdk"]["path"].as_str(), Some("../cyg-server/crates/engine-sdk"));
+        assert_eq!(m["dependencies"]["cyg-shared-engine"]["path"].as_str(), Some("../cyg-server/crates/cyg-shared-engine"));
         assert_eq!(m["lib"]["crate-type"].as_array().unwrap().len(), 2);
         assert!(m.get("workspace").is_some(), "opts out of any enclosing workspace");
         let cfg: toml::Value = toml::from_str(get(&f, "cyg.toml")).unwrap();
         assert_eq!(cfg["name"].as_str(), Some("my-game"));
         assert_eq!(cfg["wasm_module"].as_str(), Some("game.wasm"));
-        assert_eq!(cfg["cli"]["dts_types"][0].as_str(), Some("my_game::World"));
         assert!(cfg["rooms"].get("main").is_some());
+        let basic = files("g", Template::Basic, &path_sdk());
+        let m: toml::Value = toml::from_str(get(&basic, "Cargo.toml")).unwrap();
+        assert!(m["dependencies"].get("cyg-shared-engine").is_none(), "basic needs no predict crate");
+    }
+
+    #[test]
+    fn git_sdk_leaves_no_machine_path() {
+        let f = files("g", Template::Predict, &Sdk::Git("https://example.com/cyg-server".into()));
+        let m: toml::Value = toml::from_str(get(&f, "Cargo.toml")).unwrap();
+        assert_eq!(m["dependencies"]["engine-sdk"]["git"].as_str(), Some("https://example.com/cyg-server"));
+        assert_eq!(m["dependencies"]["cyg-shared-engine"]["git"].as_str(), Some("https://example.com/cyg-server"));
+        assert!(!get(&f, "Cargo.toml").contains("path"));
+    }
+
+    #[test]
+    fn relative_paths_climb_out_of_the_project() {
+        assert_eq!(relative(Path::new("/home/a/proj/game"), Path::new("/home/a/cyg-server")), PathBuf::from("../../cyg-server"));
+        assert_eq!(relative(Path::new("/home/a/cyg-server/examples/g"), Path::new("/home/a/cyg-server")), PathBuf::from("../.."));
+        assert_eq!(relative(Path::new("/home/a"), Path::new("/home/a/x/y")), PathBuf::from("x/y"));
+        assert_eq!(relative(Path::new("/home/a"), Path::new("/home/a")), PathBuf::from("."));
+        assert_eq!(relative(Path::new("/tmp/x/g"), Path::new("/home/a/cyg-server")), PathBuf::from("/home/a/cyg-server"), "unrelated roots stay absolute");
     }
 
     #[test]
     fn create_refuses_a_non_empty_directory_and_bad_sdk() {
         let t = tempfile::tempdir().unwrap();
-        let mut a = NewArgs { name: "g".into(), template: Template::Basic, dir: t.path().into(), sdk_path: Some(t.path().into()) };
+        let mut a = NewArgs { name: "g".into(), template: Template::Basic, dir: t.path().into(), sdk_path: Some(t.path().into()), sdk_git: None };
         assert!(create(&a).unwrap_err().to_string().contains("not a cyg-server checkout"));
         a.sdk_path = None;
         std::fs::create_dir_all(t.path().join("g")).unwrap();

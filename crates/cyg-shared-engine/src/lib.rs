@@ -30,7 +30,7 @@ pub use prediction::{
     DEFAULT_MAX_PENDING_INPUTS, InputBuffer, PendingInput, ReconcileOutcome, SimStep, reconcile,
 };
 pub use timestep::FixedTimestep;
-pub use wasm_step::{PredictInput, PredictState, PredictWorld, WorldValue};
+pub use wasm_step::{PredictInput, PredictScalar, PredictState, PredictWorld, WorldValue};
 
 #[cfg(test)]
 mod tests {

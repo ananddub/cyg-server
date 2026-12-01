@@ -102,12 +102,14 @@ impl NetCtx {
     /// Send a byte-by-byte binary `#[derive(CygMessage)]` enum message to one client.
     #[inline]
     pub fn send_bin<M: crate::CygMessage>(&self, client: crate::Client, msg: &M) {
+        crate::schema_registry::announce::<M>(Some(client.id()));
         self.msg(client.id(), crate::messages::BIN_MSG_KIND, &msg.encode_bin());
     }
 
     /// Broadcast a byte-by-byte binary `#[derive(CygMessage)]` enum message to all clients.
     #[inline]
     pub fn broadcast_bin<M: crate::CygMessage>(&self, msg: &M) {
+        crate::schema_registry::announce::<M>(None);
         self.emit(crate::messages::BIN_MSG_KIND, &msg.encode_bin());
     }
 

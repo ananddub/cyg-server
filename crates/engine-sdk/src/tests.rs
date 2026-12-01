@@ -858,11 +858,13 @@ fn sdk_5a_send_and_broadcast_consolidation() {
     ctx.broadcast_except(c, &Ev::Ping { seq: 4 });
 
     with_mock_host(|h| {
-        assert_eq!(h.sent_msgs.len(), 3);
-        assert_eq!(h.sent_msgs[0].1, crate::messages::BIN_MSG_KIND);
-        assert_eq!(h.sent_msgs[1].1, "Ping");
-        assert_eq!(h.sent_msgs[1].2, br#"{"seq":2}"#);
-        assert_eq!(h.sent_msgs[2], (42, "custom".to_string(), b"payload".to_vec()));
+        // The server schema is announced lazily, right before the first `__bin` message.
+        assert_eq!(h.sent_msgs.len(), 4);
+        assert_eq!(h.sent_msgs[0].1, "__server_schema");
+        assert_eq!(h.sent_msgs[1].1, crate::messages::BIN_MSG_KIND);
+        assert_eq!(h.sent_msgs[2].1, "Ping");
+        assert_eq!(h.sent_msgs[2].2, br#"{"seq":2}"#);
+        assert_eq!(h.sent_msgs[3], (42, "custom".to_string(), b"payload".to_vec()));
         assert_eq!(h.emitted_msgs.len(), 1);
         assert_eq!(h.emitted_msgs[0].0, "Ping");
         assert_eq!(h.emitted_msgs[0].1, br#"{"seq":3}"#);
@@ -1323,4 +1325,28 @@ fn cyg_backend_derive_and_mock_host() {
         ctx.backend().emit_raw("room.reserved", "{}"),
         Err(EmitError::BadEvent)
     );
+}
+
+#[test]
+fn server_schema_announced_once_per_session() {
+    use crate::abi::{reset_mock_host, with_mock_host};
+    use crate::{Client, CygMessage, schema_registry};
+
+    #[derive(CygMessage)]
+    enum Out {
+        Hi { n: i32 },
+    }
+
+    reset_mock_host();
+    schema_registry::reset();
+    let c = Client::new(7);
+    schema_registry::on_client_join(7);
+    c.send(&Out::Hi { n: 1 });
+    c.send(&Out::Hi { n: 2 });
+    with_mock_host(|h| assert_eq!(h.sent_msgs.iter().filter(|m| m.1 == "__server_schema").count(), 1));
+    // Reconnect: new session needs the schema again.
+    schema_registry::on_client_join(7);
+    c.send(&Out::Hi { n: 3 });
+    with_mock_host(|h| assert_eq!(h.sent_msgs.iter().filter(|m| m.1 == "__server_schema").count(), 2));
+    schema_registry::on_client_gone(7);
 }

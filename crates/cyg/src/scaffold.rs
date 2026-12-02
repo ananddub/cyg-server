@@ -199,7 +199,7 @@ requestAnimationFrame(frame);
 
 const BASIC_RS: &str = r##"//! The whole game in one crate: `cyg build` compiles it to a single `game.wasm`.
 
-use engine_sdk::{self as cyg, AutoSync, Client, GameRoom, JoinOptions, RoomContext, StateSync, StateTracker};
+use engine_sdk::{self as cyg, AutoSync, Client, JoinOptions, StateSync, StateTracker};
 
 /// Synced to every client; `#[derive(StateSync)]` also feeds the generated `client/src/cyg.gen.ts`.
 #[derive(Debug, Clone, PartialEq, Default, StateSync)]
@@ -215,18 +215,19 @@ pub struct MainRoom {
 }
 
 #[cyg::room]
-impl GameRoom for MainRoom {
-    type Options = JoinOptions;
-
-    fn on_join(&mut self, _ctx: &RoomContext, _client: Client, _options: JoinOptions) {
+impl MainRoom {
+    #[on_join]
+    fn joined(&mut self, _client: Client, _options: JoinOptions) {
         self.world.state.players += 1;
     }
 
-    fn on_leave(&mut self, _ctx: &RoomContext, _client: Client, _consented: bool) {
+    #[on_leave]
+    fn left(&mut self, _client: Client) {
         self.world.state.players -= 1;
     }
 
-    fn on_tick(&mut self, _ctx: &RoomContext, _tick: i32, _dt: f32) {
+    #[on_tick]
+    fn tick(&mut self) {
         self.world.state.ticks += 1;
     }
 }

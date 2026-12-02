@@ -162,7 +162,7 @@ nav.top .links a.on { color: var(--ink); background: var(--surface-2); }
     <section id="install">
       <h2><span class="n">02</span>Install</h2>
       <p>You need a Rust toolchain on the <strong>latest nightly</strong> with the <code>wasm32-unknown-unknown</code> target (rooms compile to it), and Node.js for the browser client (Node 22 was used here; the template's Vite 8 needs a recent Node).</p>
-<pre data-f="shell"><code>rustup toolchain install nightly
+<pre data-lang="sh" data-f="shell"><code>rustup toolchain install nightly
 rustup default nightly
 rustup target add wasm32-unknown-unknown
 
@@ -176,10 +176,10 @@ cargo install --path .              # the `cyg-server` binary</code></pre>
 
     <section id="new">
       <h2><span class="n">03</span>Create a project</h2>
-<pre data-f="shell"><code>cyg new my-game
+<pre data-lang="sh" data-f="shell"><code>cyg new my-game
 cd my-game</code></pre>
       <p><code>cyg new my-game</code> writes (output trimmed):</p>
-<pre><code>created ./my-game
+<pre data-lang="text"><code>created ./my-game
 
 next:
   cd ./my-game
@@ -211,7 +211,7 @@ next:
       </ul>
       <p>Parameters are matched by type, so you can drop what you do not use: <code>&amp;RoomContext</code> (as <code>ctx</code>) is optional everywhere. <code>#[derive(AutoSync)]</code> on the room struct marks which fields are synced to clients: every field with <code>#[sync]</code> is diffed each tick and only the changes are sent, with no flush call.</p>
       <p>Here is a complete room, <code>src/lib.rs</code> of the <code>arena</code> project used throughout this page. It compiles with <code>cyg build</code> and was run with <code>cyg dev</code>:</p>
-<pre data-f="src/lib.rs"><code>use engine_sdk::{
+<pre data-lang="rust" data-f="src/lib.rs"><code>use engine_sdk::{
     self as cyg, AutoSync, Client, CygInput, CygMessage, CygOptions, Deserialize, MapTracker,
     Private, RoomContext, StateSync, StateTracker, StateView,
 };
@@ -363,7 +363,7 @@ impl MainRoom {
       <p><code>#[derive(StateSync)]</code> makes a struct syncable (it also needs <code>Clone</code>, <code>PartialEq</code>, <code>Default</code>). Fields can be numbers, <code>bool</code>, <code>String</code>, and a few vector types.</p>
       <h3>Reliable and unreliable fields</h3>
       <p>Each field travels on one of two channels. <strong>Reliable</strong> (the default) is never lost or reordered: use it for health, names, scores. <strong>Unreliable</strong> may be dropped because the next patch supersedes it: use it for positions that change every tick. Mark the minority:</p>
-<pre><code>#[derive(Debug, Clone, PartialEq, Default, StateSync)]
+<pre data-lang="rust"><code>#[derive(Debug, Clone, PartialEq, Default, StateSync)]
 #[sync(default = "unreliable")]      // every field streams unreliably...
 pub struct PlayerSt {
     pub x: f32,
@@ -379,7 +379,7 @@ pub struct PlayerSt {
         <li><strong><code>#[sync(view)]</code></strong> marks a field that is hidden until you grant it. Add a <code>#[view] view: StateView</code> field to the room, then call <code>view.allow(client, wire_id)</code> for each client that may see that entity's view fields. <code>#[sync(view = 3)]</code> uses tag 3 (<code>0..64</code>), granted with <code>allow_tag(client, wire_id, 3)</code>.</li>
       </ul>
       <p>Two clients, Alice and Bob, joined to the room above. What each one's <code>room.state.players</code> held (captured from a real run):</p>
-<pre><code>Alice sees  "2": { name: "Bob",   role: "",    hand: 0 }   "1": { name: "Alice", role: "spy", hand: 7 }
+<pre data-lang="text"><code>Alice sees  "2": { name: "Bob",   role: "",    hand: 0 }   "1": { name: "Alice", role: "spy", hand: 7 }
 Bob sees    "2": { name: "Bob",   role: "spy", hand: 7 }   "1": { name: "Alice", role: ""   , hand: 0 }</code></pre>
       <p>Everyone gets <code>x</code>, <code>z</code>, <code>hp</code> and <code>name</code>; each sees <code>role</code> and <code>hand</code> only for themselves. Hidden fields read as their zero value on the client. For hiding a whole entity, <code>#[sync(view_entity)]</code> on the struct makes it default-deny until <code>view.show(client, wire_id)</code>.</p>
       <div class="warn"><p><b class="t">64-bit integers are <code>bigint</code>.</b> A Rust <code>u64</code> / <code>i64</code> (a synced field, a message or input field) is a <code>bigint</code> in the generated TypeScript and at runtime, exact beyond 2<sup>53</sup>. Before this audit fix they arrived as rounded <code>number</code>s, so code that did arithmetic on them needs <code>BigInt(…)</code> / <code>n</code> literals now. <code>usize</code> / <code>isize</code> stay <code>number</code>.</p></div>
@@ -388,7 +388,7 @@ Bob sees    "2": { name: "Bob",   role: "spy", hand: 7 }   "1": { name: "Alice",
     <section id="messages">
       <h2><span class="n">06</span>Messages</h2>
       <p>State is for what every client should converge on. Use messages for events: a shot was fired, a player taunted. A message type is an enum with <code>#[derive(CygMessage)]</code>. By convention two are discovered automatically: <code>ServerMsg</code> (server to client) and <code>ClientMsg</code> (client to server). Both are in the room above.</p>
-<pre><code>#[derive(CygMessage, Debug, Clone, PartialEq)]
+<pre data-lang="rust"><code>#[derive(CygMessage, Debug, Clone, PartialEq)]
 pub enum ServerMsg {
     Moved { id: i32, x: f32, z: f32 },
     Taunt { from: i32 },
@@ -400,7 +400,7 @@ pub enum ServerMsg {
         <li><code>client.send(&amp;msg)</code>: to <strong>one</strong> client, as in the <code>Hello</code> reply.</li>
       </ul>
       <p>Receiving in the browser, typed by tag. The handler gets exactly that variant, and a Rust <code>u64</code> field is a <code>bigint</code>:</p>
-<pre><code>room.onMessage("Taunt", (m) =&gt; console.log(`player ${m.from} taunts`));
+<pre data-lang="ts"><code>room.onMessage("Taunt", (m) =&gt; console.log(`player ${m.from} taunts`));
 room.onMessage("Welcome", (m) =&gt; console.log(m.you, m.seed));   // m.seed === 9007199254740993n
 room.msg.Hello();            // a ClientMsg: room.msg.&lt;Variant&gt;(…)
 room.msg.Say({ text: "Bob" });</code></pre>
@@ -411,20 +411,20 @@ room.msg.Say({ text: "Bob" });</code></pre>
     <section id="input">
       <h2><span class="n">07</span>Input</h2>
       <p>Input is the per-frame stream of what a player is doing. It is a compact binary enum with <code>#[derive(CygInput)]</code>, not a JSON message, because it is sent constantly:</p>
-<pre><code>#[derive(CygInput, Debug, Clone, Copy, PartialEq)]
+<pre data-lang="rust"><code>#[derive(CygInput, Debug, Clone, Copy, PartialEq)]
 pub enum Cmd {
     Move { dx: i8, dz: i8 },
     Heal { amount: u8 },
     Shoot { target: i32 },
 }</code></pre>
       <p><strong>Client.</strong> The generated <code>room.input.&lt;Variant&gt;(…)</code> builds the bytes and <code>room.sendInput(bytes)</code> sends them:</p>
-<pre><code>room.sendInput(room.input.Move(100, 0));
+<pre data-lang="ts"><code>room.sendInput(room.input.Move(100, 0));
 room.sendInput(room.input.Shoot(2));</code></pre>
       <p><strong>Room.</strong> The usual form is a typed <code>#[on_step]</code> with a <code>Client</code>, the input number and a reference to your enum (see <code>input</code> in the room above). The macro decodes every frame for you; <code>number</code> is the client's command number, used for reconciliation.</p>
-<pre><code>#[on_step]
+<pre data-lang="rust"><code>#[on_step]
 fn input(&amp;mut self, ctx: &amp;RoomContext, client: Client, _number: u32, cmd: &amp;Cmd) { /* match *cmd */ }</code></pre>
       <p>If you want the bytes yourself, use <code>#[on_input]</code> and name the input type on the room so its schema is announced to the client (without <code>input = Cmd</code> the client never becomes ready and <code>connect</code> fails with <em>the room never sent its schemas</em>). Verified with the room below, which stored the first byte and length it saw:</p>
-<pre><code>#[cyg::room(input = Cmd)]
+<pre data-lang="rust"><code>#[cyg::room(input = Cmd)]
 impl MainRoom {
     #[on_input]
     fn input(&amp;mut self, _client: Client, payload: &amp;[u8]) {
@@ -440,13 +440,13 @@ impl MainRoom {
       <h2><span class="n">08</span>The client</h2>
       <p><code>cyg build</code> and <code>cyg dev</code> compile a small native program that asks your <code>StateSync</code>, <code>CygMessage</code>, <code>CygInput</code> and <code>CygOptions</code> types for their TypeScript, and write one dependency-free module: <code>client/src/cyg.gen.ts</code> (the path comes from <code>[cli] ts_out</code>). It contains the entity interfaces, <code>room.input</code>, <code>room.msg</code>, <code>room.onMessage</code>, the state hooks, and a connect function named after <code>ts_room</code>: <code>ts_room = "main"</code> gives <code>MainRoom</code> and <code>connectMainRoom</code>. On join it also checks a schema hash, so a stale <code>cyg.gen.ts</code> fails with <em>Schema mismatch — run cyg build</em> rather than sending wrong variant ids.</p>
       <p>For the arena room it generated, among others:</p>
-<pre><code>export type Kind = "players";
+<pre data-lang="ts"><code>export type Kind = "players";
 export interface PlayerSt { x: number; z: number; hp: number; name: string; role: string; hand: number; }
 export type ServerMsg = { type: "Moved"; id: number; x: number; z: number } | { type: "Taunt"; from: number } | { type: "Welcome"; you: number; seed: bigint };
 export type Cmd = { type: "Move"; dx: number; dz: number } | { type: "Heal"; amount: number } | { type: "Shoot"; target: number };
 export interface Options { name?: string; }</code></pre>
       <p>The page that uses it, <code>client/src/main.ts</code> (it passes <code>tsc --noEmit</code>; the same calls were run from a Node client against <code>cyg dev</code>):</p>
-<pre data-f="client/src/main.ts"><code>import { connectMainRoom } from "./cyg.gen";
+<pre data-lang="ts" data-f="client/src/main.ts"><code>import { connectMainRoom } from "./cyg.gen";
 
 const out = document.getElementById("out")!;
 const lines: string[] = [];
@@ -494,7 +494,7 @@ addEventListener("keydown", (e) =&gt; {
     <section id="predict">
       <h2><span class="n">09</span>Prediction (optional)</h2>
       <p>With a server-authoritative game, your own square would move only after a round trip. <strong>Prediction</strong> hides that: the browser runs the same movement code ahead of the server and reconciles when the server answers. Use it when your own movement must feel instant and is deterministic (a pure function of state and input). Skip it for turn-based or low-frequency games, and for anything where the client cannot know the outcome.</p>
-<pre data-f="shell"><code>cyg new racer --template predict
+<pre data-lang="sh" data-f="shell"><code>cyg new racer --template predict
 cd racer
 cyg dev</code></pre>
       <p>The starter's <code>src/lib.rs</code> is one crate that holds the synced state <em>and</em> the predicted step:</p>
@@ -511,9 +511,9 @@ cyg dev</code></pre>
     <section id="run">
       <h2><span class="n">10</span>Running it</h2>
       <p>Two terminals:</p>
-<pre data-f="terminal 1: the game server"><code>cd my-game
+<pre data-lang="sh" data-f="terminal 1: the game server"><code>cd my-game
 cyg dev</code></pre>
-<pre data-f="terminal 2: the browser client"><code>cd my-game/client
+<pre data-lang="sh" data-f="terminal 2: the browser client"><code>cd my-game/client
 npm install        # first time only
 npm run dev        # then open http://localhost:5173</code></pre>
       <p><code>cyg dev</code> builds <code>game.wasm</code>, regenerates <code>client/src/cyg.gen.ts</code>, starts <code>cyg-server</code>, and watches your sources: save <code>src/lib.rs</code> and it prints <code>cyg: reloaded</code> (rooms restart with the new code). Ctrl-C stops it and its <code>cyg-server</code>, so the ports are free again.</p>
@@ -530,11 +530,11 @@ npm run dev        # then open http://localhost:5173</code></pre>
 
     <section id="prod">
       <h2><span class="n">11</span>Building for production</h2>
-<pre data-f="shell"><code>cyg build                 # release build + client bundle into ./dist
+<pre data-lang="sh" data-f="shell"><code>cyg build                 # release build + client bundle into ./dist
 cyg build --no-client     # backend artifacts only
 cyg build --out ./release # another output folder</code></pre>
       <p>The result for the <code>arena</code> project:</p>
-<pre><code>dist/cyg.toml
+<pre data-lang="text"><code>dist/cyg.toml
 dist/game.wasm                       # the room, release build (about 261 kB here)
 dist/client/index.html
 dist/client/assets/index-….js
@@ -551,7 +551,7 @@ dist/client/favicon.svg</code></pre>
     <section id="config">
       <h2><span class="n">12</span>Configuration</h2>
       <p>Everything lives in <code>cyg.toml</code> next to <code>Cargo.toml</code>. The "default" column is what the server uses if the key is missing; the template writes the values shown in the last column.</p>
-<pre data-f="cyg.toml (as generated)"><code># Server config for `cyg dev` / `cyg build`; cyg-server reads this file by default.
+<pre data-lang="toml" data-f="cyg.toml (as generated)"><code># Server config for `cyg dev` / `cyg build`; cyg-server reads this file by default.
 name = "my-game"
 wasm_module = "game.wasm"
 tick_rate = 30
@@ -598,26 +598,26 @@ ts_room = "main"</code></pre>
       <p><strong>Cause:</strong> <code>client/src/cyg.gen.ts</code> has not been generated; <code>cyg new</code> does not create it. <strong>Fix:</strong> run <code>cyg build</code> (or start <code>cyg dev</code>) in the project, then <code>npm run dev</code> again. It is regenerated on every <code>cyg dev</code> save, so keep <code>cyg dev</code> running while you edit Rust types.</p>
 
       <h3><code>room.input</code>, <code>room.msg</code> or <code>onAdd("players")</code> do not type-check</h3>
-<pre><code>error TS2345: Argument of type '"players"' is not assignable to parameter of type 'never'.
+<pre data-lang="text"><code>error TS2345: Argument of type '"players"' is not assignable to parameter of type 'never'.
 error TS2339: Property 'input' does not exist on type 'MainRoom'.
 error TS2339: Property 'msg' does not exist on type 'MainRoom'.
 error TS2339: Property 'sendInput' does not exist on type 'MainRoom'.</code></pre>
       <p><strong>Cause:</strong> the generated client only has what your Rust has. The default template has a <code>StateTracker</code> and nothing else, so <code>Kind</code> is <code>never</code> (no <code>MapTracker</code>, nothing to <code>onAdd</code>), and with no <code>CygInput</code> enum or <code>ClientMsg</code> enum there is no <code>room.input</code> / <code>room.msg</code>. <strong>Fix:</strong> add the Rust side (a <code>MapTracker&lt;T&gt;</code> field with <code>#[sync]</code>, a <code>#[derive(CygInput)]</code> enum used by an <code>#[on_step]</code>, a <code>ClientMsg</code>), let <code>cyg dev</code> or <code>cyg build</code> regenerate, and the errors go away. Use <code>room.state.world</code> for a singleton.</p>
 
       <h3>404 on <code>/matchmake</code></h3>
-<pre><code>matchmake failed (404):</code></pre>
+<pre data-lang="text"><code>matchmake failed (404):</code></pre>
       <p><strong>Cause:</strong> the client posted to a URL that is not the game server's root. The runtime requests <code>&lt;base&gt;/matchmake/joinOrCreate/main</code>, so a <code>VITE_SERVER_URL</code> with an extra path (<code>http://localhost:3000/api</code> gave exactly this), a static host, or a server without that route returns 404; a dead port gives <code>fetch failed</code> instead. <strong>Fix:</strong> in development unset <code>VITE_SERVER_URL</code> and keep the generated proxy; otherwise set it to the origin only (<code>http://localhost:3000</code>, <code>https://game.example.com</code>). <code>curl -X POST -d '{}' &lt;url&gt;/matchmake/joinOrCreate/main</code> should return JSON with a <code>seatToken</code>.</p>
 
       <h3>A ghost player stays after a crash</h3>
       <p><strong>Cause:</strong> when a connection drops, the server calls <code>#[on_drop]</code>. If that hook calls <code>ctx.allow_reconnection(client.id(), seconds)</code>, the seat is held for that many seconds so the client can come back, and <code>on_leave</code> does not run until the window ends. Until then the player is still in your <code>MapTracker</code> and visible to everyone. Without such a hook the seat is freed at once: the killed client in the plain template was gone within a second. With this hook, the killed client stayed in everyone's <code>room.state.players</code> for exactly 10 seconds, then vanished:</p>
-<pre><code>#[on_drop]
+<pre data-lang="rust"><code>#[on_drop]
 fn dropped(&amp;mut self, ctx: &amp;RoomContext, client: Client) {
     ctx.allow_reconnection(client.id(), 10);   // the reconnect window, in seconds
 }</code></pre>
       <p><strong>Fix:</strong> shorten the window or remove the hook if you do not need reconnects; to show a held player as away, mark it in state from <code>on_drop</code> and clear it in <code>on_reconnect</code>. An explicit <code>room.leave()</code> (and closing a tab) frees the seat immediately.</p>
 
       <h3>Port already in use</h3>
-<pre><code>Error: network error: network I/O error: Address already in use (os error 98)
+<pre data-lang="text"><code>Error: network error: network I/O error: Address already in use (os error 98)
 cyg: error: cyg-server exited (exit status: 1)</code></pre>
       <p><strong>Cause:</strong> another process holds <code>web_port</code> (3000) or <code>port</code> (8080 UDP, 8081): often a <code>cyg dev</code> or <code>cyg-server</code> you forgot about. <strong>Fix:</strong> find it with <code>ss -ltnup | grep -E '3000|8080|8081'</code> and stop it, or give the project other ports in <code>cyg.toml</code> (<code>port = 8180</code>, <code>web_port = 3100</code>); the Vite proxy reads <code>web_port</code> from that file, so the client follows. Vite itself moves on by itself (<em>Port 5173 is in use, trying another one…</em>, then 5174), so open the URL it prints.</p>
     </section>
@@ -639,6 +639,7 @@ cyg: error: cyg-server exited (exit status: 1)</code></pre>
 
 <footer><div class="wrap"><span class="foot-brand"><i class="logo-mask" aria-hidden="true"></i>CYG, multiplayer engine for Rust</span><span><a href="index.html">Home</a> | <a href="https://github.com/ananddub/cyg-server" rel="noopener">GitHub</a></span></div></footer>
 
+<script src="highlight.js"></script>
 <script>
 (function () {
   var root = document.documentElement;

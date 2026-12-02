@@ -8,6 +8,8 @@
   --cyan: var(--volt); --accent: var(--volt); --rose: var(--ember); --amber: var(--steel); --emerald: var(--volt);
   --cyan-glow: rgba(200,255,61,.35);
   --r: 14px;
+  /* syntax highlighting (docs code blocks) */
+  --tk-kw: #ff8a63; --tk-str: #a5e075; --tk-com: #7f8a9a; --tk-type: #7fa8d8; --tk-num: #f2c14e; --tk-attr: #d9a6ff; --tk-fn: #8fd0ff;
 }
 body { background: var(--bg); }
 ::selection { background: var(--volt); color: var(--volt-ink); }
@@ -291,3 +293,11 @@ h1 { font-size: clamp(36px, 4.9vw, 62px); }
   .tx-note { min-height: 0; }
 }
 
+
+/* syntax highlighting tokens: light theme (follows the docs theme toggle and the OS preference) */
+:root[data-theme="light"] { --tk-kw: #b83a12; --tk-str: #1f6b2a; --tk-com: #5b6778; --tk-type: #0b5cad; --tk-num: #8a5a00; --tk-attr: #7a2fb5; --tk-fn: #0a6a8a; }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) { --tk-kw: #b83a12; --tk-str: #1f6b2a; --tk-com: #5b6778; --tk-type: #0b5cad; --tk-num: #8a5a00; --tk-attr: #7a2fb5; --tk-fn: #0a6a8a; }
+}
+.tk-kw { color: var(--tk-kw); } .tk-str { color: var(--tk-str); } .tk-com { color: var(--tk-com); font-style: italic; }
+.tk-type { color: var(--tk-type); } .tk-num { color: var(--tk-num); } .tk-attr { color: var(--tk-attr); } .tk-fn { color: var(--tk-fn); }

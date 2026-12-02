@@ -14,7 +14,13 @@ cd my-game
 
 # 3. run the server, rebuild the wasm and regenerate the typed client on every change
 cyg dev
+
+# 4. in a second terminal: the browser client (http://localhost:5173)
+cd client && npm install && npm run dev
 ```
+
+`npm run dev` proxies `/matchmake` and `/ws` to the server `cyg dev` prints (`web_port` in `cyg.toml`, default 3000),
+so no env var is needed. Set `VITE_SERVER_URL` only to point the client at a different server.
 
 `cyg new` writes one Rust crate (`src/lib.rs`), a `cyg.toml` and a Vite client in `client/`. The room is an
 `impl` block with hook attributes, and the join options are a struct with `#[derive(CygOptions)]`:

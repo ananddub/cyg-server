@@ -97,14 +97,14 @@ pub fn files(name: &str, template: Template, sdk: &Sdk) -> Vec<(String, String)>
         ),
     );
     add("client/index.html", format!("<!doctype html>\n<html lang=\"en\">\n  <head>\n    <meta charset=\"UTF-8\" />\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n    <title>{name}</title>\n    <style>body {{ margin: 0; background: #111; color: #ddd; font: 14px monospace; }} canvas {{ display: block; margin: 0 auto; }}</style>\n  </head>\n  <body>\n    {}\n    <script type=\"module\" src=\"/src/main.ts\"></script>\n  </body>\n</html>\n", if predict { "<canvas id=\"view\" width=\"640\" height=\"480\"></canvas>\n    <pre id=\"out\">connecting…</pre>" } else { "<pre id=\"out\">connecting…</pre>" }));
-    add("client/vite.config.ts", "import { defineConfig } from \"vite\";\n\n// `cyg dev` only runs the backend; run `npm run dev` yourself and set VITE_SERVER_URL to the URL it prints.\nexport default defineConfig({ build: { outDir: \"dist\", target: \"esnext\" } });\n".into());
+    add("client/vite.config.ts", VITE_CONFIG_TS.to_string());
     add("client/tsconfig.json", "{\n  \"compilerOptions\": {\n    \"target\": \"ESNext\",\n    \"module\": \"ESNext\",\n    \"moduleResolution\": \"bundler\",\n    \"lib\": [\"ESNext\", \"DOM\", \"DOM.Iterable\"],\n    \"strict\": true,\n    \"noEmit\": true,\n    \"skipLibCheck\": true\n  },\n  \"include\": [\"src\"]\n}\n".into());
     add("client/src/env.d.ts", "/// <reference types=\"vite/client\" />\n".into());
     add("client/src/main.ts", if predict { PREDICT_MAIN_TS.to_string() } else { BASIC_MAIN_TS.to_string() });
     add(
         "README.md",
         format!(
-            "# {name}\n\n```sh\ncyg dev     # build game.wasm, run cyg-server, rebuild + regenerate client/src/cyg.gen.ts on save\ncyg build   # release bundle in ./dist (game.wasm, cyg.toml, client/{})\ncd client && npm install && npm run dev   # the browser client\n```\n\n{}",
+            "# {name}\n\n```sh\ncyg dev     # build game.wasm, run cyg-server, rebuild + regenerate client/src/cyg.gen.ts on save\ncyg build   # release bundle in ./dist (game.wasm, cyg.toml, client/{})\ncd client && npm install && npm run dev   # the browser client on http://localhost:5173\n```\n\n`npm run dev` proxies `/matchmake` and `/ws` to the server `cyg dev` prints (`web_port` in `cyg.toml`, default 3000), so no env var is needed. Set `VITE_SERVER_URL` only to point the client at a different server.\n\n{}",
             if predict { ", game.predict.wasm" } else { "" },
             if predict {
                 "`src/lib.rs` is a predicted multiplayer starter: `PlayerSt` is both the synced state and the predicted state\n(`#[derive(StateSync, PredictState)]`), `step` is the one movement function the server runs per input and the\nbrowser runs ahead of the server (`game.predict.wasm`). Arrow keys / WASD move your square.\n"
@@ -115,6 +115,28 @@ pub fn files(name: &str, template: Template, sdk: &Sdk) -> Vec<(String, String)>
     );
     v
 }
+
+const VITE_CONFIG_TS: &str = r##"import { readFileSync } from "node:fs";
+import { defineConfig } from "vite";
+
+// `npm run dev` serves the page on :5173 while `cyg dev` serves the game server on `web_port` (cyg.toml, default 3000).
+// Proxy the server's routes so the page's same-origin calls (/matchmake, /ws) reach it: no env var needed.
+// Set VITE_SERVER_URL to talk to a server elsewhere instead (the client then skips the proxy).
+function webPort(): number {
+  try {
+    const m = /^\s*web_port\s*=\s*(\d+)/m.exec(readFileSync(new URL("../cyg.toml", import.meta.url), "utf8"));
+    if (m) return Number(m[1]);
+  } catch {}
+  return 3000;
+}
+
+const target = `http://localhost:${webPort()}`;
+
+export default defineConfig({
+  server: { proxy: { "/matchmake": target, "/ws": { target, ws: true } } },
+  build: { outDir: "dist", target: "esnext" },
+});
+"##;
 
 const BASIC_MAIN_TS: &str = r##"import { connectMainRoom } from "./cyg.gen";
 

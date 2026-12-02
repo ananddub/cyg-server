@@ -21,6 +21,10 @@ the checkout `cyg` was built from (an absolute path otherwise); `--sdk-path <che
 `--sdk-git <url>` writes git dependencies, so the manifest holds no machine-specific path. The cyg-web bindings are
 copied into `client/src/vendor/cyg-web/`.
 
+The generated `client/vite.config.ts` proxies `/matchmake` and `/ws` to the server `cyg dev` runs (`web_port` from
+`cyg.toml`, default 3000), so `cd client && npm install && npm run dev` (http://localhost:5173) connects with no env var.
+Set `VITE_SERVER_URL` only to point the client at a different server.
+
 A project is a directory with a `cyg.toml` (the server config plus an optional `[cli]` table) and, by convention,
 `room/` (or one root crate: **one crate, one `game.wasm`**), an optional `predict/` and an optional `client/`.
 

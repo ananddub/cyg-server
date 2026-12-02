@@ -1,4 +1,4 @@
-//! Codegen for `#[predict_step]` on `fn step(state: &mut State, input: &Input)`.
+//! Internal codegen for the room's `#[predict]` marker (forwarded as `predict_step`) on `fn step(state: &mut State, input: &Input)`.
 
 use proc_macro2::{TokenStream, TokenTree};
 use quote::quote;
@@ -33,7 +33,7 @@ fn parse_events(attr: TokenStream) -> Result<Option<TokenStream>, TokenStream> {
     if !ok {
         return Err(Error::new_at_tokens(
             &toks[0],
-            "#[predict_step] only accepts `events = path::to::fn` (a `fn() -> Vec<u8>`)",
+            "#[predict] only accepts `events = path::to::fn` (a `fn() -> Vec<u8>`)",
         )
         .to_compile_error());
     }
@@ -60,7 +60,7 @@ fn expand_step(item_tokens: TokenStream) -> TokenStream {
         other => {
             return Error::new_at_tokens(
                 other,
-                "#[predict_step] must be placed on `fn step(state: &mut State, input: &Input)`",
+                "#[predict] must be placed on `fn step(state: &mut State, input: &Input)`",
             )
             .to_compile_error();
         }
@@ -69,7 +69,7 @@ fn expand_step(item_tokens: TokenStream) -> TokenStream {
     if !matches!(func.params.len(), 2 | 3) {
         return Error::new_at_tokens(
             &func.name,
-            "#[predict_step] function must take `(state: &mut State, input: &Input)` or `(state: &mut State, input: &Input, world: &World)`",
+            "#[predict] function must take `(state: &mut State, input: &Input)` or `(state: &mut State, input: &Input, world: &World)`",
         )
         .to_compile_error();
     }

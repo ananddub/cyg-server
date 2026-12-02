@@ -1,4 +1,4 @@
-error: #[predict_step] must be placed on `fn step(state: &mut State, input: &Input)`
+error: #[predict] must be placed on `fn step(state: &mut State, input: &Input)`
  --> tests/ui/step_on_struct.rs:3:17
   |
 3 | #[predict_step] struct X;

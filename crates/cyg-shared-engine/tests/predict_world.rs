@@ -1,4 +1,6 @@
-//! `#[derive(PredictWorld)]` and the 3-argument `#[predict_step]`.
+//! INTERNAL: `#[derive(PredictWorld)]` and the internal `predict_step` lowering target (3-argument
+//! form), tested directly because this crate cannot depend on the room macro. The user-facing
+//! form, `#[predict]` in a `#[cyg::room]`, is tested in `crates/engine-sdk/tests/predict_marker*.rs`.
 
 use cyg_shared_engine::wasm_step::{
     SCRATCH, WorldReader, WorldValue, alloc_cmd_ptr, alloc_vals_ptr, alloc_world_ptr,

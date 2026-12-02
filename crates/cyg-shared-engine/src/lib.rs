@@ -13,7 +13,10 @@ pub mod timestep;
 pub mod wasm_step;
 
 pub use bytemuck;
-pub use cyg_shared_engine_macros::{PredictInput, PredictState, PredictWorld, predict_step};
+pub use cyg_shared_engine_macros::{PredictInput, PredictState, PredictWorld};
+/// Internal: the room macro lowers `#[predict]` to this. Not part of the user surface.
+#[doc(hidden)]
+pub use cyg_shared_engine_macros::predict_step;
 pub use glam;
 pub use postcard;
 /// The shared wire codec (`Reader`, `WriteExt`, `Scalar`), also used by generated code.

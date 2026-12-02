@@ -1,5 +1,6 @@
 //! Procedural macros for `cyg-shared-engine`: `#[derive(PredictState)]`,
-//! `#[derive(PredictInput)]`, `#[derive(PredictWorld)]`, and `#[predict_step]`.
+//! `#[derive(PredictInput)]`, `#[derive(PredictWorld)]`; `predict_step` is the internal lowering
+//! of the room's `#[predict]` marker (hidden from docs; write `#[predict]` inside `#[cyg::room]`).
 
 mod predict_input;
 mod predict_state;
@@ -26,7 +27,7 @@ pub fn derive_predict_input(input: TokenStream) -> TokenStream {
 }
 
 /// Derive `cyg_shared_engine::PredictWorld`: a frozen, read-only snapshot a
-/// 3-argument `#[predict_step]` receives. Scalars, nested `PredictWorld` structs and
+/// 3-argument `#[predict]` step receives. Scalars, nested `PredictWorld` structs and
 /// `#[predict_world(max = N)] Vec<T>` (`u16 count` + elements) are little-endian in
 /// declaration order. `#[predict_world(empty_ok)]` on the struct lets an empty
 /// snapshot decode to `Default`.
@@ -35,10 +36,11 @@ pub fn derive_predict_world(input: TokenStream) -> TokenStream {
     predict_world::expand(input.into()).into()
 }
 
-/// Attribute macro placed on `fn step(state: &mut State, input: &Input)` to export
-/// `cyg_vals_buf`, `cyg_cmd_buf`, and `cyg_predict_step` for `room.predictWasm(...)`.
-/// `#[predict_step(events = path::to::fn)]` also exports `cyg_predict_events_{ptr,len}` over
-/// `fn() -> Vec<u8>` (what the step set off beyond its fields): no raw `extern "C"` in user code.
+/// **Internal.** The lowering target of the room's `#[predict]` marker: `#[cyg::room]` forwards the
+/// `#[predict]` method to this attribute, which exports `cyg_vals_buf`, `cyg_cmd_buf` and
+/// `cyg_predict_step` for `room.predictWasm(...)` (`events = path::to::fn` also exports
+/// `cyg_predict_events_{ptr,len}`). Users write `#[predict]` inside `#[cyg::room]`, never this.
+#[doc(hidden)]
 #[proc_macro_attribute]
 pub fn predict_step(attr: TokenStream, item: TokenStream) -> TokenStream {
     predict_step::expand(attr.into(), item.into()).into()

@@ -1,0 +1,5 @@
+error: #[predict] runs in the browser too, so it takes no `self`: `fn step(player: &mut State, cmd: &Input)`
+  --> tests/predict_ui/takes_self.rs:14:8
+   |
+14 |     fn step(&mut self, p: &mut Pos, _c: &Cmd) { p.x += 1.0; }
+   |        ^^^^

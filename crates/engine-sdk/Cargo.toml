@@ -24,6 +24,7 @@ cyg-client = { path = "../cyg-client" }
 cyg-shared-engine = { path = "../cyg-shared-engine" }
 dhat.workspace = true
 proptest.workspace = true
+trybuild = "1"
 
 [lints]
 workspace = true

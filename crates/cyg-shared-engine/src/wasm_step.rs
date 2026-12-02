@@ -1,14 +1,9 @@
-//! Browser-side WASM export helper (`export_predict_step!`) so a user's shared Rust
-//! step function can be compiled once to a standalone `.wasm` and loaded directly by
-//! `cyg-web`'s `room.predictWasm(...)` without rewriting it in JS/TS.
-//!
-//! Two forms:
-//! - **Typed (recommended):** `export_predict_step!(State, Input, step)` with
-//!   `fn step(state: &mut State, input: &Input)`. `State: PredictState` (see
-//!   [`predict_state!`]) maps named `f32` fields to the flat value list JS passes, and
-//!   `Input: PredictInput` decodes the command bytes. A command that fails to decode
-//!   leaves the state untouched.
-//! - **Raw:** `export_predict_step!(step)` with `fn step(&mut [f32], &[u8], i32)`.
+//! Browser-side WASM plumbing behind the room's `#[predict]` marker, so a shared Rust step
+//! function is compiled once and loaded directly by `cyg-web`'s `room.predictWasm(...)`
+//! without rewriting it in JS/TS. You write `#[predict] fn step(state: &mut State, input: &Input)`
+//! inside `#[cyg::room]`; `State: PredictState` maps named `f32` fields to the flat value list JS
+//! passes, and `Input: PredictInput` decodes the command bytes. A command that fails to decode
+//! leaves the state untouched. Everything below the marker is internal.
 
 use std::cell::RefCell;
 
@@ -272,50 +267,19 @@ pub fn write_vec<T: WorldValue>(out: &mut Vec<u8>, items: &[T], max: usize) {
     }
 }
 
-/// The frozen, read-only context a 3-argument `#[predict_step]` sees: what the
+/// The frozen, read-only context a 3-argument `#[predict]` step sees: what the
 /// client captured when the input was issued, replayed bit-for-bit on every rollback.
 /// Usually derived with `#[derive(PredictWorld)]`.
 ///
-/// ```
-/// use cyg_shared_engine::{PredictInput, PredictState, PredictWorld, predict_step};
-///
-/// #[derive(Default, PredictState)]
-/// struct Hero { x: f32 }
-/// #[derive(PredictInput)]
-/// enum Input { Step }
-/// #[derive(Default, PredictWorld)]
-/// struct World { wind: f32 }
-///
-/// #[predict_step]
-/// fn step(hero: &mut Hero, _: &Input, world: &World) { hero.x += world.wind; }
-/// # fn main() {}
+/// ```ignore
+/// #[cyg::room]
+/// impl MyRoom {
+///     #[predict]
+///     fn step(hero: &mut Hero, _: &Input, world: &World) { hero.x += world.wind; }
+/// }
 /// ```
 ///
-/// The world is read-only, and a step takes two or three parameters:
-///
-/// ```compile_fail
-/// use cyg_shared_engine::{PredictInput, PredictState, PredictWorld, predict_step};
-/// #[derive(Default, PredictState)]
-/// struct Hero { x: f32 }
-/// #[derive(PredictInput)]
-/// enum Input { Step }
-/// #[derive(Default, PredictWorld)]
-/// struct World { wind: f32 }
-/// #[predict_step]
-/// fn step(hero: &mut Hero, _: &Input, world: &mut World) { world.wind = 1.0; }
-/// ```
-///
-/// ```compile_fail
-/// use cyg_shared_engine::{PredictInput, PredictState, PredictWorld, predict_step};
-/// #[derive(Default, PredictState)]
-/// struct Hero { x: f32 }
-/// #[derive(PredictInput)]
-/// enum Input { Step }
-/// #[derive(Default, PredictWorld)]
-/// struct World { wind: f32 }
-/// #[predict_step]
-/// fn step(hero: &mut Hero, _: &Input, _: &World, _: &World) {}
-/// ```
+/// The world is read-only (`&World`), and a step takes two or three parameters.
 ///
 /// A `Vec` needs its bound:
 ///
@@ -451,7 +415,7 @@ macro_rules! __export_predict_buffers {
     };
 }
 
-/// Backing store for the `cyg_predict_events_*` exports (`#[predict_step(events = path)]`): the
+/// Backing store for the `cyg_predict_events_*` exports (`#[predict(events = path)]`): the
 /// newest events buffer, kept alive while the browser reads it.
 #[doc(hidden)]
 pub fn __events_ptr(bytes: Vec<u8>) -> *const u8 {
@@ -465,7 +429,8 @@ pub fn __events_ptr(bytes: Vec<u8>) -> *const u8 {
 
 /// Exports `cyg_predict_events_ptr` / `cyg_predict_events_len` over `$events: fn() -> Vec<u8>`:
 /// what the newest `cyg_predict_step*` set off beyond its state fields. Prefer
-/// `#[predict_step(events = path)]` to naming this directly.
+/// `#[predict(events = path)]` to naming this directly.
+#[doc(hidden)]
 #[macro_export]
 macro_rules! export_predict_events {
     ($events:path) => {
@@ -484,6 +449,7 @@ macro_rules! export_predict_events {
 /// Export `cyg_vals_buf`, `cyg_cmd_buf`, `cyg_predict_step`, and `cyg_fields`
 /// (`cyg_fields_ptr` / `cyg_fields_len`) from a standalone `cdylib` WASM crate so
 /// `room.predictWasm(...)` can invoke your Rust `step` directly in the browser.
+#[doc(hidden)]
 #[macro_export]
 macro_rules! export_predict_step {
     ($state:ty, $input:ty, $step_fn:path) => {

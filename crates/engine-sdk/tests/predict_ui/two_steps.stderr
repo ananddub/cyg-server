@@ -1,0 +1,5 @@
+error: only one #[predict] method per room
+  --> tests/predict_ui/two_steps.rs:16:8
+   |
+16 |     fn b(p: &mut Pos, _c: &Cmd) { p.x += 2.0; }
+   |        ^

@@ -1,3 +1,6 @@
+//! INTERNAL: the `predict_step` lowering target of the room's `#[predict]` marker, tested directly.
+//! The user-facing form is tested in `crates/engine-sdk/tests/predict_marker*.rs`.
+
 use cyg_shared_engine::{PredictInput, PredictState, predict_step};
 
 #[derive(Debug, Default, PartialEq, PredictState)]

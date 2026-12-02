@@ -1,0 +1,5 @@
+error: #[predict] only accepts `events = path::to::fn` (a `fn() -> Vec<u8>`)
+  --> tests/predict_ui/bad_arg.rs:13:15
+   |
+13 |     #[predict(bogus)]
+   |               ^^^^^

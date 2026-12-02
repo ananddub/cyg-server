@@ -3,7 +3,7 @@ name = "cyg-shared-engine-macros"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Procedural macros for cyg-shared-engine (#[derive(PredictState)], #[derive(PredictInput)], #[predict_step])"
+description = "Procedural macros for cyg-shared-engine (#[derive(PredictState)], #[derive(PredictInput)])"
 
 [lib]
 proc-macro = true

@@ -1,0 +1,7 @@
+error: #[predict] function must take `(state: &mut State, input: &Input)` or `(state: &mut State, input: &Input, world: &World)`
+  --> tests/predict_ui/one_arg.rs:11:1
+   |
+11 | #[cyg::room(manual_sync)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this error originates in the attribute macro `cyg::room` (in Nightly builds, run with -Z macro-backtrace for more info)

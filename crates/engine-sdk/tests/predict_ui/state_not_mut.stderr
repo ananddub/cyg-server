@@ -1,0 +1,13 @@
+error: first parameter must be `&mut State`
+  --> tests/predict_ui/state_not_mut.rs:14:16
+   |
+14 |     fn step(p: &Pos, _c: &Cmd) {}
+   |                ^^^^
+
+warning: unused variable: `p`
+  --> tests/predict_ui/state_not_mut.rs:14:13
+   |
+14 |     fn step(p: &Pos, _c: &Cmd) {}
+   |             ^ help: if this is intentional, prefix it with an underscore: `_p`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default

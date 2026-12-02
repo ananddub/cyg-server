@@ -23,3 +23,7 @@ the module exports its field names and its `#[predict(angle)]` facings, and `Pre
 npm run build   # cargo build -p cyg-web (wasm32) + wasm-bindgen -> pkg/
 npm test        # PoseSmoother + codec unit tests
 ```
+
+## Transport and join time
+
+`transport: "auto"` (the default) tries WebRTC data channels first and falls back to the game WebSocket. A host with no usable network interface (loopback only) gathers no ICE candidate, so WebRTC can never open there: the client gives up after 500 ms without a local candidate (`CANDIDATE_WAIT_MS` in `crates/cyg-web/src/link.rs`) instead of waiting out the 4 s data-channel timeout, so a join takes about 0.6 s there (it took 4.1 s). Other WebRTC failures (a blocked UDP path, no answer) still fall back after the 4 s timeout.

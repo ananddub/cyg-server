@@ -2165,6 +2165,7 @@ dependencies = [
  "bolero",
  "bytemuck",
  "cyg-client",
+ "cyg-shared-engine",
  "cyg-wire",
  "dhat",
  "engine-constants",

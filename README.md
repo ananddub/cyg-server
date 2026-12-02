@@ -92,7 +92,7 @@ cyg-server/
 ├── src/main.rs                 # Server entrypoint
 ├── crates/
 │   ├── cyg-client/             # Shared client core (.so C-ABI + .wasm): UDP ARQ, schema, prediction, interp
-│   ├── cyg-shared-engine/      # Shared deterministic simulation (FixedTimestep, SimStep, InputBuffer, export_predict_step!)
+│   ├── cyg-shared-engine/      # Shared deterministic simulation (FixedTimestep, SimStep, InputBuffer, PredictState/PredictInput)
 │   ├── cyg-web/                # wasm-bindgen Web SDK generating sdk/client/web/pkg/ (cyg_web.js + .d.ts + .wasm)
 │   ├── engine-bus/             # Lock-free inter-thread bus (crossbeam + rtrb SpscChannel)
 │   ├── engine-config/          # GameConfig & optional per-room FeaturesConfig
@@ -169,7 +169,7 @@ flowchart TD
     AS -. "runs inside" .-> WASM
     RSDK -. "runs inside" .-> WASM
 
-    SHARED["cyg-shared-engine (FixedTimestep, SimStep, InputBuffer, export_predict_step!)"]
+    SHARED["cyg-shared-engine (FixedTimestep, SimStep, InputBuffer, PredictState/PredictInput)"]
     SHARED -. "shared sim (optional)" .-> RSDK
 
     subgraph CLIENT["Client SDKs"]
@@ -208,7 +208,7 @@ flowchart TD
 | **`engine-sdk-macros`** | Proc-macros for `#[derive(StateSync, AutoSync, CygMessage, CygInput)]` and `#[game_room(filter_by, sort_by, max_clients)]` | `venial`, `quote` |
 | **`cyg-client`** | Shared client core (`.so` C-ABI + `.wasm`): UDP ARQ, schema decode, join/reconnect session, matchmaking addresses, prediction, interpolation | None (client-side) |
 | **`cyg-web`** | `wasm-bindgen` Web SDK generating `sdk/client/web/pkg/{cyg_web.js, cyg_web.d.ts, cyg_web_bg.wasm}` | `cyg-client`, `wasm-bindgen`, `web-sys` |
-| **`cyg-shared-engine`** | Shared deterministic simulation (`FixedTimestep`, `SimStep`, `InputBuffer`, `reconcile`, `Body2D`/`Body3D`, `export_predict_step!`) | `glam`, `bytemuck`, `postcard`, `serde` |
+| **`cyg-shared-engine`** | Shared deterministic simulation (`FixedTimestep`, `SimStep`, `InputBuffer`, `reconcile`, `Body2D`/`Body3D`, `PredictState`/`PredictInput`) | `glam`, `bytemuck`, `postcard`, `serde` |
 
 ## How It Works (End-to-End Request & Tick Flow)
 
@@ -844,7 +844,7 @@ Also: `create`, `join`, `joinById`, `getAvailableRooms`, `consumeSeatReservation
     vals[0] += cmd[0] * 0.05;
   });
 
-  // Prediction Option 2: Load your Rust shared step WASM (exported via cyg_shared_engine::export_predict_step!)
+  // Prediction Option 2: Load your Rust shared step WASM (the `#[predict]` method of your room, built into `game.predict.wasm` by `cyg build`)
   // const pred = await room.predictWasm(Number(room.sessionId), ["x", "y"], "/shared_step.wasm");
   ```
 - **Shared Rust Simulation (`cyg-shared-engine`):** Write `SimStep` / `Body2D` / `Body3D` / `FixedTimestep` / `reconcile` once in Rust for both `engine-sdk` servers and native/WASM clients, and optionally export a browser-ready prediction step. Typed form (recommended):
@@ -859,12 +859,20 @@ Also: `create`, `join`, `joinById`, `getAvailableRooms`, `consumeSeatReservation
   #[derive(PredictInput, CygInput)]         // the same enum the room decodes: [variant_u8][fields_LE], no manual byte slicing
   enum Input { Move { dx: f32 } }
 
-  #[predict_step]
-  fn step(hero: &mut Hero, input: &Input) { let Input::Move { dx } = *input; hero.x += dx; }
+  #[cyg::room(max_clients = 16)]
+  impl MainRoom {
+      // Runs on the server and in the browser (game.predict.wasm). Must be pure. No `extern`, no export macro:
+      // the room macro generates cyg_predict_step / cyg_vals_buf / cyg_cmd_buf from this one method.
+      #[predict]
+      fn step(hero: &mut Hero, input: &Input) { let Input::Move { dx } = *input; hero.x += dx; }
+
+      #[on_step]                            // server-only reactions; call Self::step(..) to apply the same rule
+      fn input(&mut self, client: Client, _number: u32, input: &Input) { /* Self::step(&mut hero, input) */ }
+  }
   ```
-  `#[predict_step(events = path::to::fn)]` (a `fn() -> Vec<u8>`) also exports `cyg_predict_events_ptr/len` for one-way events a step set off beyond its fields, so user code needs no raw `extern "C"`.
+  `#[predict(events = path::to::fn)]` (a `fn() -> Vec<u8>`) also exports `cyg_predict_events_ptr/len` for one-way events a step set off beyond its fields. One `#[predict]` per room; it takes no `self` (it runs in the browser too) and must be pure (`cyg build` verifies the tree-shaken `game.predict.wasm` imports nothing from the host).
   Undecodable commands are skipped. Prefer this over hand-written `PredictInput::decode(&[u8])`.
-  The raw form `export_predict_step!(step)` with `fn step(&mut [f32], &[u8], i32)` still works (then name the fields in JS: `predictWasm(id, ["x", "y"], url)`).
+  A step in a standalone `cdylib` with no room (a hand-built module for `predictWasm`) uses `#[cyg_shared_engine::predict_step]` on a free `fn step`, the attribute the room macro itself expands to; the raw `export_predict_step!(step)` with `fn step(&mut [f32], &[u8], i32)` is the same thing one level down (then name the fields in JS: `predictWasm(id, ["x", "y"], url)`).
   **Drawing the predicted entity:** `@cyg/client/smooth` exports `PoseSmoother<F>` (generic over the channel names; `NumKeys<Entity>`), the critically-damped follower (`FOLLOW_MS` = 30) with short-way angle wrapping (`wrapPi`), a never-under-the-floor channel, teleport / frame-change snapping, the eased server correction (`owe`/`decay`) and a `smooth: false` mode. `sdk/client/web` is the publishable `@cyg/client` package (`package.json` `exports`: `.` → `pkg/cyg_web.js` + types, `./smooth`, `./cyg_web_bg.wasm`; `npm run build` regenerates `pkg/`).
 - **World-aware prediction.** A step may take a third parameter, a read-only `&World` the client freezes with each input (server time, a start gate, cars, pickups). It is never sent; every rollback replays the command with the same bytes:
 
@@ -874,7 +882,8 @@ Also: `create`, `join`, `joinById`, `getAvailableRooms`, `consumeSeatReservation
   #[derive(Default, PredictWorld)]
   struct Car { id: u32, x: f32, vx: f32 }
 
-  #[predict_step]
+  // inside the room impl, next to the two-argument form:
+  #[predict]
   fn step(hero: &mut Hero, input: &Input, world: &World) { /* two-argument steps are unchanged */ }
   ```
 

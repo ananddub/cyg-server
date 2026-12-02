@@ -106,10 +106,10 @@ nav.top .links a.on { color: var(--ink); background: var(--surface-2); }
 .toc ol ol { margin: 1px 0 8px 12px; padding-left: 14px; border-left: 1px solid var(--rule); }
 .toc ol ol a { font-size: 13px; padding: 3px 10px; }
 .toc a:hover { color: var(--ink); background: var(--surface-2); }
-/* the section you are in reads bold; the exact heading you are at is the same ink at semibold, with no bar and no fill */
+/* the section you are in reads bold; the exact heading you are at is the same ink at semibold on a faint tint, with no bar */
 .toc a.active { color: var(--ink); }
 .toc > ol > li > a.active { font-weight: 600; }
-.toc a.current { color: var(--ink); font-weight: 600; }
+.toc a.current { color: var(--ink); font-weight: 600; background: rgb(var(--c-get) / .1); }
 .toc a:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -2px; }
 .toc-backdrop { display: none; }
 

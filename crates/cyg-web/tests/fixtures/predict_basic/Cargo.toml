@@ -1,5 +1,5 @@
 [package]
-name = "predict_step_fixture"
+name = "predict_basic_fixture"
 version = "0.0.0"
 edition = "2024"
 publish = false
@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 cyg-shared-engine = { path = "../../../../cyg-shared-engine" }
+engine-sdk = { path = "../../../../engine-sdk" }
 
 [profile.release]
 opt-level = "s"

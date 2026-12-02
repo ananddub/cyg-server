@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { Room, loadCygWasm } from "./cyg.js";
+import { Room, loadCygWasm, stubImports } from "./cyg.js";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const build = (manifest, target, name) => {
@@ -33,9 +33,9 @@ before(() => {
     "predict_world_fixture",
   );
   plainWasm = build(
-    join(root, "crates/cyg-web/tests/fixtures/predict_step/Cargo.toml"),
-    join(tmpdir(), "cyg_predict_step_target"),
-    "predict_step_fixture",
+    join(root, "crates/cyg-web/tests/fixtures/predict_basic/Cargo.toml"),
+    join(tmpdir(), "cyg_predict_basic_target"),
+    "predict_basic_fixture",
   );
 });
 
@@ -108,7 +108,7 @@ describe("module ABI", () => {
   });
 
   test("the schema lists fields in order with the vec bound", async () => {
-    const inst = await WebAssembly.instantiate(worldWasm, {});
+    const inst = await WebAssembly.instantiate(worldWasm, stubImports(new WebAssembly.Module(worldWasm)));
     const ex = inst.instance.exports;
     const ptr = ex.cyg_world_schema_ptr();
     const len = ex.cyg_world_schema_len();
@@ -127,7 +127,7 @@ describe("predictWasm with a world", () => {
 
   test("worldVersion must match the module (a stale .wasm is caught)", async () => {
     const { room } = await setup();
-    const inst = (await WebAssembly.instantiate(worldWasm, {})).instance;
+    const inst = (await WebAssembly.instantiate(worldWasm, stubImports(new WebAssembly.Module(worldWasm)))).instance;
     const version = inst.exports.cyg_world_schema_version() >>> 0;
     await assert.rejects(
       () => room.predictWasm(7, worldWasm, { world: () => world(), worldVersion: version + 1 }),

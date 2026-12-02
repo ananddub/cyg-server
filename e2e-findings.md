@@ -44,7 +44,7 @@ Files added by this audit (test-infra only, product code untouched):
 
 - `sdk/client/web/flows_e2e.test.mjs` — 16-test flow matrix (HTTP+WS+ cyg_web+ predictWasm+ 429)
 - `crates/engine-server/src/flows_transport_tests.rs` — QUIC & WebRTC full lifecycle (registered in `lib.rs`)
-- `crates/cyg-web/tests/fixtures/predict_step/` — first-ever fixture for `room.predictWasm` / `export_predict_step!`
+- `crates/cyg-web/tests/fixtures/predict_basic/` — first-ever fixture for `room.predictWasm` / `export_predict_step!`
 
 ## Post-fix verification re-run
 
@@ -149,7 +149,7 @@ One bad URL costs the player their seat.
 ### A8. `predictWasm` had zero coverage of any kind — **P2 → now covered**
 **Evidence:** grep found the API only in its three implementation files
 (`crates/cyg-web/src/room.rs:132`, `cyg-shared-engine/src/wasm_step.rs`, pkg d.ts). New E2E
-`predictWasm over cyg_web` (flows_e2e) + fixture `crates/cyg-web/tests/fixtures/predict_step/`
+`predictWasm over cyg_web` (flows_e2e) + fixture `crates/cyg-web/tests/fixtures/predict_basic/`
 now prove the whole chain works: wasm loads → `cyg_vals_buf`/`cyg_cmd_buf`/`cyg_predict_step`
 C ABI runs → prediction leads the server → converges after the authoritative delta.
 

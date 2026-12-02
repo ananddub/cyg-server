@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 cyg-shared-engine = { path = "../../../../cyg-shared-engine" }
+engine-sdk = { path = "../../../../engine-sdk" }
 
 [profile.release]
 opt-level = "s"

@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { Client as JsClient, Room as JsRoom, defineMessage, loadCygWasm, seatWsUrl as jsSeatWsUrl } from "./cyg.js";
+import { Client as JsClient, Room as JsRoom, defineMessage, loadCygWasm, seatWsUrl as jsSeatWsUrl, stubImports } from "./cyg.js";
 import init, { Client, Room as WebRoom, seatWsUrl as webSeatWsUrl } from "./pkg/cyg_web.js";
 import { mockServer, wire } from "./testing/mock_ws.mjs";
 
@@ -422,7 +422,7 @@ describe("world-aware predictWasm in cyg-web", () => {
       return new Uint8Array(readFileSync(join(tmpdir(), target, `wasm32-unknown-unknown/release/${name}.wasm`)));
     };
     worldWasm = build("crates/cyg-web/tests/fixtures/predict_world/Cargo.toml", "cyg_predict_world_target", "predict_world_fixture");
-    plainWasm = build("crates/cyg-web/tests/fixtures/predict_step/Cargo.toml", "cyg_predict_step_target", "predict_step_fixture");
+    plainWasm = build("crates/cyg-web/tests/fixtures/predict_basic/Cargo.toml", "cyg_predict_basic_target", "predict_basic_fixture");
   });
 
   const f32 = (n) => [...new Uint8Array(new Float32Array([n]).buffer)];
@@ -441,7 +441,7 @@ describe("world-aware predictWasm in cyg-web", () => {
   test("a world-aware module needs the getter, and checks worldVersion", async () => {
     const { room } = await ready();
     await assert.rejects(() => room.predictWasm(7, worldWasm), /takes a world/);
-    const inst = (await WebAssembly.instantiate(worldWasm, {})).instance;
+    const inst = (await WebAssembly.instantiate(worldWasm, stubImports(new WebAssembly.Module(worldWasm)))).instance;
     const version = inst.exports.cyg_world_schema_version() >>> 0;
     await assert.rejects(
       () => room.predictWasm(7, worldWasm, { world: () => world(), worldVersion: version + 1 }),

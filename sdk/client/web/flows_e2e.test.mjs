@@ -28,9 +28,9 @@ const guestManifest = join(root, "crates/engine-wasm/tests/fixtures/rust_guest/C
 const guestTarget = join(tmpdir(), "cyg_rust_guest_target");
 const guestWasm = join(guestTarget, "wasm32-unknown-unknown/release/rust_guest.wasm");
 const cygWebWasm = join(root, "sdk/client/web/pkg/cyg_web_bg.wasm");
-const predictManifest = join(root, "crates/cyg-web/tests/fixtures/predict_step/Cargo.toml");
-const predictTarget = join(tmpdir(), "cyg_predict_step_target");
-const predictWasm = join(predictTarget, "wasm32-unknown-unknown/release/predict_step_fixture.wasm");
+const predictManifest = join(root, "crates/cyg-web/tests/fixtures/predict_basic/Cargo.toml");
+const predictTarget = join(tmpdir(), "cyg_predict_basic_target");
+const predictWasm = join(predictTarget, "wasm32-unknown-unknown/release/predict_basic_fixture.wasm");
 const worldManifest = join(root, "crates/cyg-web/tests/fixtures/predict_world/Cargo.toml");
 const worldTarget = join(tmpdir(), "cyg_predict_world_target");
 const worldWasm = join(worldTarget, "wasm32-unknown-unknown/release/predict_world_fixture.wasm");
@@ -691,7 +691,7 @@ describe("predictWasm over cyg_web (own server)", { skip: missing }, () => {
     const pred = await room.predictWasm(id, wasmBytes);
 
     // One command (`Input::Move(1, 0)` via room.input Proxy synced on join):
-    // both `rust_guest` and `predict_step_fixture` add `dx = 1.0` to `x`.
+    // both `rust_guest` and `predict_basic_fixture` add `dx = 1.0` to `x`.
     await until("room.input schema synced", () => typeof room.input?.Move === "function");
     const moveOne = room.input.Move(1.0, 0.0);
     const seq = pred.command(moveOne);

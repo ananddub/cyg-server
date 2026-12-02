@@ -85,6 +85,18 @@ impl Link {
         }
     }
 
+    /// Close without any event reaching this page afterwards: a page in the back/forward cache is evicted
+    /// the moment a handler would have to run in it.
+    pub(crate) fn close_silently(&self) {
+        if let Self::Ws(ws) = self {
+            ws.set_onopen(None);
+            ws.set_onmessage(None);
+            ws.set_onerror(None);
+            ws.set_onclose(None);
+        }
+        self.close(None);
+    }
+
     pub(crate) fn is_rtc(&self) -> bool {
         matches!(self, Self::Rtc(_))
     }

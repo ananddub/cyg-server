@@ -549,7 +549,8 @@ describe("remaining cyg.js parity", () => {
     room.sendInput(new Uint8Array([4]), true);
     await until("frames", () => conn.received.length >= before + 2);
     const frame = conn.received.at(-2);
-    assert.deepEqual([...frame.slice(8)], [1, 2, 3]);
+    assert.equal(frame[8], 0x0a, "input body starts with the INPUT tag");
+    assert.deepEqual([...frame.slice(9)], [1, 2, 3]);
     assert.equal(new DataView(frame.buffer, frame.byteOffset).getUint32(4, true), 9, "tick");
   });
 

@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Toolchain is pinned by rust-toolchain.toml.
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show
+      - name: Install clang + mold (linker from .cargo/config.toml)
+        run: sudo apt-get update && sudo apt-get install -y clang mold
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo check
+        run: cargo check --workspace --all-targets
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -W clippy::perf -W clippy::redundant_clone
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-machete,cargo-deny
+      - name: cargo nextest
+        run: cargo nextest run --workspace
+      - name: cargo test (doctests)
+        run: cargo test --workspace --doc
+      - name: cargo machete
+        run: cargo machete
+      - name: cargo deny
+        run: cargo deny check bans

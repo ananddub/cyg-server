@@ -5,21 +5,23 @@
  * remote entities with `room.interpolate()` + `room.sample()` / `room.reckon()`, sends the 30 Hz
  * `Cmd::Frame` input as numbered commands, and rides out drops (`onDrop` / `onReconnect` / `Room.reconnect()`).
  * The wire protocol itself (typed `ServerMsg` + `onMessage(tag, ..)`, `room.input.Frame`, `room.msg.*`,
- * connect, entity tables) is `cyg.gen.ts`, generated from the Rust schemas by `cyg build`.
+ * `TownOptions`, the `SCHEMA_HASH` join check, `GameState` / `StateHooks`, connect, entity tables) is
+ * `cyg.gen.ts`, generated from the Rust schemas by `cyg build`; the raw `cyg-web` room stays behind it (`rawRoom`).
  *
  * No Colyseus anywhere. This file (and `wire.ts`, `Predict.ts`) are plain TypeScript with explicit
  * `.ts` imports and no DOM, so Node 22 runs them as is (the E2E test does).
  */
-import { initCygWeb, TownRoom, WIRE_NAME, type Room, type ServerMsgOf, type ServerMsgTag, type Transport } from "./cyg.gen.ts";
-import type { Bin, Car, GameState, Garbage, Grenade, Npc, Pickup, Player, PlayerInfo, PlayerInput, Round } from "../shared/schema.ts";
+import { initCygWeb, rawRoom, SCHEMA_HASH, SchemaMismatchError, TownRoom, WIRE_NAME, type Room, type ServerMsgOf, type ServerMsgTag, type StateHooks, type TownOptions, type Transport } from "./cyg.gen.ts";
+import type { NumKeys } from "../../../../../sdk/client/web/smooth.js";
+import type { Bin, Car, GameEntities, GameState, Garbage, Grenade, Npc, Pickup, Player, PlayerInfo, PlayerInput, Round } from "../shared/schema.ts";
 import { newPlayerInput } from "../shared/schema.ts";
 import {
   convert, eidOf, FIELDS, frameArgs, GARBAGE_FIELDS, GARBAGE_ID, indexOf, kindOf, ROUND_FIELDS, ROUND_ID, ZONE_FIELDS,
   type Field, type Kind,
 } from "./wire.ts";
 
-export { initCygWeb };
-export type { Room, ServerMsgOf, ServerMsgTag, Transport };
+export { initCygWeb, SCHEMA_HASH, SchemaMismatchError };
+export type { Room, ServerMsgOf, ServerMsgTag, StateHooks, Transport };
 
 /** Remote entities are drawn this far in the past (the server rewinds hit checks by the same amount). */
 export const INTERP_DELAY_MS = 100;
@@ -132,6 +134,7 @@ export class NetRoom {
 
   private readonly addCbs = new Map<string, Cb[]>();
   private readonly removeCbs = new Map<string, Cb[]>();
+  private readonly changeCbs = new Map<string, Cb[]>();
   private readonly listeners = new WeakMap<object, Map<string, Cb[]>>();
   private readonly springs = new WeakMap<Entity, Record<string, { v: number; t: number }>>();
   private readonly live = new Map<number, { obj: Entity; view: any; kind: Kind }>();
@@ -145,11 +148,12 @@ export class NetRoom {
 
   /** The joined room with its typed schemas (`cyg.gen.ts`): `input`, `msg`, `onMessage`. */
   readonly gen: TownRoom;
+  /** The wrapped cyg-web room: this netcode layer's own (interpolation, prediction, state decoding); the game uses `gen` / `cb`. */
   readonly raw: Room;
   constructor(gen: TownRoom) {
     this.gen = gen;
-    const raw = (this.raw = gen.raw);
-    this.sessionId = raw.sessionId;
+    const raw = (this.raw = rawRoom(gen));
+    this.sessionId = gen.sessionId;
     this.tickRate = raw.tickRate ?? 30;
     this.state = newState();
     this.input = new InputHandle(this);
@@ -162,11 +166,17 @@ export class NetRoom {
 
   // ------------------------------------------------------------------ connect
   /** Join (or create) the `town` room with a name and an outfit. */
-  static async connect(baseUrl: string, opts: { name: string; look?: number; room?: string; transport?: Transport; iceServers?: string[] }): Promise<NetRoom> {
+  static async connect(baseUrl: string, opts: { name: string; look?: number; room?: string; transport?: Transport; iceServers?: string[]; checkSchema?: boolean }): Promise<NetRoom> {
     // (WebRTC data channels when the browser has them and the server answers, else the game WebSocket)
-    const gen = await TownRoom.join(baseUrl, { options: { name: opts.name, look: opts.look }, room: opts.room, transport: opts.transport, iceServers: opts.iceServers });
+    const options: TownOptions = { name: opts.name, look: opts.look };
+    const gen = await TownRoom.join(baseUrl, { options, room: opts.room, transport: opts.transport, iceServers: opts.iceServers, checkSchema: opts.checkSchema });
     const net = new NetRoom(gen);
-    await net.ready();
+    try {
+      await net.ready();
+    } catch (e) {
+      net.leave(); // a stale `cyg.gen.ts` (SchemaMismatchError) or a room that never answered: give the seat back
+      throw e;
+    }
     return net;
   }
 
@@ -177,7 +187,7 @@ export class NetRoom {
   }
 
   /** Where a remote entity is drawn: `x`, `yaw`… of an object in `state`, at `time` (default: the render time). */
-  sampleAt(entity: object, field: string, time = this.clock.renderNow(), smooth = false): number | undefined {
+  sampleAt<E extends object>(entity: E, field: NumKeys<E>, time = this.clock.renderNow(), smooth = false): number | undefined {
     const eid = (entity as Entity)[EID];
     if (eid === undefined) return undefined;
     const v = this.raw.sample(eid, WIRE_NAME[field] ?? field, time) ?? this.raw.reckon(eid, WIRE_NAME[field] ?? field, time) ?? undefined;
@@ -207,7 +217,7 @@ export class NetRoom {
   }
 
   /** Dead-reckoned: samples inside the history, extrapolated (at most 100 ms) past the newest one. */
-  reckonAt(entity: object, field: string, time = this.clock.renderNow()): number | undefined {
+  reckonAt<E extends object>(entity: E, field: NumKeys<E>, time = this.clock.renderNow()): number | undefined {
     const eid = (entity as Entity)[EID];
     if (eid === undefined) return undefined;
     const wire = WIRE_NAME[field] ?? field;
@@ -235,22 +245,18 @@ export class NetRoom {
   async reconnect() { await this.raw.reconnect(); }
 
   // ------------------------------------------------------------------ state callbacks
-  /** The `Callbacks` of the original SDK: `onAdd` (also for what's already there), `onRemove`, `listen`. */
-  readonly cb = {
-    onAdd: (coll: keyof GameState, fn: Cb) => {
-      let l = this.addCbs.get(coll);
-      if (!l) this.addCbs.set(coll, (l = []));
-      l.push(fn);
-      const map = this.state[coll];
-      if (map instanceof Map) for (const [k, v] of [...map]) fn(v, k);
+  /**
+   * The typed state callbacks (`StateHooks` of `cyg.gen.ts`, over the game's own entity types):
+   * `onAdd` (also for what is already there), `onChange` (after a patch changed the entity), `onRemove`, `listen` (one field).
+   */
+  readonly cb: StateHooks<GameEntities> = {
+    onAdd: (kind, fn) => {
+      push(this.addCbs, kind, fn);
+      for (const [k, v] of [...this.coll(kind)]) fn(v as never, k);
     },
-    onRemove: (coll: keyof GameState, fn: Cb) => {
-      let l = this.removeCbs.get(coll);
-      if (!l) this.removeCbs.set(coll, (l = []));
-      l.push(fn);
-    },
-    /** Call `fn(value, previous)` whenever `obj.field` changes; returns the unsubscriber. */
-    listen: (obj: object, field: string, fn: Cb): (() => void) => {
+    onChange: (kind, fn) => push(this.changeCbs, kind, fn),
+    onRemove: (kind, fn) => push(this.removeCbs, kind, fn),
+    listen: (obj, field, fn) => {
       let m = this.listeners.get(obj);
       if (!m) this.listeners.set(obj, (m = new Map()));
       let l = m.get(field);
@@ -259,6 +265,8 @@ export class NetRoom {
       return () => { const i = l.indexOf(fn); if (i >= 0) l.splice(i, 1); };
     },
   };
+
+  private coll(kind: Kind): Map<string, unknown> { return this.state[kind]; }
 
   // ------------------------------------------------------------------ internals
   private setupInterpolation() {
@@ -285,7 +293,7 @@ export class NetRoom {
       return;
     }
     const key = String(indexOf(id));
-    const map = this.state[kind] as Map<string, any>;
+    const map = this.coll(kind);
     let obj: Entity;
     if (kind === "poles" || kind === "manholes") {
       const v = view.get(FIELDS[kind][0][1]) ?? 0;
@@ -308,19 +316,20 @@ export class NetRoom {
     if (!e) return;
     this.live.delete(id);
     const key = String(indexOf(id));
-    const map = this.state[e.kind] as Map<string, any>;
+    const map = this.coll(e.kind);
     const value = map.get(key);
     map.delete(key);
     this.fire(this.removeCbs, e.kind, value, key);
   }
 
-  private fire(table: Map<string, Cb[]>, coll: string, value: any, key: string) {
+  private fire(table: Map<string, Cb[]>, coll: string, value: unknown, key: string) {
     for (const fn of table.get(coll) ?? []) fn(value, key);
   }
 
-  /** Read `fields` of `view` into `obj`; returns how many changed. Listener callbacks are queued. */
-  private fill(obj: Entity, view: any, fields: Field[]): void {
+  /** Read `fields` of `view` into `obj`; returns whether any changed. Listener callbacks are queued. */
+  private fill(obj: Entity, view: any, fields: Field[]): boolean {
     const ls = this.listeners.get(obj);
+    let changed = false;
     for (const [name, wire, conv] of fields) {
       const raw = view.get(wire);
       if (raw === undefined) continue;
@@ -328,12 +337,18 @@ export class NetRoom {
       const prev = obj[name];
       if (v === prev) continue;
       obj[name] = v;
+      changed = true;
       const fns = ls?.get(name);
       if (fns?.length) this.queued.push(fns, v, prev);
     }
+    return changed;
   }
 
   private queued: any[] = [];
+  private queueChange(kind: Kind, value: unknown, key: string) {
+    const fns = this.changeCbs.get(kind);
+    if (fns?.length) this.queued.push(fns, value, key);
+  }
 
   /** One state patch: refresh every live entity, then the listeners, then the reconciler. */
   private patch() {
@@ -344,10 +359,15 @@ export class NetRoom {
     for (const [id, e] of this.live) {
       if (e.kind === "poles" || e.kind === "manholes") {
         const v = e.view.get(FIELDS[e.kind][0][1]) ?? 0;
-        if (v !== e.obj.v) { e.obj.v = v; (this.state[e.kind] as Map<string, number>).set(String(indexOf(id)), v); }
+        if (v !== e.obj.v) {
+          e.obj.v = v;
+          const key = String(indexOf(id));
+          this.coll(e.kind).set(key, v);
+          this.queueChange(e.kind, v, key);
+        }
         continue;
       }
-      this.fill(e.obj, e.view, FIELDS[e.kind]);
+      if (this.fill(e.obj, e.view, FIELDS[e.kind])) this.queueChange(e.kind, e.obj, String(indexOf(id)));
     }
     const r = this.raw.state.entity(ROUND_ID);
     if (r) { this.fill(this.state.round, r, ROUND_FIELDS); this.fill(this.state.round.zone, r, ZONE_FIELDS); }
@@ -410,6 +430,12 @@ export class NetRoom {
       for (const fn of this.leaveCbs) fn(code);
     });
   }
+}
+
+function push(table: Map<string, Cb[]>, key: string, fn: Cb) {
+  let l = table.get(key);
+  if (!l) table.set(key, (l = []));
+  l.push(fn);
 }
 
 function blank(fields: Field[]): Entity {

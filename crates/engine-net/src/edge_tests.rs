@@ -102,7 +102,7 @@ proptest! {
     #[test]
     fn prop_ws_meta_roundtrip(room in "[a-zA-Z0-9_-]{1,24}", tok in "[a-zA-Z0-9._-]{0,24}") {
         let q = format!("seatToken={tok}");
-        let expect = Some(tok.clone());
+        let expect = Some(tok);
         prop_assert_eq!(parse_ws_meta(&format!("/ws/{room}"), Some(&q)), (room.clone(), expect.clone()));
         prop_assert_eq!(parse_ws_meta(&format!("/{room}"), Some(&q)), (room, expect));
     }

@@ -10,7 +10,8 @@ mod view;
 
 pub use private::{Private, PrivateMap};
 pub use registry::{
-    SdkOnce, field_id, push_field, push_field_id, register_fields, schema_descriptor,
+    FieldMeta, SdkOnce, emit_field, emit_field_snapshot, field_id, pick_dst, push_field,
+    push_field_header, push_field_id, register_fields, register_meta, schema_descriptor,
 };
 pub use tracker::{MapTracker, StateTracker};
 pub use view::{IntoEntityId, StateView};

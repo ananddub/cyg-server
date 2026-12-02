@@ -138,7 +138,7 @@ fn truncation_anywhere_is_none_and_trailing_bytes_are_ignored() {
     for cut in 0..bytes.len() {
         assert_eq!(World::decode(&bytes[..cut]), None, "cut at {cut}");
     }
-    let mut longer = bytes.clone();
+    let mut longer = bytes;
     longer.extend_from_slice(&[9, 9, 9]);
     assert_eq!(World::decode(&longer), Some(w));
 }

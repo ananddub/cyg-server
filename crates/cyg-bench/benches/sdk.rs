@@ -213,7 +213,7 @@ fn bench_envelope(c: &mut Criterion) {
     let mut group = c.benchmark_group("engine_sdk_envelope");
     let state = vec![7u8; 512];
     let state_timed = encode_state_timed(1234, 56, &state);
-    let message = encode_message("chat", &vec![9u8; 64]);
+    let message = encode_message("chat", &[9u8; 64]);
 
     group.bench_function("encode_state_512b", |b| {
         b.iter(|| black_box(encode_state(black_box(&state))));
@@ -222,7 +222,7 @@ fn bench_envelope(c: &mut Criterion) {
         b.iter(|| black_box(encode_state_timed(1234, 56, black_box(&state))));
     });
     group.bench_function("encode_message_64b", |b| {
-        b.iter(|| black_box(encode_message("chat", black_box(&vec![9u8; 64]))));
+        b.iter(|| black_box(encode_message("chat", black_box(&[9u8; 64]))));
     });
     group.bench_function("decode_envelope_state", |b| {
         b.iter(|| black_box(decode_envelope(black_box(&state)).is_some()));

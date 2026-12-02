@@ -87,6 +87,8 @@ struct SimState {
     default_max_clients: u32,
     default_pre: Option<WasmPreInstance>,
     voice_enabled: bool,
+    /// Reused every tick so the outbound queue keeps its capacity.
+    delta_scratch: Vec<engine_wasm::OutboundDelta>,
 }
 
 impl SimState {
@@ -127,6 +129,7 @@ impl SimState {
             default_max_clients: max_clients,
             default_pre,
             voice_enabled,
+            delta_scratch: Vec::new(),
         }
     }
 
@@ -337,10 +340,11 @@ impl SimState {
     }
 
     fn send_backend(&self, ctx: &SimLoopCtx, room: &SmolStr, wr: &mut WasmRoom) {
-        let events = wr.take_backend_out();
-        if events.is_empty() {
+        // Nothing queued is the common case: do not touch (or reallocate) the queue.
+        if wr.host().backend_out.is_empty() {
             return;
         }
+        let events = wr.take_backend_out();
         let Some((instance, kind)) = self.room_instances.get(room) else {
             return;
         };
@@ -825,7 +829,8 @@ impl SimState {
                 *traps += 1;
                 warn!(room = %room_id, ?err, traps = *traps, "WASM tick error");
                 // Output of a failed tick is incomplete; discard it.
-                drop(wr.take_outbound());
+                wr.take_outbound_into(&mut self.delta_scratch);
+                self.delta_scratch.clear();
                 if *traps >= MAX_CONSECUTIVE_TRAPS {
                     crashed.push(room_id.clone());
                 }
@@ -847,10 +852,10 @@ impl SimState {
                     });
                 }
             }
-            let deltas = wr.take_outbound();
+            wr.take_outbound_into(&mut self.delta_scratch);
             dispatch_wasm_deltas(
                 &ctx.bus,
-                deltas,
+                &mut self.delta_scratch,
                 room_id,
                 self.room_peers.get(room_id),
                 &self.player_to_peer,
@@ -1016,7 +1021,7 @@ fn send_command_acks(bus: &Bus, acks: SmallVec<[(PeerId, u32); 8]>, tick: u64) {
 
 fn dispatch_wasm_deltas(
     bus: &Bus,
-    deltas: Vec<engine_wasm::OutboundDelta>,
+    deltas: &mut Vec<engine_wasm::OutboundDelta>,
     room: &SmolStr,
     peers: Option<&RoomPeers>,
     player_to_peer: &FxHashMap<i64, PeerId>,
@@ -1026,12 +1031,14 @@ fn dispatch_wasm_deltas(
         return;
     }
     let Some(peers) = peers else {
+        deltas.clear();
         return;
     };
     if peers.is_empty() {
+        deltas.clear();
         return;
     }
-    for delta in deltas {
+    for delta in deltas.drain(..) {
         let kind = if delta.reliable {
             FrameKind::Reliable
         } else {

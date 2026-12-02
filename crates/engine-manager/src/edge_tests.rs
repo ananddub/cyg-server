@@ -99,7 +99,7 @@ fn claim_ticket_is_single_use_and_keeps_reservation() {
     let reg = RoomRegistry::new(2);
     reg.create_room("a", "v", 1, false, 0).unwrap();
     let data: Arc<str> = Arc::from("{\"name\":\"x\"}");
-    let t = reg.reserve_seat_ticket_with("a", 0, 5_000, Some(data.clone())).unwrap();
+    let t = reg.reserve_seat_ticket_with("a", 0, 5_000, Some(data)).unwrap();
     assert_eq!(reg.claim_seat_ticket(&t.token, 10).unwrap(), "a");
     assert_eq!(reg.claim_seat_ticket(&t.token, 10), Err(ManagerError::InvalidSeatToken));
     // Reservation persists: room is full for walk-ins.

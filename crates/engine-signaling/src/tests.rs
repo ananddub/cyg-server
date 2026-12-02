@@ -841,12 +841,12 @@ mod prop_tests {
                     let room = format!("r{room_num}");
                     if is_reg {
                         let res = hub.register(pid.clone().into(), room.clone().into(), 8).await;
-                        if truth.contains_key(&pid) {
-                            prop_assert!(res.is_err());
-                        } else {
+                        if let std::collections::hash_map::Entry::Vacant(e) = truth.entry(pid) {
                             let rx = res.unwrap();
                             _rxs.push(rx);
-                            truth.insert(pid, room);
+                            e.insert(room);
+                        } else {
+                            prop_assert!(res.is_err());
                         }
                     } else if let Some(actual_room) = truth.get(&pid).cloned()
                         && actual_room == room

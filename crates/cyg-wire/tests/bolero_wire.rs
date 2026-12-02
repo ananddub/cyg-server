@@ -1,7 +1,6 @@
 //! Bolero targets for the wire codec: Reader on arbitrary/truncated bytes, length limits,
 //! and lossless round-trips for every scalar / text / vec type.
 
-use cyg_wire::bytes::BufMut as _;
 use cyg_wire::{named_message, Reader, Scalar, WireNum, WriteExt, Writer, COUNT_U16_MAX, STR_U8_MAX};
 
 /// One value of every wire type, written then read back.

@@ -613,7 +613,7 @@ fn live_mio_udp_3d_spatial_voice_routing() {
         .voice_cmds
         .tx
         .send(engine_bus::VoiceCommand::SetPosition {
-            peer_id: peer_a.clone(),
+            peer_id: peer_a,
             pos: [0.0, 0.0, 0.0],
         })
         .unwrap();

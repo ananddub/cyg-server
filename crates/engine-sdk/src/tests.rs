@@ -457,9 +457,9 @@ fn mock_host_exercises_all_abi_and_ctx_wrappers() {
         assert!(!h.emitted_msgs.is_empty());
         assert!(!h.synced_states.is_empty());
         assert!(!h.synced_timed.is_empty());
-        assert!(h.ops.contains(&"interest_set:1:10:20".to_string()));
-        assert!(h.ops.contains(&"interest_observe:7:10:20:150".to_string()));
-        assert!(h.ops.contains(&"interest_budget:600".to_string()));
+        assert!(h.ops.iter().any(|i: &String| i == "interest_set:1:10:20"));
+        assert!(h.ops.iter().any(|i: &String| i == "interest_observe:7:10:20:150"));
+        assert!(h.ops.iter().any(|i: &String| i == "interest_budget:600"));
         assert!(h.ops.len() >= 18);
     });
 }

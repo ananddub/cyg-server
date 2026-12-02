@@ -116,8 +116,8 @@ globalThis.WebSocket = class extends NativeWebSocket {
 export const lastSocket = () => [...sockets].reverse().find((s) => s.readyState <= 1);
 
 /** Join the `town` room as `name` through the client's adapter. */
-export async function join(base, name, look = 0) {
-  return NetRoom.connect(base, { name, look });
+export async function join(base, name, look = 0, opts = {}) {
+  return NetRoom.connect(base, { name, look, ...opts });
 }
 
 export const city = JSON.parse(readFileSync(pjoin(exampleDir, "src/sim/data/city.json"), "utf8"));

@@ -429,7 +429,7 @@ fn diving_climbing_and_scurrying_make_noise_for_those_nearby_only() {
     let mut r = Rig::warmup();
     r.join(1);
     r.join(2);
-    let m = r.room.town.sewer.manholes[0].clone();
+    let m = r.room.town.sewer.manholes[0];
     r.place(1, m.x + 5.0, m.z);
     r.place(2, m.x, m.z + 4.0);
     r.tick(1);
@@ -452,7 +452,7 @@ fn a_stink_bomb_gasses_out_whoever_is_under_a_nearby_manhole() {
     let mut r = Rig::warmup();
     r.join(1);
     r.join(2);
-    let m = r.room.town.sewer.manholes[3].clone();
+    let m = r.room.town.sewer.manholes[3];
     r.place(1, m.x + 20.0, m.z);
     {
         let p = r.room.players.get_mut(&2).unwrap();
@@ -501,7 +501,7 @@ fn a_breathless_raccoon_down_there_coughs_through_its_manhole() {
     let mut r = Rig::warmup();
     r.join(1);
     r.join(2);
-    let m = r.room.town.sewer.manholes[2].clone();
+    let m = r.room.town.sewer.manholes[2];
     r.place(1, m.x + 5.0, m.z);
     r.tick(1);
     {

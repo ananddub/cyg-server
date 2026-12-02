@@ -148,14 +148,66 @@ fn describe(fields: &[Option<(&'static str, u8)>; 256], count: usize) -> String 
     out
 }
 
-/// Append one field upsert operation using a pre-resolved wire ID (zero lock overhead).
+/// One synced field in a `#[derive(StateSync)]` const table: drives `descriptor()`, id
+/// registration and the TypeScript definition from a single source.
+#[derive(Clone, Copy, Debug)]
+pub struct FieldMeta {
+    pub name: &'static str,
+    pub kind: u8,
+    pub reliable: bool,
+}
+
+/// [`register_fields`] over a const [`FieldMeta`] table (non-generic over the field types).
+pub fn register_meta<const N: usize>(meta: &[FieldMeta; N]) -> [u8; N] {
+    let mut entries = [("", 0u8); N];
+    let mut i = 0;
+    while i < N {
+        entries[i] = (meta[i].name, meta[i].kind);
+        i += 1;
+    }
+    register_fields(entries)
+}
+
+/// Reliable / unreliable destination selection, shared by every field (non-generic).
 #[inline]
-pub fn push_field_id<V: SyncField>(buf: &mut Vec<u8>, entity_id: i32, id: u8, val: &V) {
+pub fn pick_dst<'a>(reliable: bool, rel: &'a mut Vec<u8>, unrel: &'a mut Vec<u8>) -> &'a mut Vec<u8> {
+    if reliable { rel } else { unrel }
+}
+
+/// The `op, entity, id, kind` header of an upsert (non-generic: one copy for all field types).
+#[inline]
+pub fn push_field_header(buf: &mut Vec<u8>, entity_id: i32, id: u8, kind: u8) {
     buf.push(OP_UPSERT);
     buf.put_i32_le(entity_id);
     buf.push(id);
-    buf.push(V::KIND);
+    buf.push(kind);
+}
+
+/// Append one field upsert operation using a pre-resolved wire ID (zero lock overhead).
+#[inline]
+pub fn push_field_id<V: SyncField>(buf: &mut Vec<u8>, entity_id: i32, id: u8, val: &V) {
+    push_field_header(buf, entity_id, id, V::KIND);
     val.encode_value(buf);
+}
+
+/// Upsert `val` (plus its nested snapshot) into the reliable or unreliable buffer.
+#[inline]
+pub fn emit_field<V: SyncField>(
+    rel: &mut Vec<u8>,
+    unrel: &mut Vec<u8>,
+    reliable: bool,
+    entity_id: i32,
+    id: u8,
+    val: &V,
+) {
+    emit_field_snapshot(pick_dst(reliable, rel, unrel), entity_id, id, val);
+}
+
+/// Upsert `val` plus its nested snapshot into `buf`.
+#[inline]
+pub fn emit_field_snapshot<V: SyncField>(buf: &mut Vec<u8>, entity_id: i32, id: u8, val: &V) {
+    push_field_id(buf, entity_id, id, val);
+    val.encode_children_snapshot(buf);
 }
 
 /// Append one field upsert operation.

@@ -479,7 +479,7 @@ fn webrtc_offer_cannot_take_over_another_transport_peer() {
         offer.to_sdp_string()
     };
     tx.send(WebRtcControl::Offer {
-        peer_id: udp_id.clone(),
+        peer_id: udp_id,
         sdp: offer,
         address: None,
         reply,

@@ -517,7 +517,7 @@ fn run(cfg: &Chaos) -> Report {
         sim.host("srv", move || server_main(cfg.clone(), report.clone(), outbox.clone()));
     }
     {
-        let outbox = outbox.clone();
+        let outbox = outbox;
         sim.host("rel", move || reliable_main(outbox.clone()));
     }
     {

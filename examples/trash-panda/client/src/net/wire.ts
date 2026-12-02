@@ -27,7 +27,11 @@ export type Field = readonly [client: string, wire: string, conv?: Conv];
 const CONV: Record<string, Conv> = {
   look: "u", paint: "u", aoi: "id", owner: "id", carrier: "id", killedBy: "id", winner: "id", driver: "drv",
 };
-const withConv = (fs: GenField[]): Field[] => fs.map(([name, wire, conv]) => [name, wire, CONV[name] ?? conv]);
+const withConv = (fs: GenField[]): Field[] =>
+  fs.map((f) => {
+    const [name, wire, conv] = typeof f === "string" ? [f, f, undefined] : f; // a plain string: client name == wire name
+    return [name, wire, CONV[name] ?? conv];
+  });
 
 /** The round entity also carries the fumes' circle (`zx0`…`zstage`): the game keeps those in `round.zone`. */
 const ZONE_RENAMES: Record<string, string> = { zx0: "x0", zz0: "z0", zr0: "r0", zx1: "x1", zz1: "z1", zr1: "r1", zstage: "stage" };

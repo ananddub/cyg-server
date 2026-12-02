@@ -36,6 +36,8 @@ pub struct CliSection {
     pub ts_server: Option<String>,
     pub ts_client: Option<String>,
     pub ts_input: Option<String>,
+    /// The join options struct (`#[derive(CygOptions)]`): types `connect<Room>Room(url, { options })`.
+    pub ts_options: Option<String>,
     /// `"kind=rust::Path"` per synced entity kind, in id-block order.
     #[serde(default)]
     pub ts_entities: Vec<String>,
@@ -201,6 +203,7 @@ impl Project {
             server: self.cli.ts_server.clone(),
             client: self.cli.ts_client.clone(),
             input: self.cli.ts_input.clone(),
+            options: self.cli.ts_options.clone(),
             entities: crate::tsgen::parse_pairs(&self.cli.ts_entities, "ts_entities")?,
             singletons: crate::tsgen::parse_pairs(&self.cli.ts_singletons, "ts_singletons")?,
         };

@@ -597,7 +597,7 @@ fn snapshot_fetch_from_many_threads_each_gets_own_reply() {
                 let req = b.fetches.rx.recv().unwrap();
                 let seq: i64 = req.room.trim_start_matches('r').parse().unwrap();
                 let _ = req.reply.send(Some(RoomSnapshot {
-                    room: req.room.clone(), backend: "w".into(), seq, bytes: vec![],
+                    room: req.room, backend: "w".into(), seq, bytes: vec![],
                 }));
             }
         })

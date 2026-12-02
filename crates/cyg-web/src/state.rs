@@ -110,7 +110,7 @@ impl WasmStep {
             .and_then(|v| v.dyn_into::<js_sys::Function>())
         {
             let packed = fields_fn.call0(&JsValue::NULL)?;
-            if let Ok(bi) = packed.clone().dyn_into::<js_sys::BigInt>() {
+            if let Ok(bi) = packed.dyn_into::<js_sys::BigInt>() {
                 let val = u64::try_from(bi).unwrap_or(0);
                 ptr = (val & 0xffff_ffff) as u32;
                 len = ((val >> 32) & 0xffff_ffff) as u32;

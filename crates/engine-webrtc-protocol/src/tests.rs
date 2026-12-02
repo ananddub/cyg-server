@@ -143,7 +143,7 @@ fn bug3_decode_frame_on_unaligned_slice_does_not_panic() {
 #[test]
 fn bug3_ack_frame_from_bytes_on_unaligned_slice_does_not_panic() {
     let ack = AckFrame::new(1, 100, 0xABCD);
-    let mut buf = vec![0u8; 1 + AckFrame::SIZE];
+    let mut buf = [0u8; 1 + AckFrame::SIZE];
     buf[1..1 + AckFrame::SIZE].copy_from_slice(ack.as_bytes());
     let decoded = AckFrame::from_bytes(&buf[1..1 + AckFrame::SIZE])
         .expect("BUG-3: AckFrame::from_bytes on unaligned slice must not panic");
@@ -153,7 +153,7 @@ fn bug3_ack_frame_from_bytes_on_unaligned_slice_does_not_panic() {
 #[test]
 fn bug3_checksum_frame_from_bytes_on_unaligned_slice_does_not_panic() {
     let csum = ChecksumFrame::new(999, 0xDEAD_BEEF_CAFE_1234);
-    let mut buf = vec![0u8; 1 + ChecksumFrame::SIZE];
+    let mut buf = [0u8; 1 + ChecksumFrame::SIZE];
     buf[1..1 + ChecksumFrame::SIZE].copy_from_slice(csum.as_bytes());
     let decoded = ChecksumFrame::from_bytes(&buf[1..1 + ChecksumFrame::SIZE])
         .expect("BUG-3: ChecksumFrame::from_bytes on unaligned slice must not panic");

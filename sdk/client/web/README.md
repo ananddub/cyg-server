@@ -11,8 +11,10 @@ import { PoseSmoother } from "@cyg/client/smooth";
 | export | what |
 |---|---|
 | `@cyg/client` | `pkg/cyg_web.js` (wasm-bindgen `Client`, `Room`, `Prediction`…) with `pkg/cyg_web.d.ts` |
-| `@cyg/client/smooth` | `PoseSmoother`, `FOLLOW_MS`, `OFFSET_MS`, `wrapPi`: the critically-damped follower (short-way angles, never under the floor channel, teleport / frame-change snaps, eased server correction, `smooth: false`) |
+| `@cyg/client/smooth` | `PoseSmoother<F>` (generic over the channel names: with `F = NumKeys<Entity>` a typo like `display("yaww")` does not compile), `NumKeys<E>`, `FOLLOW_MS`, `OFFSET_MS`, `wrapPi`: the critically-damped follower (short-way angles, never under the floor channel, teleport / frame-change snaps, eased server correction, `smooth: false`; `pose(state, out)` reads the whole drawn pose into a reused object in one call) |
 | `@cyg/client/cyg_web_bg.wasm` | the wasm binary, for bundlers / Node that load it explicitly (`init({ module_or_path })`) |
+
+`room.schemaHashes` (`{ msg?, server?, input? }`, FNV-1a 64 hex of the schema JSON the server announced) is what a generated `cyg.gen.ts` compares with its `SCHEMA_HASHES` on join ("Schema mismatch — run cyg build"); the generated `TownRoom` wraps the raw `Room` (see `crates/cyg/README.md`), game code does not touch it.
 
 `room.predictWasm(entityId, "game.predict.wasm", { world })` needs no field list when the Rust state derives `PredictState`:
 the module exports its field names and its `#[predict(angle)]` facings, and `Prediction.fields` lists them.

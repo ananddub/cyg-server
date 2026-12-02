@@ -108,3 +108,31 @@ describe("PoseSmoother", () => {
     assert.ok(Math.abs(s.prev.x - 2.8) < 1e-9, "a step leaves prev to `commit`");
   });
 });
+
+describe("PoseSmoother.pose", () => {
+  test("reads the whole pose in one call, equal to display() per channel, into a reused object", () => {
+    for (const smooth of [true, false]) {
+      const s = new PoseSmoother({ channels: ["x", "y", "yaw"], angles: ["yaw"], smooth });
+      const out = {};
+      for (let i = 0; i < 20; i++) {
+        const state = { x: i * 0.2, y: 1 + (i % 3) * 0.1, yaw: Math.PI - 0.05 + i * 0.01 };
+        const before = s.cur;
+        s.rebuild(state, false);
+        s.commit({ ...before });
+        s.setAlpha(0.5);
+        s.decay(16);
+        const got = s.pose(state, out);
+        assert.equal(got, out, "reuses the caller's object");
+        for (const k of ["x", "y", "yaw"]) assert.equal(got[k], s.display(k, state[k]), `${k} @${i} smooth=${smooth}`);
+      }
+    }
+  });
+
+  test("channels that are not smoothed come back raw, and `fields` limits what is read", () => {
+    const s = new PoseSmoother({ channels: ["x"], frame: ["mode"] });
+    s.rebuild({ x: 1, mode: 2, other: 7 }, false);
+    const out = s.pose({ x: 1, mode: 2, other: 7 }, {}, ["x", "other"]);
+    assert.deepEqual(Object.keys(out), ["x", "other"]);
+    assert.equal(out.other, 7);
+  });
+});

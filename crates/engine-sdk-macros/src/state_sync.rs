@@ -100,11 +100,11 @@ fn parse_struct_opts(attrs: &[Attribute]) -> Result<StructSyncOpts, Error> {
                 TokenTree::Punct(p) if p.as_char() == ',' => {
                     i += 1;
                 }
-                TokenTree::Ident(ident) if ident.to_string() == "view_entity" => {
+                TokenTree::Ident(ident) if ident == "view_entity" => {
                     opts.entity_secret = true;
                     i += 1;
                 }
-                TokenTree::Ident(ident) if ident.to_string() == "default" => {
+                TokenTree::Ident(ident) if ident == "default" => {
                     let eq = matches!(tokens.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '=');
                     let val = match tokens.get(i + 2) {
                         Some(TokenTree::Literal(l)) => l.to_string(),
@@ -158,15 +158,15 @@ fn parse_field_opts(attrs: &[Attribute], default_reliable: bool) -> Result<Field
                 TokenTree::Punct(p) if p.as_char() == ',' => {
                     i += 1;
                 }
-                TokenTree::Ident(ident) if ident.to_string() == "unreliable" => {
+                TokenTree::Ident(ident) if ident == "unreliable" => {
                     opts.reliable = false;
                     i += 1;
                 }
-                TokenTree::Ident(ident) if ident.to_string() == "reliable" => {
+                TokenTree::Ident(ident) if ident == "reliable" => {
                     opts.reliable = true;
                     i += 1;
                 }
-                TokenTree::Ident(ident) if ident.to_string() == "view" => {
+                TokenTree::Ident(ident) if ident == "view" => {
                     if matches!(tokens.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '=')
                     {
                         let Some(TokenTree::Literal(lit)) = tokens.get(i + 2) else {
@@ -238,7 +238,8 @@ pub fn expand(input: TokenStream) -> TokenStream {
 
     let mut desc_entries = Vec::with_capacity(field_count);
     let mut reg_children = Vec::with_capacity(field_count);
-    let mut id_entries = Vec::with_capacity(field_count);
+    let mut meta_entries = Vec::with_capacity(field_count);
+    let mut guards = Vec::with_capacity(field_count);
     let mut diff_arms = Vec::with_capacity(field_count);
     let mut snap_arms = Vec::with_capacity(field_count);
     let mut priv_diff_arms = Vec::with_capacity(field_count);
@@ -286,12 +287,20 @@ pub fn expand(input: TokenStream) -> TokenStream {
             view_getters.push(getter);
         }
 
+        let is_private = cyg_macro_support::type_key(&ty_tokens).starts_with("Private<")
+            || cyg_macro_support::type_key(&ty_tokens).contains("::Private<");
+        // The public/private split happens here, at expansion time; this guards aliases.
+        guards.push(if is_private {
+            quote! { const _: () = assert!(<#ty as engine_sdk::state::SyncField>::IS_PRIVATE, "`Private<T>` field type must be spelled `Private<..>` directly"); }
+        } else {
+            quote! { const _: () = assert!(!<#ty as engine_sdk::state::SyncField>::IS_PRIVATE, "`Private<T>` field type must be spelled `Private<..>` directly"); }
+        });
         desc_entries.push(quote! { (#name_str, #reliable) });
+        meta_entries.push(quote! {
+            engine_sdk::state::FieldMeta { name: #name_str, kind: <#ty as engine_sdk::state::SyncField>::KIND, reliable: #reliable }
+        });
         reg_children.push(quote! {
             <#ty as SyncField>::register_children();
-        });
-        id_entries.push(quote! {
-            (#name_str, <#ty as engine_sdk::state::SyncField>::KIND)
         });
 
         if let Some(tag) = opts.view_tag {
@@ -304,54 +313,41 @@ pub fn expand(input: TokenStream) -> TokenStream {
             });
             view_diff_arms.push(quote! {
                 if (tag_mask & #bit) != 0 && !SyncField::field_eq(&self.#ident, &prev.#ident) {
-                    let dst = if #reliable { &mut *rel } else { &mut *unrel };
-                    engine_sdk::state::push_field_id(dst, entity_id, ids[#idx], &self.#ident);
-                    SyncField::encode_children_snapshot(&self.#ident, dst);
+                    engine_sdk::state::emit_field(rel, unrel, #reliable, entity_id, ids[#idx], &self.#ident);
                 }
             });
             view_snap_arms.push(quote! {
                 if (tag_mask & #bit) != 0 {
-                    engine_sdk::state::push_field_id(buf, entity_id, ids[#idx], &self.#ident);
-                    SyncField::encode_children_snapshot(&self.#ident, buf);
+                    engine_sdk::state::emit_field_snapshot(buf, entity_id, ids[#idx], &self.#ident);
                 }
+            });
+        } else if is_private {
+            priv_diff_arms.push(quote! {
+                changed |= SyncField::sync_private(
+                    &self.#ident,
+                    entity_id,
+                    ids[#idx],
+                    #reliable,
+                    force,
+                    &mut prev.#ident,
+                    scratch,
+                    net,
+                );
+            });
+            priv_snap_arms.push(quote! {
+                SyncField::snapshot_private(&self.#ident, entity_id, ids[#idx], pid, buf);
             });
         } else {
             diff_arms.push(quote! {
-                if !<#ty as SyncField>::IS_PRIVATE {
-                    if !SyncField::field_eq(&self.#ident, &prev.#ident) {
-                        let dst = if #reliable { &mut *rel } else { &mut *unrel };
-                        engine_sdk::state::push_field_id(dst, entity_id, ids[#idx], &self.#ident);
-                        SyncField::encode_children_snapshot(&self.#ident, dst);
-                        prev.#ident.clone_from(&self.#ident);
-                    } else {
-                        SyncField::diff_children(&self.#ident, &mut prev.#ident, rel, unrel);
-                    }
+                if !SyncField::field_eq(&self.#ident, &prev.#ident) {
+                    engine_sdk::state::emit_field(rel, unrel, #reliable, entity_id, ids[#idx], &self.#ident);
+                    prev.#ident.clone_from(&self.#ident);
+                } else {
+                    SyncField::diff_children(&self.#ident, &mut prev.#ident, rel, unrel);
                 }
             });
             snap_arms.push(quote! {
-                if !<#ty as SyncField>::IS_PRIVATE {
-                    engine_sdk::state::push_field_id(buf, entity_id, ids[#idx], &self.#ident);
-                    SyncField::encode_children_snapshot(&self.#ident, buf);
-                }
-            });
-            priv_diff_arms.push(quote! {
-                if <#ty as SyncField>::IS_PRIVATE {
-                    changed |= SyncField::sync_private(
-                        &self.#ident,
-                        entity_id,
-                        ids[#idx],
-                        #reliable,
-                        force,
-                        &mut prev.#ident,
-                        scratch,
-                        net,
-                    );
-                }
-            });
-            priv_snap_arms.push(quote! {
-                if <#ty as SyncField>::IS_PRIVATE {
-                    SyncField::snapshot_private(&self.#ident, entity_id, ids[#idx], pid, buf);
-                }
+                engine_sdk::state::emit_field_snapshot(buf, entity_id, ids[#idx], &self.#ident);
             });
         }
     }
@@ -399,13 +395,20 @@ pub fn expand(input: TokenStream) -> TokenStream {
     );
 
     quote! {
+        #(#guards)*
+
         impl #name {
+            /// Name, wire kind and channel of every synced field: the single source of
+            /// `descriptor()`, id registration and the TypeScript definition.
+            const __CYG_FIELDS: [engine_sdk::state::FieldMeta; #field_count] = [ #(#meta_entries),* ];
+            const __CYG_DESC: [(&'static str, bool); #field_count] = [ #(#desc_entries),* ];
+
             #[inline]
             fn __cyg_field_ids() -> &'static [u8; #field_count] {
                 static FIELD_IDS: engine_sdk::state::SdkOnce<[u8; #field_count]> =
                     engine_sdk::state::SdkOnce::new();
                 FIELD_IDS.get_or_init(|| {
-                    engine_sdk::state::register_fields([ #(#id_entries),* ])
+                    engine_sdk::state::register_meta(&Self::__CYG_FIELDS)
                 })
             }
         }
@@ -414,7 +417,7 @@ pub fn expand(input: TokenStream) -> TokenStream {
             const ENTITY_SECRET: bool = #entity_secret;
 
             fn descriptor() -> &'static [(&'static str, bool)] {
-                &[ #(#desc_entries),* ]
+                &Self::__CYG_DESC
             }
 
             fn ts_definition() -> &'static str {

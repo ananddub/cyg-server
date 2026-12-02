@@ -4,6 +4,7 @@ mod auto_sync;
 mod cyg_backend;
 mod cyg_input;
 mod cyg_message;
+mod cyg_options;
 mod enum_codec;
 mod game_room;
 mod state_sync;
@@ -33,6 +34,12 @@ pub fn derive_cyg_message(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(CygInput)]
 pub fn derive_cyg_input(input: TokenStream) -> TokenStream {
     cyg_input::expand(input.into()).into()
+}
+
+/// Derive `engine_sdk::CygOptions` on a join-options struct: its TypeScript interface for `cyg.gen.ts`.
+#[proc_macro_derive(CygOptions)]
+pub fn derive_cyg_options(input: TokenStream) -> TokenStream {
+    cyg_options::expand(input.into()).into()
 }
 
 /// Derive `engine_sdk::CygBackend` on an enum for two-way backend WebSocket events.

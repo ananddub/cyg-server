@@ -20,8 +20,8 @@ describe("train collision probe", () => {
     srv = await startServer({ wasm });
     // Create the room after the server clock has advanced.
     await sleep(Number(process.env.PREWAIT ?? 3000));
-    A = await join(srv.base, "Ann");
-    B = await join(srv.base, "Ben");
+    A = await join(srv.base, "Ann", 0, { checkSchema: false });
+    B = await join(srv.base, "Ben", 0, { checkSchema: false });
     await until("live", () => A.state.round.phase === Phase.Live && B.state.round.phase === Phase.Live, 15000);
   });
   after(async () => {

@@ -348,7 +348,7 @@ mod prop_tests {
         ) {
             let input_msg = WireMessage::Input {
                 seq: seq as u32,
-                payload: payload.clone(),
+                payload: payload,
             };
             prop_assert_eq!(decode_wire(&encode_wire(&input_msg)).unwrap(), input_msg);
 
@@ -841,7 +841,7 @@ fn priority_accumulator_prevents_entity_starvation_over_time() {
     let mut budgeter = BandwidthBudgeter::new(config);
     let mut acc = PriorityAccumulator::new();
 
-    let entities = vec![1, 2, 3, 4]; // 1 = red, 2,3,4 = white
+    let entities = [1, 2, 3, 4]; // 1 = red, 2,3,4 = white
     let mut sent_counts = FxHashMap::default();
 
     // Run simulation for 25 ticks

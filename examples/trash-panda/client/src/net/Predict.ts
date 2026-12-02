@@ -15,10 +15,13 @@
  * Plain TypeScript with no DOM; the step is the wasm the game hands in.
  */
 import { smoothStamp } from "../shared/train.js";
-import { PoseSmoother, OFFSET_MS, type PoseSmootherOptions } from "../../../../../sdk/client/web/smooth.js";
+import { PoseSmoother, OFFSET_MS, type NumKeys, type PoseSmootherOptions } from "../../../../../sdk/client/web/smooth.js";
 import { camel } from "./PredictWasm.ts";
 import { INTERP_DELAY_MS, type InputHandle, type NetRoom } from "./CygNet.ts";
 import type { GameState, PlayerInput } from "../shared/schema.ts";
+import type { Kind } from "./cyg.gen.ts";
+
+export type { NumKeys };
 
 type Key = string | number;
 
@@ -34,7 +37,7 @@ export interface EventOptions<T> {
   /** The server did it though we never predicted it (`confirmOn` only). */
   onUnpredicted?: (key: Key) => void;
   /** Settle by state: an entry of `collection` whose `field` is `equals`. */
-  confirmOn?: { collection: keyof GameState; field: string; equals: unknown };
+  confirmOn?: { collection: Kind; field: string; equals: unknown };
 }
 
 export class EventChannel<T> {
@@ -124,12 +127,12 @@ export interface SpawnEntry<L, S, D> {
 }
 export interface SpawnHandle<L, D> { local: L; data: D; cancel(): void }
 
-export class Spawns<S, L extends object, D> {
+export class Spawns<S extends object, L extends object, D> {
   private readonly list = new Map<number, SpawnEntry<L, S, D>>();
   private nextId = 1;
   private readonly net: NetRoom;
   private readonly opts: SpawnOptions<L, D>;
-  constructor(net: NetRoom, collection: keyof GameState, opts: SpawnOptions<L, D>) {
+  constructor(net: NetRoom, collection: Kind, opts: SpawnOptions<L, D>) {
     this.net = net;
     this.opts = opts;
     net.cb.onAdd(collection, (g: any) => this.serverAdded(g));
@@ -149,8 +152,8 @@ export class Spawns<S, L extends object, D> {
   }
 
   /** Where entry `e` is, `field` of it (the server's, reckoned to its present; else the predicted one). */
-  value(e: SpawnEntry<L, S, D>, field: string): number {
-    if (e.server) return this.net.reckonAt(e.server as object, field, this.net.clock.serverNow()) ?? (e.server as any)[field];
+  value(e: SpawnEntry<L, S, D>, field: NumKeys<S>): number {
+    if (e.server) return this.net.reckonAt(e.server as object & S, field, this.net.clock.serverNow()) ?? (e.server as any)[field];
     return (e.local as any)?.[field] ?? 0;
   }
 
@@ -220,13 +223,14 @@ export interface ReconcilerOptions<S, I> {
   /** How long the visible difference of a correction takes to ease away, ms. */
   smoothMs?: number;
   /** The drawn pose: which channels are smoothed, which are facings, what snaps the follower (see `PoseSmoother`). */
-  pose?: Partial<PoseSmootherOptions>;
+  pose?: Partial<PoseSmootherOptions<NumKeys<S>>>;
   /** `false`: draw the plain extrapolated prediction, no follower. */
   smooth?: boolean;
   warnOnDivergence?: number;
 }
 
-const DEFAULT_POSE: PoseSmootherOptions = { channels: ["x", "y", "z", "yaw"], angles: ["yaw"] };
+/** (the channel names are checked against the entity where the reconciler is created: `NumKeys<S>`) */
+const DEFAULT_POSE: PoseSmootherOptions<any> = { channels: ["x", "y", "z", "yaw"], angles: ["yaw"] };
 
 /**
  * Our player predicted with the Rust step in WASM (`room.predictWasm`): each sent `Cmd::Frame` is
@@ -250,7 +254,7 @@ export class Reconciler<S extends object, I> {
   private readonly self: S;
   private readonly opts: ReconcilerOptions<S, I>;
   /** The drawn pose: prev/cur samples, owed offset and the follower. */
-  readonly pose: PoseSmoother;
+  readonly pose: PoseSmoother<NumKeys<S>>;
   /** The game's field names in slot order, and where the position channels sit in them. */
   private names: string[] = [];
   private posIdx: number[] = [];
@@ -260,7 +264,7 @@ export class Reconciler<S extends object, I> {
     this.net = net;
     this.self = self;
     this.opts = opts;
-    this.pose = new PoseSmoother({
+    this.pose = new PoseSmoother<NumKeys<S>>({
       ...DEFAULT_POSE,
       ...opts.pose,
       offsetMs: opts.smoothMs ?? OFFSET_MS,
@@ -381,8 +385,16 @@ export class Reconciler<S extends object, I> {
    * (`FOLLOW_MS`); y never goes under the raw floor, facings take the short way across the seam, a
    * mode/veh change or a teleport-sized step snaps. See `PoseSmoother`.
    */
-  display(field: string): number {
-    return this.pose.display(field, (this.state as any)[field] as number);
+  display(field: NumKeys<S>): number {
+    return this.pose.display(field, this.state[field] as number);
+  }
+
+  /**
+   * The whole drawn pose of `fields` into `out` in one pass (one follower advance, no per-field
+   * lookups): `out[f] === display(f)`. Reuse `out` across frames to allocate nothing.
+   */
+  displayPose<O extends Partial<Record<NumKeys<S>, number>>>(fields: readonly NumKeys<S>[], out: O): O {
+    return this.pose.pose(this.state, out, fields) as O;
   }
 
   /** Commands the server hasn't acknowledged yet. */
@@ -426,18 +438,33 @@ export class Predict {
   }
 
   /** `entity.field` as drawn: the reconciler's for our own player, else sampled at the render time. */
-  value(entity: any, field: string): number {
-    if (this.recon && entity === (this.recon as any).selfRef) return this.recon.display(field);
+  value<E extends object>(entity: E, field: NumKeys<E>): number {
+    if (this.recon && entity === (this.recon as any).selfRef) return this.recon.display(field as never);
     const v = this.net.sampleAt(entity, field, this.frameTime, this.smooth);
-    return v === undefined ? entity[field] : v;
+    return v === undefined ? (entity as any)[field] : v;
+  }
+
+  /**
+   * `fields` of `entity` as drawn, into `out`: the whole pose in one call (`value()` for each field, with
+   * our own player's read in one pass off the reconciler). Reuse `out` per frame to allocate nothing.
+   */
+  pose<E extends object, O extends Partial<Record<NumKeys<E>, number>>>(entity: E, fields: readonly NumKeys<E>[], out: O): O {
+    if (this.recon && entity === (this.recon as any).selfRef) return this.recon.displayPose(fields as never, out as never) as O;
+    const time = this.frameTime, smooth = this.smooth;
+    for (let i = 0; i < fields.length; i++) {
+      const f = fields[i];
+      const v = this.net.sampleAt(entity, f, time, smooth);
+      (out as any)[f] = v === undefined ? entity[f] : v;
+    }
+    return out;
   }
 
   /** Fix the render time (server ms) every `value()` of this frame samples at; `undefined` reads the clock per call. */
   setFrameTime(t: number | undefined) { this.frameTime = t; }
 
   /** Pose of `entity` at server time `time`: sampled inside its history, dead-reckoned past it. */
-  readAt<O extends Record<string, number>>(entity: any, fields: readonly string[], time: number, out: O): O {
-    for (const f of fields) (out as any)[f] = this.net.reckonAt(entity, f, time) ?? entity[f];
+  readAt<E extends object, O extends Partial<Record<NumKeys<E>, number>>>(entity: E, fields: readonly NumKeys<E>[], time: number, out: O): O {
+    for (const f of fields) (out as any)[f] = this.net.reckonAt(entity, f, time) ?? (entity as any)[f];
     return out;
   }
 
@@ -465,7 +492,7 @@ export class Predict {
     return c;
   }
 
-  spawns<_K extends string, L extends object, D>(collection: keyof GameState, opts: SpawnOptions<L, D>): Spawns<any, L, D> {
+  spawns<K extends Kind, L extends object, D>(collection: K, opts: SpawnOptions<L, D>): Spawns<Extract<GameState[K] extends Map<string, infer V> ? V : never, object>, L, D> {
     const s = new Spawns<any, L, D>(this.net, collection, opts);
     this.spawnLists.push(s);
     return s;

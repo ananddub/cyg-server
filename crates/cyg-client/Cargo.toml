@@ -17,7 +17,6 @@ tls = ["ws", "dep:rustls", "dep:webpki-roots"]
 
 [dependencies]
 bitflags = "2"
-bytemuck.workspace = true
 bytes.workspace = true
 cyg-wire = { path = "../cyg-wire" }
 engine-webrtc-protocol = { path = "../engine-webrtc-protocol", default-features = false }

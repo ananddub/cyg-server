@@ -83,10 +83,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio = { version = "1", features = ["full"] }
 engine-server = { path = "crates/engine-server" }
-engine-core = { path = "crates/engine-core" }
-engine-bus = { path = "crates/engine-bus" }
 engine-config = { path = "crates/engine-config" }
-engine-manager = { path = "crates/engine-manager" }
 
 [dev-dependencies]
 tempfile = "3"
@@ -96,3 +93,17 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+# Faster dev builds: keep line tables for backtraces, optimise deps lightly, skip their debuginfo.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+
+# Quicker "release-like" builds for CI / benchmarking: thin LTO + parallel codegen.
+[profile.release-fast]
+inherits = "release"
+lto = "thin"
+codegen-units = 16

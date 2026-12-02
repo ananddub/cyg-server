@@ -2,6 +2,65 @@
 
 Authoritative, single-binary multiplayer game server & shared client SDK written in Rust + Core WebAssembly.
 
+## Quickstart
+
+```sh
+# 1. install the CLI (from a checkout of this repo)
+cargo install --path crates/cyg
+
+# 2. scaffold a synced room + typed browser client (add `--template predict` for client-side prediction)
+cyg new my-game
+cd my-game
+
+# 3. run the server, rebuild the wasm and regenerate the typed client on every change
+cyg dev
+```
+
+`cyg new` writes one Rust crate (`src/lib.rs`), a `cyg.toml` and a Vite client in `client/`. The room is an
+`impl` block with hook attributes, and the join options are a struct with `#[derive(CygOptions)]`:
+
+```rust
+use engine_sdk::{self as cyg, AutoSync, Client, CygOptions, Deserialize, MapTracker, StateSync};
+
+#[derive(Default, Deserialize, CygOptions)]
+#[serde(crate = "engine_sdk::serde")]
+pub struct Options { #[serde(default)] pub name: String }   // join options → `{ name?: string }`
+
+#[derive(Default, Clone, PartialEq, StateSync)]
+pub struct PlayerSt { pub x: f32, pub z: f32 }
+
+#[derive(Default, AutoSync)]
+pub struct MainRoom {
+    #[sync]
+    players: MapTracker<PlayerSt>,
+}
+
+#[cyg::room(max_clients = 16)]
+impl MainRoom {
+    #[on_join]
+    fn joined(&mut self, client: Client, _options: Options) {
+        self.players.insert(client.id(), PlayerSt::default());
+    }
+
+    #[on_leave]
+    fn left(&mut self, client: Client) { self.players.remove(client.id()); }
+}
+```
+
+`cyg dev` / `cyg build` turn the room's Rust types into `client/src/cyg.gen.ts` (entity types, `room.input.*`,
+`room.msg.*`, `room.onMessage`, `connect<Room>Room(url, { options })`), so the browser side is typed end to end:
+
+```ts
+import { connectMainRoom } from "./cyg.gen";   // `connect<Room>Room`, named after `ts_room` in `cyg.toml`
+
+const room = await connectMainRoom("http://localhost:3000", { options: { name: "Rocky" } });
+room.input.Move(100, 0);   // typed `CygInput` variants (a `--template predict` project)
+```
+
+The runtime that `cyg.gen.ts` wraps ships as `@cyg/client` (`sdk/client/web`; join, state sync, prediction,
+reconciliation, smoothing). See [`crates/cyg/README.md`](crates/cyg/README.md) for `cyg.toml` and the generated
+file, and `examples/trash-panda` for a full game. Licensed under [MIT](LICENSE).
+
 ## Four transports, one API
 
 One `connect("cyg://host/room?via=...")` call; the room and client code never change.
@@ -408,7 +467,7 @@ impl ArenaRoom {
 
 - **Code-defined matchmaking (`#[game_room]`):** `filter_by`, `sort_by`, and `max_clients` are exported directly from the WASM module and merged by `engine-server` without duplicating them in `config.toml` (`config.toml` remains an optional override).
 - **Runtime room controls (`RoomContext`):** `ctx.set_metadata(...)`, `ctx.set_metadata_typed(&val)`, `ctx.set_private(bool)`, `ctx.set_unlisted(bool)`, `ctx.lock()`, `ctx.unlock()`, `ctx.set_max_clients(n)`.
-- **TypeScript codegen:** `engine_sdk::write_dts::<ServerEvent, PlayerInput>(path)` generates `.d.ts` definitions for client events and inputs. `cyg build` / `cyg dev` go further: with `[cli] ts_out = "client/src/net/cyg.gen.ts"` in `cyg.toml` they emit a whole typed client from the compiled room's schemas: entity interfaces and wire→client field tables, the `ServerMsg` union with `room.onMessage(tag, handler)`, typed `room.input.<Variant>(…)` / `room.msg.<Variant>(…)` and `connect<Room>Room(url, opts)`. See [`crates/cyg/README.md`](crates/cyg/README.md).
+- **TypeScript codegen:** `engine_sdk::write_dts::<ServerEvent, PlayerInput>(path)` generates `.d.ts` definitions for client events and inputs. `cyg build` / `cyg dev` go further: with `[cli] ts_out = "client/src/net/cyg.gen.ts"` in `cyg.toml` they emit a whole typed client from the compiled room's schemas: entity interfaces and wire→client field tables, the `ServerMsg` union with `room.onMessage(tag, handler)`, typed `room.input.<Variant>(…)` / `room.msg.<Variant>(…)`, the decoded `GameState` / `EntityOf<K>` / `StateHooks` (typed `onAdd` / `onChange` / `onRemove` / `listen`), the join options interface (`#[derive(CygOptions)]` → `TownOptions`), a `SCHEMA_HASH` handshake (a stale generated client fails on join with "Schema mismatch — run cyg build"), and `connect<Room>Room(url, opts)`. The raw `cyg-web` room stays private to the generated wrapper (`rawRoom()` is the engine's escape hatch). `PoseSmoother` / `Predict.value` / `Reconciler.display` are typed by the entity's fields, so `"yaww"` does not compile. See [`crates/cyg/README.md`](crates/cyg/README.md).
 
 ---
 
@@ -794,7 +853,7 @@ Also: `create`, `join`, `joinById`, `getAvailableRooms`, `consumeSeatReservation
   `#[predict_step(events = path::to::fn)]` (a `fn() -> Vec<u8>`) also exports `cyg_predict_events_ptr/len` for one-way events a step set off beyond its fields, so user code needs no raw `extern "C"`.
   Undecodable commands are skipped. Prefer this over hand-written `PredictInput::decode(&[u8])`.
   The raw form `export_predict_step!(step)` with `fn step(&mut [f32], &[u8], i32)` still works (then name the fields in JS: `predictWasm(id, ["x", "y"], url)`).
-  **Drawing the predicted entity:** `@cyg/client/smooth` exports `PoseSmoother`, the critically-damped follower (`FOLLOW_MS` = 30) with short-way angle wrapping (`wrapPi`), a never-under-the-floor channel, teleport / frame-change snapping, the eased server correction (`owe`/`decay`) and a `smooth: false` mode. `sdk/client/web` is the publishable `@cyg/client` package (`package.json` `exports`: `.` → `pkg/cyg_web.js` + types, `./smooth`, `./cyg_web_bg.wasm`; `npm run build` regenerates `pkg/`).
+  **Drawing the predicted entity:** `@cyg/client/smooth` exports `PoseSmoother<F>` (generic over the channel names; `NumKeys<Entity>`), the critically-damped follower (`FOLLOW_MS` = 30) with short-way angle wrapping (`wrapPi`), a never-under-the-floor channel, teleport / frame-change snapping, the eased server correction (`owe`/`decay`) and a `smooth: false` mode. `sdk/client/web` is the publishable `@cyg/client` package (`package.json` `exports`: `.` → `pkg/cyg_web.js` + types, `./smooth`, `./cyg_web_bg.wasm`; `npm run build` regenerates `pkg/`).
 - **World-aware prediction.** A step may take a third parameter, a read-only `&World` the client freezes with each input (server time, a start gate, cars, pickups). It is never sent; every rollback replays the command with the same bytes:
 
   ```rust

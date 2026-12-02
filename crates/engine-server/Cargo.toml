@@ -33,7 +33,6 @@ quinn-proto = "0.11"
 ring = "0.17"
 rustc-hash.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-scc = "3.8"
 serde.workspace = true
 serde_json.workspace = true
 slotmap = "1"

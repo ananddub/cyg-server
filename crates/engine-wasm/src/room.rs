@@ -371,6 +371,13 @@ impl WasmRoom {
         std::mem::take(&mut self.store.data_mut().backend_out)
     }
 
+    /// Like [`Self::take_backend_out`], but swaps into a caller-owned buffer so
+    /// both sides keep their capacity (no per-tick allocation). `out` is cleared first.
+    pub fn take_backend_out_into(&mut self, out: &mut Vec<(String, Vec<u8>)>) {
+        out.clear();
+        std::mem::swap(out, &mut self.store.data_mut().backend_out);
+    }
+
     /// Update the cached backend WS connection flag visible to `ctx.backend().connected()`.
     pub fn set_backend_connected(&mut self, connected: bool) {
         self.store.data_mut().backend_connected = connected;
@@ -485,15 +492,31 @@ impl WasmRoom {
     }
 
     pub fn take_deltas(&mut self) -> Vec<Vec<u8>> {
-        self.take_outbound()
-            .into_iter()
-            .map(|d| d.data)
-            .collect()
+        let mut out = Vec::new();
+        self.take_deltas_into(&mut out);
+        out
+    }
+
+    /// Payloads of the queued deltas moved (not copied) into `out`, which is cleared first.
+    pub fn take_deltas_into(&mut self, out: &mut Vec<Vec<u8>>) {
+        out.clear();
+        let host = self.store.data_mut();
+        host.outbound_bytes = 0;
+        out.extend(host.outbound_deltas.drain(..).map(|d| d.data));
     }
 
     pub fn take_outbound(&mut self) -> Vec<OutboundDelta> {
         self.store.data_mut().outbound_bytes = 0;
         std::mem::take(&mut self.store.data_mut().outbound_deltas)
+    }
+
+    /// Like [`Self::take_outbound`], but swaps into a caller-owned buffer so the
+    /// per-tick queue keeps its capacity on both sides. `out` is cleared first.
+    pub fn take_outbound_into(&mut self, out: &mut Vec<OutboundDelta>) {
+        out.clear();
+        let host = self.store.data_mut();
+        host.outbound_bytes = 0;
+        std::mem::swap(out, &mut host.outbound_deltas);
     }
 
     pub fn take_kicked(&mut self) -> Vec<i32> {
@@ -531,18 +554,26 @@ impl WasmRoom {
     /// Frames reproducing the state a (re)joining player may see, closed by a
     /// [`crate::TAG_SYNC_END`] frame. Empty for rooms without synced state.
     pub fn state_snapshot(&mut self, player_id: i32) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        self.state_snapshot_into(player_id, &mut out);
+        out
+    }
+
+    /// [`Self::state_snapshot`] into a caller-owned buffer (cleared first), so
+    /// the outer frame list is reused across joins.
+    pub fn state_snapshot_into(&mut self, player_id: i32, out: &mut Vec<Vec<u8>>) {
+        out.clear();
         // What is near the player belongs in it.
         self.store.data_mut().sync.update_interest(player_id);
         let host = self.store.data();
         if host.sync.is_empty() && host.schema_descriptor.is_none() {
-            return Vec::new();
+            return;
         }
-        let mut frames = host.sync.snapshot(player_id);
-        for frame in &mut frames {
+        *out = host.sync.snapshot(player_id);
+        for frame in out.iter_mut() {
             stamp_state(frame, host.tick, host.server_ms);
         }
-        frames.push(vec![engine_webrtc_protocol::state::tag::SYNC_END]);
-        frames
+        out.push(vec![engine_webrtc_protocol::state::tag::SYNC_END]);
     }
 
     /// Drop per-player bookkeeping once a player is gone for good.

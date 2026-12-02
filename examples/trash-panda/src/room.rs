@@ -25,7 +25,7 @@ pub mod sewers;
 pub mod traffic;
 pub mod world;
 
-use engine_sdk::{self as cyg, Client, Deserialize};
+use engine_sdk::{self as cyg, Client, CygOptions, Deserialize};
 use crate::sim::consts::TICK_RATE;
 use crate::sim::predict::Cmd;
 
@@ -34,7 +34,7 @@ use msg::ClientMsg;
 use crate::sim::predict::button;
 
 /// What a player sends to join: a name and an outfit.
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, CygOptions)]
 #[serde(crate = "engine_sdk::serde")]
 pub struct TownOptions {
     #[serde(default)]

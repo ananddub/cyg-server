@@ -16,7 +16,7 @@ One crate (`trash-panda`, `crate-type = ["cdylib", "rlib"]`), one `cyg.toml`, on
 `cyg build --dir examples/trash-panda` builds `game.wasm` (the room) and tree-shakes its `cyg_predict_*` half into
 `game.predict.wasm` for the browser (it verifies the predict half reaches no host import). It also regenerates
 `client/src/net/cyg.gen.ts` from the compiled schemas (`PlayerSt`… field tables, the id blocks, `ServerMsg` +
-`room.onMessage("Shot", …)`, `room.input.Frame(…)`, `room.msg.Honk()`, `connectTownRoom(url, opts)`): add a
+`room.onMessage("Shot", …)`, `room.input.Frame(…)`, `room.msg.Honk()`, `TownOptions`, `SCHEMA_HASH`, `connectTownRoom(url, { options })`): add a
 `ServerMsg` variant or a synced field in Rust and the client's types change with it, with nothing to mirror by hand.
 
 ## The room (Phase 2)

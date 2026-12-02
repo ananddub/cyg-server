@@ -1582,7 +1582,6 @@ version = "0.1.0"
 dependencies = [
  "bitflags",
  "bolero",
- "bytemuck",
  "bytes",
  "csbindgen",
  "cyg-wire",
@@ -1642,10 +1641,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "engine-bus",
  "engine-config",
- "engine-core",
- "engine-manager",
  "engine-server",
  "mimalloc",
  "tempfile",
@@ -2231,7 +2227,6 @@ dependencies = [
  "ring",
  "rustc-hash 2.1.3",
  "rustls",
- "scc",
  "serde",
  "serde_json",
  "shuttle",

@@ -38,6 +38,7 @@ ts_room       = "town"                                      # default room → c
 ts_server     = "my_game::msg::ServerMsg"                   # CygMessage enum, server → client
 ts_client     = "my_game::msg::ClientMsg"                   # CygMessage enum, client → server
 ts_input      = "my_game::sim::Cmd"                         # CygInput enum
+ts_options    = "my_game::room::TownOptions"                # the join options struct (`#[derive(CygOptions)]`)
 ts_entities   = ["players=my_game::state::PlayerSt", "cars=my_game::state::CarSt"]   # id blocks, in order
 ts_singletons = ["round=my_game::state::RoundSt"]           # ids right after the last block
 ```
@@ -47,19 +48,42 @@ All keys but `ts_out` are optional; paths are rooted at the room crate. The file
 | generated | from |
 |---|---|
 | `SPAN`, `Kind`, `kindOf`, `indexOf`, `eidOf`, `ROUND_ID`… | `ts_entities` / `ts_singletons` (block `n` holds ids `n * SPAN ..`) |
-| `interface PlayerSt {…}`, `PLAYERS_FIELDS`, `FIELDS`, `SINGLETON_FIELDS`, `WIRE_NAME` | each `StateSync` struct: `[clientName (camelCase), wireName, conv?]`, `conv` `"b"` / `"s"` for booleans / strings |
+| `interface PlayerSt {…}`, `PLAYERS_FIELDS`, `FIELDS`, `SINGLETON_FIELDS`, `WIRE_NAME` | each `StateSync` struct: a field is the plain string `"x"` when its client and wire names match and it is a number, else `[clientName (camelCase), wireName, conv?]` (`conv` `"b"` / `"s"` for booleans / strings); `PlayerStEntity` is an alias of `PlayerSt` when every wire name is already camelCase |
 | `ServerMsg`, `ServerMsgTag`, `ServerMsgOf<"Shot">`, `SERVER_MSG_TAGS` | `ts_server` |
 | `ClientMsgApi` (`room.msg.Honk()`, `room.msg.Spectate({ target })`) | `ts_client` |
 | `Cmd`, `InputApi` (`room.input.Frame(mx, mz, …)` → bytes) | `ts_input` |
-| `TownRoom` (`onMessage(tag, handler)`, `input`, `msg`, `ready()`, `TownRoom.connect/join`), `connectTownRoom`, `initCygWeb` | all of the above |
+| `interface PlayerStEntity` (camelCase), `EntityTypes`, `EntityOf<"players">`, `FieldOf<"cars">`, `NumKeys<E>`, `GameState<E>`, `StateHooks<E>` (`onAdd` / `onChange` / `onRemove` / `listen`) | the entities: what the client decodes into, typed per kind (`E` swaps in your own entity types) |
+| `interface TownOptions { name?: string; … }` | `ts_options`: a struct with `#[derive(CygOptions)]` (an `Option<T>` or `#[serde(default)]` field is optional); `connectTownRoom(url, { options })` is typed by it |
+| `SCHEMA_HASHES`, `SCHEMA_HASH`, `SchemaMismatchError` | the schema JSON of `ts_client` / `ts_server` / `ts_input` (FNV-1a 64) |
+| `TownRoom` (`onMessage(tag, handler)`, `input`, `msg`, `sessionId`, `ready()`, `checkSchema()`, `leave()`, `TownRoom.connect/join`), `rawRoom(room)`, `connectTownRoom`, `initCygWeb` | all of the above |
 
 ```ts
 import { connectTownRoom } from "./net/cyg.gen.ts";
 
-const room = await connectTownRoom("http://localhost:3000", { options: { name: "Rocky" } });
+const room = await connectTownRoom("http://localhost:3000", { options: { name: "Rocky" } });   // options: TownOptions
+room.sessionId;
 room.onMessage("Shot", (m) => console.log(m.s, m.yaw));   // m: { type: "Shot"; s: number; … }
 room.msg.Spectate({ target: -1 });
 const bytes = room.input.Frame(0, 100, 0, 0, 1.5, 0, 0, 1);
+```
+
+**Typed state.** `GameState` is a `Map` per kind plus the singletons; `StateHooks` types the callbacks per kind, and
+`NumKeys<E>` / `FieldOf<K>` name an entity's (numeric) fields, so a typo such as `predict.value(player, "yaww")` or
+`cb.onAdd("playerz", …)` fails `tsc --noEmit`. Games with their own entity shapes plug them in:
+`type GameState = GenGameState<{ players: Player; cars: Car; … }>`; the keys must be exactly the generated kinds.
+
+**Schema handshake.** On join `cyg-web` hashes the schema JSON the server announces (`room.schemaHashes`:
+`{ msg, server, input }`) and `ready()` / `connect()` compare it with `SCHEMA_HASHES`. A stale `cyg.gen.ts` rejects with
+a `SchemaMismatchError` ("Schema mismatch — run cyg build …") instead of silently sending the wrong variant ids;
+`connect` also gives the seat back. `{ checkSchema: false }` in the join options skips it (a dev build with extra messages).
+
+**The raw room is private.** `TownRoom` keeps the `cyg-web` `Room` in a private field: game code uses `room.msg.*`,
+`room.input.*`, `room.onMessage`, `room.sessionId`, `StateHooks`. Netcode layers that must call `interpolate` / `sample` /
+`predictWasm` use `rawRoom(room)`.
+
+```rust
+#[derive(Default, Deserialize, CygOptions)]
+pub struct TownOptions { #[serde(default)] pub name: String, pub look: Option<u32> }   // → { name?: string; look?: number }
 ```
 
 A renamed or removed Rust variant is a TypeScript compile error. `[cli] dts_types` / `dts_out` (a loose

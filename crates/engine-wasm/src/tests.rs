@@ -210,7 +210,7 @@ fn core_wasm_epoch_watchdog_interrupts_infinite_loop() {
     let module = rt.compile_and_cache("loop", wat.as_bytes()).expect("compile");
     let mut room = WasmRoom::instantiate(&rt, &module, "r-loop", 1, 1).expect("spawn");
 
-    let engine = rt.engine.clone();
+    let engine = rt.engine;
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(15));
         engine.increment_epoch();
@@ -638,7 +638,7 @@ mod shuttle_tests {
                 });
 
                 let r_sim = Arc::clone(&rt);
-                let m_sim = module.clone();
+                let m_sim = module;
                 let sim = shuttle::thread::spawn(move || {
                     let mut room =
                         WasmRoom::instantiate(&r_sim, &m_sim, "arena", 1, 8).unwrap();
@@ -771,7 +771,7 @@ mod shuttle_tests {
             });
 
             let r_sim = Arc::clone(&rt);
-            let m_sim = module.clone();
+            let m_sim = module;
             let sim = shuttle::thread::spawn(move || {
                 let mut room = WasmRoom::instantiate(&r_sim, &m_sim, "life_1", 42, 8).unwrap();
                 room.call_on_create().unwrap();

@@ -134,7 +134,7 @@ fn bench_bus(c: &mut Criterion) {
             match responder_bus.fetches.rx.recv() {
                 Ok(req) => {
                     let _ = req.reply.send(Some(RoomSnapshot {
-                        room: req.room.clone(),
+                        room: req.room,
                         backend: "bench".into(),
                         seq: 1,
                         bytes: vec![0u8; 128],

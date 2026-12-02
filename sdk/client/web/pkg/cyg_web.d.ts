@@ -227,13 +227,16 @@ export class Room {
      */
     readonly lastCommandAck: any;
     readonly msg: any;
-    /**
-     * Commands the server has not acknowledged, oldest first: `[{ number, data }]`.
-     */
     readonly pendingCommands: Array<any>;
     readonly reconnectionToken: string;
     readonly renderTime: number | undefined;
     readonly roomId: string;
+    /**
+     * Commands the server has not acknowledged, oldest first: `[{ number, data }]`.
+     * FNV-1a 64 hashes (16 hex digits) of the schema texts the server announced so far, by part:
+     * `{ msg?, server?, input? }`. The generated client compares them with its own `SCHEMA_HASHES`.
+     */
+    readonly schemaHashes: any;
     readonly serverTime: number | undefined;
     readonly sessionId: string;
     readonly stateTime: any;
@@ -368,6 +371,7 @@ export interface InitOutput {
     readonly room_renderTime: (a: number, b: number) => void;
     readonly room_roomId: (a: number, b: number) => void;
     readonly room_sample: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
+    readonly room_schemaHashes: (a: number) => any;
     readonly room_send: (a: number, b: number, c: number, d: any) => void;
     readonly room_sendCommand: (a: number, b: number, c: number) => number;
     readonly room_sendEnum: (a: number, b: number, c: number) => void;
@@ -491,15 +495,15 @@ export interface InitOutput {
     readonly cyg_client_step_visual: (a: number, b: number, c: number, d: number) => void;
     readonly cyg_client_stop_predicting: (a: number) => void;
     readonly cyg_client_tick_rate: (a: number) => number;
-    readonly __wasm_bindgen_func_elem_695: (a: number, b: number, c: any, d: any, e: any) => any;
-    readonly __wasm_bindgen_func_elem_1874: (a: number, b: number, c: number, d: any) => void;
-    readonly __wasm_bindgen_func_elem_1876: (a: number, b: number, c: any, d: any) => void;
-    readonly __wasm_bindgen_func_elem_693: (a: number, b: number, c: any) => any;
-    readonly __wasm_bindgen_func_elem_694: (a: number, b: number, c: any) => void;
-    readonly __wasm_bindgen_func_elem_694_114: (a: number, b: number, c: any) => void;
-    readonly __wasm_bindgen_func_elem_694_115: (a: number, b: number, c: any) => void;
-    readonly __wasm_bindgen_func_elem_694_116: (a: number, b: number, c: any) => void;
-    readonly __wasm_bindgen_func_elem_692: (a: number, b: number) => void;
+    readonly __wasm_bindgen_func_elem_669: (a: number, b: number, c: any, d: any, e: any) => any;
+    readonly __wasm_bindgen_func_elem_1876: (a: number, b: number, c: number, d: any) => void;
+    readonly __wasm_bindgen_func_elem_1878: (a: number, b: number, c: any, d: any) => void;
+    readonly __wasm_bindgen_func_elem_667: (a: number, b: number, c: any) => any;
+    readonly __wasm_bindgen_func_elem_668: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_668_115: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_668_116: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_668_117: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_666: (a: number, b: number) => void;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_export: (a: number, b: number) => number;
     readonly __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;

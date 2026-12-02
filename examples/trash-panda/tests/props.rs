@@ -160,7 +160,7 @@ fn arb_op() -> impl Strategy<Value = Op> {
         2 => (id.clone(), id.clone()).prop_map(|(a, b)| Op::Spectate(a, b)),
         2 => (id.clone(), proptest::collection::vec(any::<u8>(), 0..14)).prop_map(|(i, f)| Op::Frame(i, f)),
         1 => id.clone().prop_map(Op::Kill),
-        1 => (id.clone(), id.clone()).prop_map(|(a, b)| Op::Hit(a, b)),
+        1 => (id.clone(), id).prop_map(|(a, b)| Op::Hit(a, b)),
     ]
 }
 

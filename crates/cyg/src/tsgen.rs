@@ -8,7 +8,13 @@
 //!   table per synced entity (`PlayerSt`, `PLAYERS_FIELDS`, `FIELDS`);
 //! * the typed `ServerMsg` union, `ServerMsgOf<Tag>` and `room.onMessage(tag, handler)`;
 //! * typed `room.input.<Variant>(…)` senders (`InputApi`) and `room.msg.<Variant>(…)` (`ClientMsgApi`);
-//! * `connect<Room>Room(baseUrl, opts)`: init + join + schema wait in one call.
+//! * the decoded entities as the client sees them (`PlayerStEntity`, `EntityOf<K>`, `FieldOf<K>`,
+//!   `GameState`) and the typed `StateHooks` (`onAdd` / `onChange` / `onRemove` / `listen`);
+//! * the room's join options interface (`TownOptions`, from `#[derive(CygOptions)]`);
+//! * `SCHEMA_HASH`: the hash of the schemas the file was generated from, checked against the server's on
+//!   join (`Schema mismatch — run cyg build`);
+//! * `connect<Room>Room(baseUrl, opts)`: init + join + schema wait in one call. The raw `cyg-web` room
+//!   stays private to the wrapper (`rawRoom()` is the engine's escape hatch).
 //!
 //! Pure string work (no cargo, no IO) so it is unit-tested below.
 
@@ -24,6 +30,8 @@ pub struct Spec {
     pub server: Option<String>,
     pub client: Option<String>,
     pub input: Option<String>,
+    /// The join options struct (`#[derive(CygOptions)]`), typed as `connect<Room>Room(url, { options })`.
+    pub options: Option<String>,
     /// `(kind, rust type path)` in id-block order (block `n` holds ids `n * SPAN ..`).
     pub entities: Vec<(String, String)>,
     /// `(name, rust type path)`: one entity each, right after the last block (`round` → `ROUND_ID`).
@@ -32,9 +40,40 @@ pub struct Spec {
 
 /// Every Rust type path the generator binary must call `ts_definition()` on.
 pub fn type_paths(s: &Spec) -> Vec<String> {
-    let mut v: Vec<String> = [&s.server, &s.client, &s.input].into_iter().flatten().cloned().collect();
+    let mut v: Vec<String> = [&s.server, &s.client, &s.input, &s.options].into_iter().flatten().cloned().collect();
     v.extend(s.entities.iter().chain(&s.singletons).map(|(_, t)| t.clone()));
     v
+}
+
+/// The schema JSON the generator also prints: `(part, is_input, rust type path)` for the client message
+/// (`msg`), server message (`server`) and input (`input`) enums, in hash order.
+pub fn schema_paths(s: &Spec) -> Vec<(&'static str, bool, String)> {
+    let mut v = Vec::new();
+    if let Some(p) = &s.client {
+        v.push(("msg", false, p.clone()));
+    }
+    if let Some(p) = &s.server {
+        v.push(("server", false, p.clone()));
+    }
+    if let Some(p) = &s.input {
+        v.push(("input", true, p.clone()));
+    }
+    v
+}
+
+/// Key of a schema JSON in [`Defs`].
+pub fn schema_key(path: &str) -> String {
+    format!("schema:{path}")
+}
+
+/// FNV-1a 64 as 16 hex digits: what `cyg-web`'s `room.schemaHashes` computes over the schema text the server sends.
+pub fn fnv1a_hex(s: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
 }
 
 /// A field `name: ts-type`.
@@ -187,7 +226,9 @@ fn field_table(fields: &[Field]) -> String {
                 "string" => ", \"s\"",
                 _ => "",
             };
-            format!("[{:?}, {:?}{conv}]", camel(&f.name), f.name)
+            let client = camel(&f.name);
+            // a plain name (client == wire, no conversion) is just the string
+            if client == f.name && conv.is_empty() { format!("{client:?}") } else { format!("[{client:?}, {:?}{conv}]", f.name) }
         })
         .collect();
     format!("[\n  {},\n]", rows.join(",\n  "))
@@ -244,8 +285,40 @@ pub fn render(spec: &Spec, defs: &Defs) -> Result<String> {
         input_first = vs.first().map(|v| v.tag.clone());
     }
 
-    render_room(spec, server_tags, client_tags.as_deref(), input_first.as_deref(), spec.client.is_some(), spec.input.is_some(), &mut o);
+    let mut options_ty = None;
+    let mut options_required = false;
+    if let Some(p) = &spec.options {
+        let d = def(defs, p)?;
+        let (name, fields) = parse_interface(d).with_context(|| format!("`{p}` is not a `#[derive(CygOptions)]` struct (`export interface X {{ … }}`): {d}"))?;
+        o.push_str(&format!("\n/** Join options (`{p}`): `connect…Room(url, {{ options }})`. */\n{}\n", d.trim()));
+        options_required = fields.iter().any(|f| !f.optional);
+        options_ty = Some(name);
+    }
+    let hashes = render_hashes(spec, defs, &mut o)?;
+    render_room(
+        &RoomParts { server: server_tags, client_first: client_tags.as_deref(), input_first: input_first.as_deref(), client: spec.client.is_some(), input: spec.input.is_some(), options: options_ty.as_deref(), options_required, hashes },
+        spec,
+        &mut o,
+    );
     Ok(o)
+}
+
+/// `SCHEMA_HASHES` / `SCHEMA_HASH` from the schema JSON of the client / server / input enums. Returns the parts.
+fn render_hashes(spec: &Spec, defs: &Defs, o: &mut String) -> Result<Vec<&'static str>> {
+    let mut hashes: Vec<(&'static str, String)> = Vec::new();
+    for (part, _, path) in schema_paths(spec) {
+        hashes.push((part, fnv1a_hex(def(defs, &schema_key(&path))?)));
+    }
+    if hashes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let all = fnv1a_hex(&hashes.iter().map(|(p, h)| format!("{p}={h}")).collect::<Vec<_>>().join("|"));
+    let union = hashes.iter().map(|(p, _)| format!("{p:?}")).collect::<Vec<_>>().join(" | ");
+    let rows = hashes.iter().map(|(p, h)| format!("{p}: {h:?}")).collect::<Vec<_>>().join(", ");
+    o.push_str(&format!(
+        "\n// ---- schema handshake: the schemas this file was generated from ----\n/** Schema parts hashed (`cyg-web` hashes the schema JSON the server sends on join the same way). */\nexport type SchemaPart = {union};\nexport const SCHEMA_HASHES: Readonly<Record<SchemaPart, string>> = {{ {rows} }};\n/** One hash of all of them. */\nexport const SCHEMA_HASH = {all:?};\n/** Thrown on join when the server's schemas are not the ones this file was generated from. */\nexport class SchemaMismatchError extends Error {{\n  readonly part: SchemaPart | \"runtime\";\n  readonly expected: string;\n  readonly actual: string;\n  constructor(part: SchemaPart | \"runtime\", expected: string, actual: string) {{\n    super(`Schema mismatch — run cyg build (the server's ${{part}} schema is ${{actual}}, this client was generated from ${{expected}}; SCHEMA_HASH ${{SCHEMA_HASH}})`);\n    this.name = \"SchemaMismatchError\";\n    this.part = part;\n    this.expected = expected;\n    this.actual = actual;\n  }}\n}}\n"
+    ));
+    Ok(hashes.into_iter().map(|(p, _)| p).collect())
 }
 
 fn render_entities(spec: &Spec, defs: &Defs, o: &mut String) -> Result<()> {
@@ -267,10 +340,11 @@ fn render_entities(spec: &Spec, defs: &Defs, o: &mut String) -> Result<()> {
     let single_arms: String = singles.iter().map(|s| format!("  if (eid === {}_ID) return {s:?};\n", upper(s))).collect();
     let ret = if singles.is_empty() { "Kind" } else { "Kind | Singleton" };
     o.push_str(&format!(
-        "export const kindOf = (eid: number): {ret} | null => {{\n  if (eid < 0) return null;\n{single_arms}  return KIND_OF_BLOCK[Math.floor(eid / SPAN)] ?? null;\n}};\n/** The index inside the kind's block (the map key is its string). */\nexport const indexOf = (eid: number) => eid % SPAN;\nexport const eidOf = (kind: Kind, index: number) => KIND_OF_BLOCK.indexOf(kind) * SPAN + index;\n\n/** `[client name, wire name, conv?]`: `conv` is `\"b\"` for a boolean and `\"s\"` for a string (numbers: none). */\nexport type Field = readonly [client: string, wire: string, conv?: \"b\" | \"s\"];\n",
+        "export const kindOf = (eid: number): {ret} | null => {{\n  if (eid < 0) return null;\n{single_arms}  return KIND_OF_BLOCK[Math.floor(eid / SPAN)] ?? null;\n}};\n/** The index inside the kind's block (the map key is its string). */\nexport const indexOf = (eid: number) => eid % SPAN;\nexport const eidOf = (kind: Kind, index: number) => KIND_OF_BLOCK.indexOf(kind) * SPAN + index;\n\n/** A plain `\"name\"` (client name == wire name, a number) or `[client name, wire name, conv?]`: `conv` is `\"b\"` for a boolean and `\"s\"` for a string. */\nexport type Field = string | readonly [client: string, wire: string, conv?: \"b\" | \"s\"];\n",
     ));
     let mut tables = Vec::new();
     let mut renamed: Vec<(String, String)> = Vec::new();
+    let mut entity_types: Vec<(String, String)> = Vec::new();
     for (kind, path) in spec.entities.iter().chain(&spec.singletons) {
         let (name, fields) = interface_of(defs, path)?;
         let body: Vec<String> = fields.iter().map(|f| format!("  {}{}: {};", f.name, if f.optional { "?" } else { "" }, f.ty)).collect();
@@ -281,6 +355,14 @@ fn render_entities(spec: &Spec, defs: &Defs, o: &mut String) -> Result<()> {
                 renamed.push((c, f.name.clone()));
             }
         }
+        let same = fields.iter().all(|f| camel(&f.name) == f.name);
+        let cbody: Vec<String> = fields.iter().map(|f| format!("  {}{}: {};", camel(&f.name), if f.optional { "?" } else { "" }, f.ty)).collect();
+        if same {
+            o.push_str(&format!("/** `{kind}` as the client decodes it (every wire name is already camelCase). */\nexport type {name}Entity = {name};\n"));
+        } else {
+            o.push_str(&format!("/** `{kind}` as the client decodes it: camelCase names, the wire types. */\nexport interface {name}Entity {{\n{}\n}}\n", cbody.join("\n")));
+        }
+        entity_types.push((kind.clone(), format!("{name}Entity")));
         let konst = format!("{}_FIELDS", upper(kind));
         o.push_str(&format!("export const {konst}: Field[] = {};\n", field_table(&fields)));
         tables.push((kind.clone(), konst));
@@ -292,39 +374,79 @@ fn render_entities(spec: &Spec, defs: &Defs, o: &mut String) -> Result<()> {
     if !singles.is_empty() {
         o.push_str(&format!("export const SINGLETON_FIELDS: Record<Singleton, Field[]> = {{\n{}\n}};\n", rows(&tables[n..])));
     }
+
+    // the typed state: `EntityOf<K>`, `FieldOf<K>`, `GameState`, `StateHooks`
+    let all_keys = if singles.is_empty() { "Kind" } else { "Kind | Singleton" };
+    let types: Vec<String> = entity_types.iter().map(|(k, t)| format!("  {k}: {t};")).collect();
+    let single_part = if singles.is_empty() { String::new() } else { " & { [K in Singleton]: E[K] }".to_string() };
+    o.push_str(&format!(
+        "\n// ---- the typed state ----\n/** Every entity kind and singleton → the object the client decodes it into. */\nexport interface EntityTypes {{\n{}\n}}\n/** The decoded entity of `K`. */\nexport type EntityOf<K extends {all_keys}> = EntityTypes[K];\n/** The field names of `K` (client names: `yawRate`, not `yaw_rate`). */\nexport type FieldOf<K extends {all_keys}> = Extract<keyof EntityTypes[K], string>;\n/** The names of `E`'s numeric fields (what a sampled / smoothed read can ask for). */\nexport type NumKeys<E> = {{ [F in Extract<keyof E, string>]: E[F] extends number ? F : never }}[Extract<keyof E, string>];\n/** What the client holds per kind (`E` swaps in the game's own entity types): a map per kind{}. */\nexport type GameState<E extends {{ [K in {all_keys}]: unknown }} = EntityTypes> = {{ [K in Kind]: Map<string, E[K]> }}{single_part};\n/** Typed state callbacks: `onAdd` (also for what is already there), `onChange` (after a patch changed it), `onRemove`, `listen` (one field). */\nexport interface StateHooks<E extends {{ [K in {all_keys}]: unknown }} = EntityTypes> {{\n  onAdd<K extends Kind>(kind: K, fn: (entity: E[K], key: string) => void): void;\n  onChange<K extends Kind>(kind: K, fn: (entity: E[K], key: string) => void): void;\n  onRemove<K extends Kind>(kind: K, fn: (entity: E[K], key: string) => void): void;\n  /** Call `fn(value, previous)` whenever `entity.field` changes; returns the unsubscriber. */\n  listen<T extends object, F extends Extract<keyof T, string>>(entity: T, field: F, fn: (value: T[F], previous: T[F]) => void): () => void;\n}}\n",
+        types.join("\n"),
+        if singles.is_empty() { "" } else { ", plus the singletons" },
+    ));
     Ok(())
 }
 
-fn render_room(spec: &Spec, server: bool, client_first: Option<&str>, input_first: Option<&str>, client: bool, input: bool, o: &mut String) {
+/// What `render_room` needs to know about the rest of the file.
+struct RoomParts<'a> {
+    server: bool,
+    client_first: Option<&'a str>,
+    input_first: Option<&'a str>,
+    client: bool,
+    input: bool,
+    /// Name of the join options interface.
+    options: Option<&'a str>,
+    options_required: bool,
+    /// Schema parts hashed (`SCHEMA_HASHES`).
+    hashes: Vec<&'static str>,
+}
+
+fn render_room(r: &RoomParts, spec: &Spec, o: &mut String) {
     let class = spec.room.as_deref().map_or("CygRoom".to_string(), |r| format!("{}Room", pascal(r)));
     let default_room = spec.room.as_deref().unwrap_or("");
-    let mut ready = String::from("this.raw.sessionId !== undefined");
-    if let Some(v) = input_first {
-        ready.push_str(&format!(" && !!this.raw.input?.{v}"));
+    let mut ready = String::from("raw.sessionId !== undefined");
+    if let Some(v) = r.input_first {
+        ready.push_str(&format!(" && !!raw.input?.{v}"));
     }
-    if let Some(v) = client_first {
-        ready.push_str(&format!(" && !!this.raw.msg?.{v}"));
+    if let Some(v) = r.client_first {
+        ready.push_str(&format!(" && !!raw.msg?.{v}"));
     }
-    o.push_str(&format!("\n// ---- the room ----\n/** A joined `{default_room}` room with the schemas of its Rust types: typed input, messages and server messages. */\nexport class {class} {{\n  readonly raw: Room;\n"));
-    if server {
+    let (opt_ty, opt_mark, opts_default) = match (r.options, r.options_required) {
+        (Some(n), true) => (n.to_string(), "", ""),
+        (Some(n), false) => (n.to_string(), "?", " = {}"),
+        (None, _) => ("unknown".to_string(), "?", " = {}"),
+    };
+    let join_opts = format!("{{ options{opt_mark}: {opt_ty}; room?: string; transport?: Transport; iceServers?: string[]; checkSchema?: boolean }}");
+    o.push_str(&format!(
+        "\n// ---- the room ----\n/** The wrapped `cyg-web` room, for the engine's own netcode layer (interpolation, prediction, state decoding). Game code uses the typed `{class}` instead. @internal */\nexport function rawRoom(room: {class}): Room {{\n  return RAWS.get(room)!;\n}}\nconst RAWS = new WeakMap<object, Room>();\n\n/** A joined `{default_room}` room with the schemas of its Rust types: typed input, messages and server messages. The raw `cyg-web` room stays inside (see `rawRoom`). */\nexport class {class} {{\n  readonly #raw: Room;\n  #check = true;\n"
+    ));
+    if r.server {
         o.push_str("  private readonly handlers = new Map<string, Array<(m: any) => void>>();\n");
     }
-    o.push_str("  constructor(raw: Room) {\n    this.raw = raw;\n");
-    if server {
+    o.push_str("  constructor(raw: Room) {\n    this.#raw = raw;\n    RAWS.set(this, raw);\n");
+    if r.server {
         o.push_str("    // `onEnum` decodes against the room's server-message schema (sent on join): `{ type, ...fields }`\n    raw.onEnum((m: ServerMsg) => { for (const fn of this.handlers.get(m.type) ?? []) fn(m); });\n");
     }
-    o.push_str("  }\n");
-    if input {
-        o.push_str("  /** Typed input senders (available once `ready()` resolved). */\n  get input(): InputApi { return this.raw.input; }\n");
+    o.push_str("  }\n  /** This player's session id. */\n  get sessionId(): string { return this.#raw.sessionId; }\n");
+    if r.input {
+        o.push_str("  /** Typed input senders (available once `ready()` resolved). */\n  get input(): InputApi { return this.#raw.input; }\n");
     }
-    if client {
-        o.push_str("  /** Typed client messages (available once `ready()` resolved). */\n  get msg(): ClientMsgApi { return this.raw.msg; }\n");
+    if r.client {
+        o.push_str("  /** Typed client messages (available once `ready()` resolved). */\n  get msg(): ClientMsgApi { return this.#raw.msg; }\n");
     }
-    if server {
+    if r.server {
         o.push_str("  /** Handle a server message by its tag; the handler gets exactly that variant. */\n  onMessage<T extends ServerMsgTag>(tag: T, cb: (m: ServerMsgOf<T>) => void): void {\n    let l = this.handlers.get(tag);\n    if (!l) this.handlers.set(tag, (l = []));\n    l.push(cb);\n  }\n");
     }
+    o.push_str("  /** Leave the room (`consented`: the seat is freed at once). */\n  leave(consented = true): void { this.#raw.leave(consented); }\n");
+    if r.hashes.is_empty() {
+        o.push_str("  /** No schema handshake: nothing in the spec has a schema. */\n  checkSchema(): void {}\n");
+    } else {
+        o.push_str(
+            "  /** Throws a `SchemaMismatchError` when a schema the server announced is not the one `cyg.gen.ts` was generated from. Parts not yet received are skipped. (`checkSchema: false` in the join options turns it off, e.g. against a dev build with extra messages.) */\n  checkSchema(): void {\n    if (!this.#check) return;\n    const got = this.#raw.schemaHashes as Partial<Record<SchemaPart, string>> | undefined;\n    if (!got) throw new SchemaMismatchError(\"runtime\", SCHEMA_HASH, \"unknown (the cyg-web build predates the schema handshake)\");\n    for (const part of Object.keys(SCHEMA_HASHES) as SchemaPart[]) {\n      const actual = got[part];\n      if (actual !== undefined && actual !== SCHEMA_HASHES[part]) throw new SchemaMismatchError(part, SCHEMA_HASHES[part], actual);\n    }\n  }\n",
+        );
+    }
     o.push_str(&format!(
-        "  /** Resolves once the room's typed schemas arrived (and `also()`, e.g. our own player in the state). */\n  async ready(timeoutMs = 8000, also: () => boolean = () => true): Promise<void> {{\n    const deadline = Date.now() + timeoutMs;\n    while (!({ready}) || !also()) {{\n      if (Date.now() > deadline) throw new Error(\"the room never sent its schemas\");\n      await new Promise((r) => setTimeout(r, 15));\n    }}\n  }}\n\n  /** Join (or create) the room: loads cyg-web, connects, and waits for the schemas. */\n  static async connect(baseUrl: string, opts: {{ options?: unknown; room?: string; transport?: Transport; iceServers?: string[] }} = {{}}): Promise<{class}> {{\n    const room = await {class}.join(baseUrl, opts);\n    await room.ready();\n    return room;\n  }}\n\n  /** Like `connect`, without waiting for the schemas. */\n  static async join(baseUrl: string, opts: {{ options?: unknown; room?: string; transport?: Transport; iceServers?: string[] }} = {{}}): Promise<{class}> {{\n    await initCygWeb();\n    const client = new Client(baseUrl);\n    // WebRTC data channels when the browser has them and the server answers, else the game WebSocket.\n    client.setTransport(opts.transport ?? \"auto\");\n    if (opts.iceServers?.length) client.setIceServers(opts.iceServers);\n    return new {class}(await client.joinOrCreate(opts.room ?? {default_room:?}, JSON.stringify(opts.options ?? {{}})));\n  }}\n}}\n\n/** `{class}.connect`. */\nexport const connect{class} = {class}.connect;\n"
+        "  /** Resolves once the room's typed schemas arrived (and `also()`, e.g. our own player in the state). Rejects with a `SchemaMismatchError` when a stale `cyg.gen.ts` meets a newer server. */\n  async ready(timeoutMs = 8000, also: () => boolean = () => true): Promise<void> {{\n    const raw = this.#raw;\n    const deadline = Date.now() + timeoutMs;\n    while (!({ready}) || !also()) {{\n      this.checkSchema();\n      if (Date.now() > deadline) throw new Error(\"the room never sent its schemas\");\n      await new Promise((r) => setTimeout(r, 15));\n    }}\n    this.checkSchema();\n  }}\n\n  /** Join (or create) the room: loads cyg-web, connects, and waits for the schemas. */\n  static async connect(baseUrl: string, opts: {join_opts}{opts_default}): Promise<{class}> {{\n    const room = await {class}.join(baseUrl, opts);\n    try {{\n      await room.ready();\n    }} catch (e) {{\n      room.leave(); // do not keep a seat this client cannot use\n      throw e;\n    }}\n    return room;\n  }}\n\n  /** Like `connect`, without waiting for the schemas. */\n  static async join(baseUrl: string, opts: {join_opts}{opts_default}): Promise<{class}> {{\n    await initCygWeb();\n    const client = new Client(baseUrl);\n    // WebRTC data channels when the browser has them and the server answers, else the game WebSocket.\n    client.setTransport(opts.transport ?? \"auto\");\n    if (opts.iceServers?.length) client.setIceServers(opts.iceServers);\n    const room = new {class}(await client.joinOrCreate(opts.room ?? {default_room:?}, JSON.stringify(opts.options ?? {{}})));\n    room.#check = opts.checkSchema ?? true;\n    return room;\n  }}\n}}\n\n/** `{class}.connect`. */\nexport const connect{class} = {class}.connect;\n"
     ));
 }
 
@@ -348,6 +470,10 @@ mod tests {
     const INPUT: &str = r#"export type Cmd = { type: "Frame"; mx: number; aim: number; pos: { x: number; y: number } };"#;
     const PLAYER: &str = "export interface PlayerSt { x: number; yaw_rate: number; grounded: boolean; name: string; }";
     const ROUND: &str = "export interface RoundSt { phase: number; go_at: number; }";
+    const OPTS: &str = "export interface Opts { name?: string; look?: number; }";
+    const CLIENT_JSON: &str = r#"[["Honk",[]],["Spectate",[["target","i32"]]]]"#;
+    const SERVER_JSON: &str = r#"[["Feed",[["text","str"]]]]"#;
+    const INPUT_JSON: &str = r#"[["Frame",[["mx","i8"]]]]"#;
 
     fn spec() -> Spec {
         Spec {
@@ -356,15 +482,19 @@ mod tests {
             server: Some("g::ServerMsg".into()),
             client: Some("g::ClientMsg".into()),
             input: Some("g::Cmd".into()),
+            options: Some("g::Opts".into()),
             entities: vec![("players".into(), "g::PlayerSt".into())],
             singletons: vec![("round".into(), "g::RoundSt".into())],
         }
     }
 
     fn defs() -> Defs {
-        [("g::ServerMsg", SERVER), ("g::ClientMsg", CLIENT), ("g::Cmd", INPUT), ("g::PlayerSt", PLAYER), ("g::RoundSt", ROUND)]
-            .into_iter()
-            .map(|(a, b)| (a.to_string(), b.to_string()))
+        [
+            ("g::ServerMsg", SERVER), ("g::ClientMsg", CLIENT), ("g::Cmd", INPUT), ("g::PlayerSt", PLAYER), ("g::RoundSt", ROUND), ("g::Opts", OPTS),
+            ("schema:g::ClientMsg", CLIENT_JSON), ("schema:g::ServerMsg", SERVER_JSON), ("schema:g::Cmd", INPUT_JSON),
+        ]
+        .into_iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
             .collect()
     }
 
@@ -406,6 +536,8 @@ mod tests {
         assert!(t.contains("export const ROUND_ID = 1 * SPAN + 0;"));
         assert!(t.contains("if (eid === ROUND_ID) return \"round\";"));
         assert!(t.contains("[\"yawRate\", \"yaw_rate\"]"));
+        assert!(t.contains("  \"x\",\n") && !t.contains("[\"x\", \"x\"]"), "{t}");
+        assert!(t.contains("export type RoundStEntity") == false);
         assert!(t.contains("[\"grounded\", \"grounded\", \"b\"]"));
         assert!(t.contains("[\"name\", \"name\", \"s\"]"));
         assert!(t.contains("WIRE_NAME: Record<string, string> = { yawRate: \"yaw_rate\", goAt: \"go_at\" };"), "{t}");
@@ -416,10 +548,71 @@ mod tests {
         assert!(t.contains("  Honk(): void;"));
         assert!(t.contains("  Frame(mx: number, aim: number, pos: { x: number; y: number }): Uint8Array;"));
         assert!(t.contains("export class TownRoom {"));
-        assert!(t.contains("!!this.raw.input?.Frame && !!this.raw.msg?.Honk"));
+        assert!(t.contains("!!raw.input?.Frame && !!raw.msg?.Honk"));
         assert!(t.contains("onMessage<T extends ServerMsgTag>"));
         assert!(t.contains("export const connectTownRoom = TownRoom.connect;"));
         assert!(t.contains("opts.room ?? \"town\""));
+    }
+
+    #[test]
+    fn renders_the_typed_state() {
+        let t = render(&spec(), &defs()).unwrap();
+        assert!(t.contains("export interface PlayerStEntity {\n  x: number;\n  yawRate: number;"), "{t}");
+        assert!(t.contains("export interface EntityTypes {\n  players: PlayerStEntity;\n  round: RoundStEntity;\n}"), "{t}");
+        assert!(t.contains("export type EntityOf<K extends Kind | Singleton> = EntityTypes[K];"));
+        assert!(t.contains("export type FieldOf<K extends Kind | Singleton> = Extract<keyof EntityTypes[K], string>;"));
+        assert!(t.contains("{ [K in Kind]: Map<string, E[K]> } & { [K in Singleton]: E[K] };"), "{t}");
+        assert!(t.contains("onAdd<K extends Kind>(kind: K, fn: (entity: E[K], key: string) => void): void;"));
+        assert!(t.contains("onChange<K extends Kind>") && t.contains("onRemove<K extends Kind>") && t.contains("listen<T extends object"));
+    }
+
+    #[test]
+    fn renders_typed_join_options() {
+        let t = render(&spec(), &defs()).unwrap();
+        assert!(t.contains("export interface Opts { name?: string; look?: number; }"));
+        assert!(t.contains("opts: { options?: Opts; room?: string;"), "{t}");
+        assert!(!t.contains("options?: unknown"));
+        // a required field makes the options required
+        let mut d = defs();
+        d.iter_mut().find(|(p, _)| p == "g::Opts").unwrap().1 = "export interface Opts { name: string; }".into();
+        let t = render(&spec(), &d).unwrap();
+        assert!(t.contains("opts: { options: Opts; room?: string;"), "{t}");
+        assert!(!t.contains("options: Opts; room?: string; transport?: Transport; iceServers?: string[] } = {}"));
+        // none: unknown, as before
+        let mut s = spec();
+        s.options = None;
+        assert!(render(&s, &defs()).unwrap().contains("options?: unknown"));
+    }
+
+    #[test]
+    fn emits_the_schema_hashes_and_checks_them_on_join() {
+        let t = render(&spec(), &defs()).unwrap();
+        let h = |j: &str| fnv1a_hex(j);
+        assert!(t.contains(&format!("SCHEMA_HASHES: Readonly<Record<SchemaPart, string>> = {{ msg: {:?}, server: {:?}, input: {:?} }};", h(CLIENT_JSON), h(SERVER_JSON), h(INPUT_JSON))), "{t}");
+        assert!(t.contains("export type SchemaPart = \"msg\" | \"server\" | \"input\";"));
+        assert!(t.contains("export const SCHEMA_HASH = \""));
+        assert!(t.contains("Schema mismatch — run cyg build"));
+        assert!(t.contains("throw new SchemaMismatchError(part, SCHEMA_HASHES[part], actual);"));
+        assert!(t.contains("this.checkSchema();\n      if (Date.now() > deadline)"), "stale clients fail before the schema timeout");
+        // another schema → another hash
+        let mut d = defs();
+        d.iter_mut().find(|(p, _)| p == "schema:g::Cmd").unwrap().1 = r#"[["Frame",[["mx","i16"]]]]"#.into();
+        assert_ne!(render(&spec(), &d).unwrap(), t);
+    }
+
+    #[test]
+    fn fnv_matches_cyg_web() {
+        // the reference vectors of FNV-1a 64 (cyg-web hashes the schema text the server sends with the same function)
+        assert_eq!(fnv1a_hex(""), "cbf29ce484222325");
+        assert_eq!(fnv1a_hex("a"), "af63dc4c8601ec8c");
+    }
+
+    #[test]
+    fn the_raw_room_is_private_to_the_wrapper() {
+        let t = render(&spec(), &defs()).unwrap();
+        assert!(t.contains("readonly #raw: Room;") && t.contains("export function rawRoom(room: TownRoom): Room"));
+        assert!(!t.contains("readonly raw: Room") && t.contains("RAWS.set(this, raw);"));
+        assert!(t.contains("get sessionId(): string") && t.contains("leave(consented = true)"));
     }
 
     #[test]

@@ -15,8 +15,8 @@ import { build, city, join, predictWasm, sleep, startServer, until } from "./har
 const legacy = process.env.LEGACY_PHYS === "1"; // the pre-fix build: smoothed car poses, no townsfolk in the world, no memory of what the car hit
 const { wasm } = build({ dev: true });
 const srv = await startServer({ wasm });
-const net = await join(srv.base, "Probe");
-const buddy = await join(srv.base, "Buddy"); // (a round needs two)
+const net = await join(srv.base, "Probe", 0, { checkSchema: false });
+const buddy = await join(srv.base, "Buddy", 0, { checkSchema: false }); // (a round needs two)
 const me = net.state.players.get(net.sessionId);
 const module = await compilePredict(predictWasm());
 const predict = new Predict(net);

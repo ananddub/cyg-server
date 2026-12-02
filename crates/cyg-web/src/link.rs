@@ -170,7 +170,7 @@ impl RtcLink {
 
         // Channel opens, resolved for the awaits below.
         let opened = js_sys::Promise::new(&mut |resolve, reject| {
-            let rej = reject.clone();
+            let rej = reject;
             let on_open = Closure::<dyn FnMut()>::new(move || {
                 let _ = resolve.call0(&JsValue::NULL);
             });
@@ -347,7 +347,7 @@ impl Signaling {
             });
             ws2.set_onopen(Some(on_open.as_ref().unchecked_ref()));
             keep.push(Box::new(on_open));
-            let rej = reject.clone();
+            let rej = reject;
             let on_err = Closure::<dyn FnMut()>::new(move || {
                 let _ = rej.call1(&JsValue::NULL, &JsValue::from_str("signaling socket failed"));
             });

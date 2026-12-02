@@ -1,3 +1,5 @@
+import type { GameState as GenGameState } from "../net/cyg.gen.ts";
+
 /**
  * The shapes the client works with. On cyg-server nothing here is a schema class: `net/CygNet`
  * decodes the room's flat entity-id blocks (see `room/src/ids.rs`) into these plain objects, with
@@ -170,19 +172,26 @@ export interface Grenade {
   bornMs: number;
 }
 
-/** What the room has synced to this client. Keys are the entity's index in its kind, as strings. */
-export interface GameState {
-  players: Map<string, Player>;
-  cars: Map<string, Car>;
-  npcs: Map<string, Npc>;
-  pickups: Map<string, Pickup>;
-  bins: Map<string, Bin>;
+/**
+ * What each kind of entity is on this client (the game's own shapes: ids are strings, enums are numbers).
+ * The keys are the generated `Kind | Singleton` of `cyg.gen.ts`: leave one out, or add one the room does
+ * not have, and `GameState` below stops compiling.
+ */
+export interface GameEntities {
+  players: Player;
+  cars: Car;
+  npcs: Npc;
+  pickups: Pickup;
+  bins: Bin;
   /** Fallen lamp posts → which way (256ths of a turn). */
-  poles: Map<string, number>;
+  poles: number;
   /** Manholes with their lids off → which way the lid fell (256ths of a turn). */
-  manholes: Map<string, number>;
-  grenades: Map<string, Grenade>;
-  roster: Map<string, PlayerInfo>;
+  manholes: number;
+  grenades: Grenade;
+  roster: PlayerInfo;
   round: Round;
   garbage: Garbage;
 }
+
+/** What the room has synced to this client. Keys are the entity's index in its kind, as strings. */
+export type GameState = GenGameState<GameEntities>;

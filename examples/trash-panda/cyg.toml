@@ -30,6 +30,7 @@ ts_room = "town"
 ts_server = "trash_panda::room::msg::ServerMsg"
 ts_client = "trash_panda::room::msg::ClientMsg"
 ts_input = "trash_panda::sim::predict::Cmd"
+ts_options = "trash_panda::room::TownOptions"   # `connectTownRoom(url, { options })` is typed
 # one block of `SPAN` ids per kind, in `state/ids.rs` order; the singletons follow the last block
 ts_entities = [
   "players=trash_panda::state::PlayerSt",

@@ -91,6 +91,12 @@ pub trait CygMessage: Sized + 'static {
     fn ts_definition() -> &'static str;
 }
 
+/// A room's join options (`on_join(.., options)`), derived by `#[derive(CygOptions)]`.
+pub trait CygOptions {
+    /// `export interface Name { … }` for `cyg.gen.ts`.
+    fn ts_definition() -> &'static str;
+}
+
 /// Client-to-server typed command enum derived by `#[derive(CygInput)]`.
 pub trait CygInput: Sized + 'static {
     /// Encode as compact binary `[variant_idx: u8][fields LE...]` (<= 128 bytes).

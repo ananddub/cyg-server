@@ -28,6 +28,8 @@ use crate::{now_ms, now_u64};
 const RTC_SETUP_MS: i32 = 4000;
 
 pub(crate) struct RoomInner {
+    /// Reused for outgoing `Uint8Array` payloads so `send` does not allocate per call.
+    pub send_scratch: Vec<u8>,
     pub room_id: String,
     pub session_id: String,
     pub target_ws_url: String,
@@ -46,6 +48,8 @@ pub(crate) struct RoomInner {
     /// The server→client enum (`__server_schema`); `onEnum` decodes with it when present.
     pub server_schema: Rc<Vec<EnumVariant>>,
     pub input_schema: Vec<EnumVariant>,
+    /// FNV-1a hashes (hex) of the schema texts the server sent: `msg`, `server`, `input` (see `schemaHashes`).
+    pub schema_hashes: Vec<(&'static str, String)>,
     pub input_obj: Option<JsValue>,
     pub any_event_listeners: Rc<Vec<js_sys::Function>>,
     pub drop_listeners: Rc<Vec<js_sys::Function>>,
@@ -115,6 +119,21 @@ fn stub_imports(module: &js_sys::WebAssembly::Module) -> js_sys::Object {
 #[wasm_bindgen]
 pub struct Room {
     inner: Rc<RefCell<RoomInner>>,
+}
+
+/// FNV-1a 64 of `bytes` as 16 lowercase hex digits (the `cyg` CLI hashes the same schema texts).
+pub(crate) fn fnv1a_hex(bytes: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+fn record_schema_hash(hashes: &mut Vec<(&'static str, String)>, part: &'static str, payload: &[u8]) {
+    hashes.retain(|(p, _)| *p != part);
+    hashes.push((part, fnv1a_hex(payload)));
 }
 
 #[wasm_bindgen]
@@ -599,6 +618,17 @@ impl Room {
     }
 
     /// Commands the server has not acknowledged, oldest first: `[{ number, data }]`.
+    /// FNV-1a 64 hashes (16 hex digits) of the schema texts the server announced so far, by part:
+    /// `{ msg?, server?, input? }`. The generated client compares them with its own `SCHEMA_HASHES`.
+    #[wasm_bindgen(getter, js_name = schemaHashes)]
+    pub fn schema_hashes(&self) -> JsValue {
+        let obj = js_sys::Object::new();
+        for (part, hash) in &self.inner.borrow().schema_hashes {
+            let _ = crate::js::set(&obj, part, &JsValue::from_str(hash));
+        }
+        obj.into()
+    }
+
     #[wasm_bindgen(getter, js_name = pendingCommands)]
     pub fn pending_commands(&self) -> js_sys::Array {
         let b = self.inner.borrow();
@@ -685,22 +715,26 @@ impl Room {
     }
 
     pub fn send(&self, kind: &str, data: JsValue) {
-        let bytes = if let Some(s) = data.as_string() {
-            s.into_bytes()
+        let mut scratch = std::mem::take(&mut self.inner.borrow_mut().send_scratch);
+        scratch.clear();
+        if let Some(s) = data.as_string() {
+            scratch.extend_from_slice(s.as_bytes());
         } else if data.is_instance_of::<js_sys::Uint8Array>() {
-            js_sys::Uint8Array::from(data).to_vec()
+            let arr = js_sys::Uint8Array::from(data);
+            scratch.resize(arr.length() as usize, 0);
+            arr.copy_to(&mut scratch);
         } else if let Ok(json) = js_sys::JSON::stringify(&data) {
-            json.as_string().unwrap_or_default().into_bytes()
-        } else {
-            Vec::new()
-        };
+            scratch.extend_from_slice(json.as_string().unwrap_or_default().as_bytes());
+        }
         let mut inner = self.inner.borrow_mut();
-        let frame = inner.core.encode_message(kind, &bytes);
+        let frame = inner.core.encode_message(kind, &scratch);
         if !inner.core.session.hold(&frame)
             && let Some(ws) = &inner.ws
         {
             ws.send(&frame);
         }
+        // Keep the allocation for the next send.
+        inner.send_scratch = scratch;
     }
 
     #[wasm_bindgen(js_name = sendEnum)]
@@ -794,6 +828,7 @@ impl Room {
         core.session.start(ReconnectPolicy::default(), true, now_u64());
 
         let inner = Rc::new(RefCell::new(RoomInner {
+            send_scratch: Vec::new(),
             room_id,
             session_id: String::new(),
             target_ws_url: ws_url,
@@ -808,6 +843,7 @@ impl Room {
             msg_schema: Rc::new(Vec::new()),
             server_schema: Rc::new(Vec::new()),
             input_schema: Vec::new(),
+            schema_hashes: Vec::new(),
             input_obj: None,
             any_event_listeners: Rc::new(Vec::new()),
             drop_listeners: Rc::new(Vec::new()),
@@ -939,19 +975,23 @@ impl Room {
         ws.set_binary_type(BinaryType::Arraybuffer);
 
         let weak_msg = Rc::downgrade(inner);
+        // One scratch buffer for every inbound packet instead of a fresh `Vec` each.
+        let mut packet_buf: Vec<u8> = Vec::new();
         let onmessage = Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
             let Some(cell) = weak_msg.upgrade() else {
                 return;
             };
             let data = ev.data();
-            let bytes = if let Some(ab) = data.dyn_ref::<js_sys::ArrayBuffer>() {
-                js_sys::Uint8Array::new(ab).to_vec()
+            let view = if let Some(ab) = data.dyn_ref::<js_sys::ArrayBuffer>() {
+                js_sys::Uint8Array::new(ab)
             } else if let Some(u8arr) = data.dyn_ref::<js_sys::Uint8Array>() {
-                u8arr.to_vec()
+                u8arr.clone()
             } else {
                 return;
             };
-            Self::handle_packet(&cell, &bytes);
+            packet_buf.resize(view.length() as usize, 0);
+            view.copy_to(&mut packet_buf);
+            Self::handle_packet(&cell, &packet_buf);
         });
         ws.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
 
@@ -1057,6 +1097,7 @@ impl Room {
                 ClientEvent::Message { kind, payload } => {
                     if kind == "__bin_schema" {
                         let text = String::from_utf8_lossy(&payload);
+                        record_schema_hash(&mut inner.borrow_mut().schema_hashes, "msg", &payload);
                         if let Some(variants) = parse_schema(&text) {
                             inner.borrow_mut().msg_schema = Rc::new(variants);
                         }
@@ -1064,6 +1105,7 @@ impl Room {
                     }
                     if kind == "__server_schema" {
                         let text = String::from_utf8_lossy(&payload);
+                        record_schema_hash(&mut inner.borrow_mut().schema_hashes, "server", &payload);
                         if let Some(variants) = parse_schema(&text) {
                             inner.borrow_mut().server_schema = Rc::new(variants);
                         }
@@ -1071,6 +1113,7 @@ impl Room {
                     }
                     if kind == "__input_schema" {
                         let text = String::from_utf8_lossy(&payload);
+                        record_schema_hash(&mut inner.borrow_mut().schema_hashes, "input", &payload);
                         if let Some(variants) = parse_schema(&text) {
                             let mut b = inner.borrow_mut();
                             b.input_schema = variants;
@@ -1116,7 +1159,7 @@ impl Room {
                     };
                     if !any_cbs.is_empty() {
                         let obj = js_sys::Object::new();
-                        let _ = crate::js::set(&obj, "type", &kind.clone().into());
+                        let _ = crate::js::set(&obj, "type", &kind.into());
                         if let Some(src) = decoded.dyn_ref::<js_sys::Object>()
                             && !decoded.is_null()
                         {

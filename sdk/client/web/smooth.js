@@ -47,6 +47,7 @@ export class PoseSmoother {
    */
   constructor(o) {
     this.channels = o.channels;
+    this.channelSet = new Set(o.channels);
     this.angles = new Set(o.angles ?? []);
     this.position = o.position ?? o.channels.slice(0, 3);
     this.local = o.local ?? [];
@@ -132,10 +133,28 @@ export class PoseSmoother {
 
   /** The drawn value of `field`; `raw` is what the game logic reads (returned for channels not smoothed). */
   display(field, raw) {
-    if (!this.channels.includes(field)) return raw;
+    if (!this.channelSet.has(field)) return raw;
     this.follow();
     const out = this.smooth ? this.fs[field] : this.target()[field];
     return (this.angles.has(field) ? wrapPi(out) : out) + (this.off[field] ?? 0);
+  }
+
+  /**
+   * The whole drawn pose in one call: `out[k] = display(k, state[k])` for each of `fields` (default:
+   * every channel). One follower advance and no per-field lookups, so a render loop reading a dozen
+   * channels does not pay for each. `out` is reused when given, so nothing is allocated.
+   */
+  pose(state, out = {}, fields = this.channels) {
+    this.follow();
+    const smooth = this.smooth, fs = this.fs, off = this.off;
+    const t = smooth ? null : this.target();
+    for (let i = 0; i < fields.length; i++) {
+      const k = fields[i];
+      if (!this.channelSet.has(k)) { out[k] = state[k]; continue; }
+      const v = smooth ? fs[k] : t[k];
+      out[k] = (this.angles.has(k) ? wrapPi(v) : v) + (off[k] ?? 0);
+    }
+    return out;
   }
 
   target() {

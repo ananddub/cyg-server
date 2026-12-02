@@ -120,7 +120,7 @@ pub fn files(name: &str, template: Template, sdk: &Sdk) -> Vec<(String, String)>
     v
 }
 
-const BASIC_MAIN_TS: &str = r##"import { connectMainRoom, WORLD_ID } from "./cyg.gen";
+const BASIC_MAIN_TS: &str = r##"import { connectMainRoom, rawRoom, WORLD_ID } from "./cyg.gen";
 
 const out = document.getElementById("out")!;
 const lines: string[] = [];
@@ -131,16 +131,18 @@ function log(line: string) {
 
 const base = import.meta.env.VITE_SERVER_URL || `${location.protocol}//${location.host}`;
 const room = await connectMainRoom(base);
-log(`joined room ${room.raw.roomId} as ${room.raw.sessionId} via ${room.raw.transport}`);
-room.raw.onStateChange(() => {
-  const world = room.raw.state.entity(WORLD_ID);
+// (the typed `room` has `input` / `msg` / `onMessage`; the raw cyg-web room is the engine's escape hatch for state reads)
+const raw = rawRoom(room);
+log(`joined room ${raw.roomId} as ${room.sessionId} via ${raw.transport}`);
+raw.onStateChange(() => {
+  const world = raw.state.entity(WORLD_ID);
   log(`players ${world?.get("players")} · ticks ${world?.get("ticks")}`);
 });
 "##;
 
 const PREDICT_MAIN_TS: &str = r##"// A predicted multiplayer starter: your square moves the instant you press a key (the SAME `step` the
 // server runs, compiled to game.predict.wasm), the server's answer reconciles it, others are interpolated.
-import { connectMainRoom, eidOf } from "./cyg.gen";
+import { connectMainRoom, eidOf, rawRoom } from "./cyg.gen";
 
 const canvas = document.getElementById("view") as HTMLCanvasElement;
 const g = canvas.getContext("2d")!;
@@ -150,8 +152,8 @@ const STEP_MS = 1000 / 30; // the server's tick
 
 const base = import.meta.env.VITE_SERVER_URL || `${location.protocol}//${location.host}`;
 const room = await connectMainRoom(base);
-const raw = room.raw;
-const me = eidOf("players", Number(raw.sessionId));
+const raw = rawRoom(room);
+const me = eidOf("players", Number(room.sessionId));
 await room.ready(8000, () => raw.state.entity(me) !== undefined);
 
 // Other players are drawn a little in the past, between the server's patches.

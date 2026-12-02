@@ -61,7 +61,7 @@ fn parse_attr(attr: TokenStream) -> Result<RoomMetaAttr, TokenStream> {
             }
             return Err(Error::new_at_tokens(&tokens[i], "expected attribute key").to_compile_error());
         };
-        if key.to_string() == "manual_sync" {
+        if key == "manual_sync" {
             if matches!(tokens.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '=') {
                 return Err(Error::new_at_tokens(
                     &tokens[i + 1],
@@ -556,7 +556,7 @@ pub fn expand(attr_tokens: TokenStream, item_tokens: TokenStream) -> TokenStream
         None
     };
     let has_options_type = unified_out.is_some() || imp.body_items.iter().any(|m| {
-        matches!(m, venial::ImplMember::AssocType(t) if t.name.to_string() == "Options")
+        matches!(m, venial::ImplMember::AssocType(t) if t.name == "Options")
     });
     let item_out = if let Some(ts) = unified_out {
         ts
@@ -638,7 +638,7 @@ pub fn expand(attr_tokens: TokenStream, item_tokens: TokenStream) -> TokenStream
         quote! {}
     };
 
-    let (typed_call, typed_args) = typed_msg_fn.clone().unwrap_or_else(|| {
+    let (typed_call, typed_args) = typed_msg_fn.unwrap_or_else(|| {
         (
             proc_macro2::Ident::new("on_message", proc_macro2::Span::call_site()),
             vec![quote! { &engine_sdk::RoomContext }, quote! { client }, quote! { __typed_msg }],

@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
 import { Predict } from "../src/net/Predict.ts";
+import { SCHEMA_HASH, SCHEMA_HASHES } from "../src/net/cyg.gen.ts";
 import { EID } from "../src/net/CygNet.ts";
 import { compilePredict, EMPTY_WORLD, encodeWorld, RaccoonStepper } from "../src/net/PredictWasm.ts";
 import { stepEvents } from "../src/net/stepEvents.ts";
@@ -47,6 +48,20 @@ describe("suite 1: cyg.toml as shipped", () => {
   after(async () => {
     for (const r of rooms) r.leave();
     await srv?.stop();
+  });
+
+  test("join: a stale cyg.gen.ts fails loudly (SCHEMA_HASH handshake)", async () => {
+    assert.match(SCHEMA_HASH, /^[0-9a-f]{16}$/);
+    assert.deepEqual(A.raw.schemaHashes, SCHEMA_HASHES, "the server announced exactly the schemas this client was generated from");
+    for (const part of Object.keys(SCHEMA_HASHES)) {
+      const good = SCHEMA_HASHES[part];
+      SCHEMA_HASHES[part] = "0000000000000000"; // an older generated file
+      try {
+        await assert.rejects(join(srv.base, "Stale", 1), (e) => e.name === "SchemaMismatchError" && /Schema mismatch — run cyg build/.test(e.message) && e.message.includes(part), part);
+      } finally {
+        SCHEMA_HASHES[part] = good;
+      }
+    }
   });
 
   test("join: two seats, own entities, schemas, tick rate", async () => {
@@ -301,14 +316,16 @@ describe("suite 1: cyg.toml as shipped", () => {
 });
 
 // ------------------------------------------------------------------------------------------
+/** The dev build has extra `ClientMsg` variants (dbg_*): its schema is not the shipped client's. */
+const DEV = { checkSchema: false };
 describe("suite 2: dev build — combat and secrecy", () => {
   let srv, A, B, spot;
   const tp = (net, x, z) => net.raw.msg.DbgTp({ x, z, y: 0, yaw: 0, with_yaw: false });
   before(async () => {
     const { wasm } = build({ dev: true });
     srv = await startServer({ wasm });
-    A = track(await join(srv.base, "Ann"));
-    B = track(await join(srv.base, "Ben"));
+    A = track(await join(srv.base, "Ann", 0, DEV));
+    B = track(await join(srv.base, "Ben", 0, DEV));
     await mkLive(A, B);
     spot = city.spawns[0];
   });

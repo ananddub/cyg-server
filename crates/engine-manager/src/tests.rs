@@ -443,7 +443,7 @@ mod shuttle_tests {
                 let ticket = reg.reserve_seat_ticket("arena", 100, 50).unwrap();
 
                 let r1 = std::sync::Arc::clone(&reg);
-                let tok = ticket.token.clone();
+                let tok = ticket.token;
                 let t1 = shuttle::thread::spawn(move || r1.consume_seat_ticket(&tok, 200).is_ok());
 
                 let r2 = std::sync::Arc::clone(&reg);

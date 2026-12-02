@@ -32,8 +32,8 @@ export const kindOf = (eid: number): Kind | Singleton | null => {
 export const indexOf = (eid: number) => eid % SPAN;
 export const eidOf = (kind: Kind, index: number) => KIND_OF_BLOCK.indexOf(kind) * SPAN + index;
 
-/** `[client name, wire name, conv?]`: `conv` is `"b"` for a boolean and `"s"` for a string (numbers: none). */
-export type Field = readonly [client: string, wire: string, conv?: "b" | "s"];
+/** A plain `"name"` (client name == wire name, a number) or `[client name, wire name, conv?]`: `conv` is `"b"` for a boolean and `"s"` for a string. */
+export type Field = string | readonly [client: string, wire: string, conv?: "b" | "s"];
 
 /** `trash_panda::state::PlayerSt`: wire field names. */
 export interface PlayerSt {
@@ -71,40 +71,76 @@ export interface PlayerSt {
   life: number;
   aoi: number;
 }
+/** `players` as the client decodes it: camelCase names, the wire types. */
+export interface PlayerStEntity {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  yaw: number;
+  mode: number;
+  veh: number;
+  lx: number;
+  ly: number;
+  lz: number;
+  lyaw: number;
+  steer: number;
+  yawRate: number;
+  grounded: boolean;
+  weapon: number;
+  ammo1: number;
+  ammo2: number;
+  ammo3: number;
+  ammo4: number;
+  cd: number;
+  timer: number;
+  zoomies: number;
+  charge: number;
+  coyote: number;
+  stench: number;
+  aim: number;
+  name: string;
+  look: number;
+  hp: number;
+  life: number;
+  aoi: number;
+}
 export const PLAYERS_FIELDS: Field[] = [
-  ["x", "x"],
-  ["y", "y"],
-  ["z", "z"],
-  ["vx", "vx"],
-  ["vy", "vy"],
-  ["vz", "vz"],
-  ["yaw", "yaw"],
-  ["mode", "mode"],
-  ["veh", "veh"],
-  ["lx", "lx"],
-  ["ly", "ly"],
-  ["lz", "lz"],
-  ["lyaw", "lyaw"],
-  ["steer", "steer"],
+  "x",
+  "y",
+  "z",
+  "vx",
+  "vy",
+  "vz",
+  "yaw",
+  "mode",
+  "veh",
+  "lx",
+  "ly",
+  "lz",
+  "lyaw",
+  "steer",
   ["yawRate", "yaw_rate"],
   ["grounded", "grounded", "b"],
-  ["weapon", "weapon"],
-  ["ammo1", "ammo1"],
-  ["ammo2", "ammo2"],
-  ["ammo3", "ammo3"],
-  ["ammo4", "ammo4"],
-  ["cd", "cd"],
-  ["timer", "timer"],
-  ["zoomies", "zoomies"],
-  ["charge", "charge"],
-  ["coyote", "coyote"],
-  ["stench", "stench"],
-  ["aim", "aim"],
+  "weapon",
+  "ammo1",
+  "ammo2",
+  "ammo3",
+  "ammo4",
+  "cd",
+  "timer",
+  "zoomies",
+  "charge",
+  "coyote",
+  "stench",
+  "aim",
   ["name", "name", "s"],
-  ["look", "look"],
-  ["hp", "hp"],
-  ["life", "life"],
-  ["aoi", "aoi"],
+  "look",
+  "hp",
+  "life",
+  "aoi",
 ];
 
 /** `trash_panda::state::CarSt`: wire field names. */
@@ -125,21 +161,23 @@ export interface CarSt {
   state: number;
   siren: boolean;
 }
+/** `cars` as the client decodes it (every wire name is already camelCase). */
+export type CarStEntity = CarSt;
 export const CARS_FIELDS: Field[] = [
-  ["id", "id"],
-  ["kind", "kind"],
-  ["paint", "paint"],
-  ["x", "x"],
-  ["y", "y"],
-  ["z", "z"],
-  ["vx", "vx"],
-  ["vz", "vz"],
-  ["yaw", "yaw"],
-  ["steer", "steer"],
-  ["lights", "lights"],
-  ["driver", "driver"],
-  ["hp", "hp"],
-  ["state", "state"],
+  "id",
+  "kind",
+  "paint",
+  "x",
+  "y",
+  "z",
+  "vx",
+  "vz",
+  "yaw",
+  "steer",
+  "lights",
+  "driver",
+  "hp",
+  "state",
   ["siren", "siren", "b"],
 ];
 
@@ -155,16 +193,18 @@ export interface NpcSt {
   state: number;
   look: number;
 }
+/** `npcs` as the client decodes it (every wire name is already camelCase). */
+export type NpcStEntity = NpcSt;
 export const NPCS_FIELDS: Field[] = [
-  ["x", "x"],
-  ["y", "y"],
-  ["z", "z"],
-  ["vx", "vx"],
-  ["vy", "vy"],
-  ["vz", "vz"],
-  ["yaw", "yaw"],
-  ["state", "state"],
-  ["look", "look"],
+  "x",
+  "y",
+  "z",
+  "vx",
+  "vy",
+  "vz",
+  "yaw",
+  "state",
+  "look",
 ];
 
 /** `trash_panda::state::GrenadeSt`: wire field names. */
@@ -179,15 +219,27 @@ export interface GrenadeSt {
   seq: number;
   born_ms: number;
 }
+/** `grenades` as the client decodes it: camelCase names, the wire types. */
+export interface GrenadeStEntity {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  owner: number;
+  seq: number;
+  bornMs: number;
+}
 export const GRENADES_FIELDS: Field[] = [
-  ["x", "x"],
-  ["y", "y"],
-  ["z", "z"],
-  ["vx", "vx"],
-  ["vy", "vy"],
-  ["vz", "vz"],
-  ["owner", "owner"],
-  ["seq", "seq"],
+  "x",
+  "y",
+  "z",
+  "vx",
+  "vy",
+  "vz",
+  "owner",
+  "seq",
   ["bornMs", "born_ms"],
 ];
 
@@ -205,24 +257,31 @@ export interface PickupSt {
   oz: number;
   at: number;
 }
+/** `pickups` as the client decodes it (every wire name is already camelCase). */
+export type PickupStEntity = PickupSt;
 export const PICKUPS_FIELDS: Field[] = [
-  ["x", "x"],
-  ["y", "y"],
-  ["z", "z"],
-  ["kind", "kind"],
+  "x",
+  "y",
+  "z",
+  "kind",
   ["active", "active", "b"],
   ["loose", "loose", "b"],
-  ["carrier", "carrier"],
-  ["ox", "ox"],
-  ["oy", "oy"],
-  ["oz", "oz"],
-  ["at", "at"],
+  "carrier",
+  "ox",
+  "oy",
+  "oz",
+  "at",
 ];
 
 /** `trash_panda::state::BinSt`: wire field names. */
 export interface BinSt {
   lid_off: boolean;
   lid_yaw: number;
+}
+/** `bins` as the client decodes it: camelCase names, the wire types. */
+export interface BinStEntity {
+  lidOff: boolean;
+  lidYaw: number;
 }
 export const BINS_FIELDS: Field[] = [
   ["lidOff", "lid_off", "b"],
@@ -233,16 +292,20 @@ export const BINS_FIELDS: Field[] = [
 export interface PoleSt {
   fall: number;
 }
+/** `poles` as the client decodes it (every wire name is already camelCase). */
+export type PoleStEntity = PoleSt;
 export const POLES_FIELDS: Field[] = [
-  ["fall", "fall"],
+  "fall",
 ];
 
 /** `trash_panda::state::HoleSt`: wire field names. */
 export interface HoleSt {
   lid: number;
 }
+/** `manholes` as the client decodes it (every wire name is already camelCase). */
+export type HoleStEntity = HoleSt;
 export const MANHOLES_FIELDS: Field[] = [
-  ["lid", "lid"],
+  "lid",
 ];
 
 /** `trash_panda::state::RosterSt`: wire field names. */
@@ -259,18 +322,32 @@ export interface RosterSt {
   deaths: number;
   score: number;
 }
+/** `roster` as the client decodes it: camelCase names, the wire types. */
+export interface RosterStEntity {
+  name: string;
+  look: number;
+  connected: boolean;
+  status: number;
+  place: number;
+  wins: number;
+  killedBy: number;
+  roundKills: number;
+  kills: number;
+  deaths: number;
+  score: number;
+}
 export const ROSTER_FIELDS: Field[] = [
   ["name", "name", "s"],
-  ["look", "look"],
+  "look",
   ["connected", "connected", "b"],
-  ["status", "status"],
-  ["place", "place"],
-  ["wins", "wins"],
+  "status",
+  "place",
+  "wins",
   ["killedBy", "killed_by"],
   ["roundKills", "round_kills"],
-  ["kills", "kills"],
-  ["deaths", "deaths"],
-  ["score", "score"],
+  "kills",
+  "deaths",
+  "score",
 ];
 
 /** `trash_panda::state::RoundSt`: wire field names. */
@@ -295,26 +372,48 @@ export interface RoundSt {
   done_at: number;
   zstage: number;
 }
+/** `round` as the client decodes it: camelCase names, the wire types. */
+export interface RoundStEntity {
+  phase: number;
+  number: number;
+  goAt: number;
+  endsAt: number;
+  stopAt: number;
+  pace: number;
+  entrants: number;
+  alive: number;
+  winner: number;
+  winnerName: string;
+  zx0: number;
+  zz0: number;
+  zr0: number;
+  zx1: number;
+  zz1: number;
+  zr1: number;
+  shrinkAt: number;
+  doneAt: number;
+  zstage: number;
+}
 export const ROUND_FIELDS: Field[] = [
-  ["phase", "phase"],
-  ["number", "number"],
+  "phase",
+  "number",
   ["goAt", "go_at"],
   ["endsAt", "ends_at"],
   ["stopAt", "stop_at"],
-  ["pace", "pace"],
-  ["entrants", "entrants"],
-  ["alive", "alive"],
-  ["winner", "winner"],
+  "pace",
+  "entrants",
+  "alive",
+  "winner",
   ["winnerName", "winner_name", "s"],
-  ["zx0", "zx0"],
-  ["zz0", "zz0"],
-  ["zr0", "zr0"],
-  ["zx1", "zx1"],
-  ["zz1", "zz1"],
-  ["zr1", "zr1"],
+  "zx0",
+  "zz0",
+  "zr0",
+  "zx1",
+  "zz1",
+  "zr1",
   ["shrinkAt", "shrink_at"],
   ["doneAt", "done_at"],
-  ["zstage", "zstage"],
+  "zstage",
 ];
 
 /** `trash_panda::state::GarbageSt`: wire field names. */
@@ -326,13 +425,15 @@ export interface GarbageSt {
   at: number;
   truck: number;
 }
+/** `garbage` as the client decodes it (every wire name is already camelCase). */
+export type GarbageStEntity = GarbageSt;
 export const GARBAGE_FIELDS: Field[] = [
-  ["phase", "phase"],
-  ["x", "x"],
-  ["z", "z"],
-  ["yaw", "yaw"],
-  ["at", "at"],
-  ["truck", "truck"],
+  "phase",
+  "x",
+  "z",
+  "yaw",
+  "at",
+  "truck",
 ];
 
 export const FIELDS: Record<Kind, Field[]> = {
@@ -352,6 +453,38 @@ export const SINGLETON_FIELDS: Record<Singleton, Field[]> = {
   round: ROUND_FIELDS,
   garbage: GARBAGE_FIELDS,
 };
+
+// ---- the typed state ----
+/** Every entity kind and singleton → the object the client decodes it into. */
+export interface EntityTypes {
+  players: PlayerStEntity;
+  cars: CarStEntity;
+  npcs: NpcStEntity;
+  grenades: GrenadeStEntity;
+  pickups: PickupStEntity;
+  bins: BinStEntity;
+  poles: PoleStEntity;
+  manholes: HoleStEntity;
+  roster: RosterStEntity;
+  round: RoundStEntity;
+  garbage: GarbageStEntity;
+}
+/** The decoded entity of `K`. */
+export type EntityOf<K extends Kind | Singleton> = EntityTypes[K];
+/** The field names of `K` (client names: `yawRate`, not `yaw_rate`). */
+export type FieldOf<K extends Kind | Singleton> = Extract<keyof EntityTypes[K], string>;
+/** The names of `E`'s numeric fields (what a sampled / smoothed read can ask for). */
+export type NumKeys<E> = { [F in Extract<keyof E, string>]: E[F] extends number ? F : never }[Extract<keyof E, string>];
+/** What the client holds per kind (`E` swaps in the game's own entity types): a map per kind, plus the singletons. */
+export type GameState<E extends { [K in Kind | Singleton]: unknown } = EntityTypes> = { [K in Kind]: Map<string, E[K]> } & { [K in Singleton]: E[K] };
+/** Typed state callbacks: `onAdd` (also for what is already there), `onChange` (after a patch changed it), `onRemove`, `listen` (one field). */
+export interface StateHooks<E extends { [K in Kind | Singleton]: unknown } = EntityTypes> {
+  onAdd<K extends Kind>(kind: K, fn: (entity: E[K], key: string) => void): void;
+  onChange<K extends Kind>(kind: K, fn: (entity: E[K], key: string) => void): void;
+  onRemove<K extends Kind>(kind: K, fn: (entity: E[K], key: string) => void): void;
+  /** Call `fn(value, previous)` whenever `entity.field` changes; returns the unsubscriber. */
+  listen<T extends object, F extends Extract<keyof T, string>>(entity: T, field: F, fn: (value: T[F], previous: T[F]) => void): () => void;
+}
 
 /** Everything the server tells a client (`trash_panda::room::msg::ServerMsg`). */
 export type ServerMsg = { type: "Feed"; text: string; icon: string } | { type: "Round"; event: number; number: number; winner: number; name: string } | { type: "Out"; s: number; place: number; alive: number } | { type: "Kill"; killer: string; ks: number; victim: string; vs: number; weapon: string; car: number } | { type: "Standings"; ids: number[]; places: number[]; kills: number[] } | { type: "Honk"; id: number } | { type: "Taunt"; s: number; can: number; manhole: number } | { type: "Shot"; s: number; weapon: number; ox: number; oy: number; oz: number; yaw: number; pitch: number } | { type: "Hit"; t: number } | { type: "Punch"; s: number } | { type: "Ko"; x: number; z: number; pts: number } | { type: "Boom"; x: number; y: number; z: number; r: number; car: boolean } | { type: "Splat"; x: number; y: number; z: number; n: number; c: number; t: number; s: number; l: number[] } | { type: "Crash"; x: number; z: number; big: boolean } | { type: "Bin"; c: number; s: number; b: number; x: number; z: number } | { type: "Unhide"; s: number; c: number; y: number } | { type: "Taken"; c: number } | { type: "Knock"; c: number } | { type: "Manhole"; m: number; s: number; e: number } | { type: "Gull"; s: number; x: number; y: number; z: number } | { type: "Poop"; s: number; x: number; y: number; z: number; vx: number; vy: number; vz: number } | { type: "Shoo"; s: number; b: number } | { type: "Pooped"; v: number; b: number; x: number; y: number; z: number; h: boolean } | { type: "Garbage"; e: number };
@@ -374,50 +507,105 @@ export interface InputApi {
   Frame(mx: number, mz: number, throttle: number, steer: number, aim: number, pitch: number, buttons: number, weapon: number): Uint8Array;
 }
 
+/** Join options (`trash_panda::room::TownOptions`): `connect…Room(url, { options })`. */
+export interface TownOptions { name?: string; look?: number; }
+
+// ---- schema handshake: the schemas this file was generated from ----
+/** Schema parts hashed (`cyg-web` hashes the schema JSON the server sends on join the same way). */
+export type SchemaPart = "msg" | "server" | "input";
+export const SCHEMA_HASHES: Readonly<Record<SchemaPart, string>> = { msg: "51ea1b9cb78fa0a2", server: "51abc6e708a11c5f", input: "a0c06ad861546f94" };
+/** One hash of all of them. */
+export const SCHEMA_HASH = "574ec858cf771baf";
+/** Thrown on join when the server's schemas are not the ones this file was generated from. */
+export class SchemaMismatchError extends Error {
+  readonly part: SchemaPart | "runtime";
+  readonly expected: string;
+  readonly actual: string;
+  constructor(part: SchemaPart | "runtime", expected: string, actual: string) {
+    super(`Schema mismatch — run cyg build (the server's ${part} schema is ${actual}, this client was generated from ${expected}; SCHEMA_HASH ${SCHEMA_HASH})`);
+    this.name = "SchemaMismatchError";
+    this.part = part;
+    this.expected = expected;
+    this.actual = actual;
+  }
+}
+
 // ---- the room ----
-/** A joined `town` room with the schemas of its Rust types: typed input, messages and server messages. */
+/** The wrapped `cyg-web` room, for the engine's own netcode layer (interpolation, prediction, state decoding). Game code uses the typed `TownRoom` instead. @internal */
+export function rawRoom(room: TownRoom): Room {
+  return RAWS.get(room)!;
+}
+const RAWS = new WeakMap<object, Room>();
+
+/** A joined `town` room with the schemas of its Rust types: typed input, messages and server messages. The raw `cyg-web` room stays inside (see `rawRoom`). */
 export class TownRoom {
-  readonly raw: Room;
+  readonly #raw: Room;
+  #check = true;
   private readonly handlers = new Map<string, Array<(m: any) => void>>();
   constructor(raw: Room) {
-    this.raw = raw;
+    this.#raw = raw;
+    RAWS.set(this, raw);
     // `onEnum` decodes against the room's server-message schema (sent on join): `{ type, ...fields }`
     raw.onEnum((m: ServerMsg) => { for (const fn of this.handlers.get(m.type) ?? []) fn(m); });
   }
+  /** This player's session id. */
+  get sessionId(): string { return this.#raw.sessionId; }
   /** Typed input senders (available once `ready()` resolved). */
-  get input(): InputApi { return this.raw.input; }
+  get input(): InputApi { return this.#raw.input; }
   /** Typed client messages (available once `ready()` resolved). */
-  get msg(): ClientMsgApi { return this.raw.msg; }
+  get msg(): ClientMsgApi { return this.#raw.msg; }
   /** Handle a server message by its tag; the handler gets exactly that variant. */
   onMessage<T extends ServerMsgTag>(tag: T, cb: (m: ServerMsgOf<T>) => void): void {
     let l = this.handlers.get(tag);
     if (!l) this.handlers.set(tag, (l = []));
     l.push(cb);
   }
-  /** Resolves once the room's typed schemas arrived (and `also()`, e.g. our own player in the state). */
+  /** Leave the room (`consented`: the seat is freed at once). */
+  leave(consented = true): void { this.#raw.leave(consented); }
+  /** Throws a `SchemaMismatchError` when a schema the server announced is not the one `cyg.gen.ts` was generated from. Parts not yet received are skipped. (`checkSchema: false` in the join options turns it off, e.g. against a dev build with extra messages.) */
+  checkSchema(): void {
+    if (!this.#check) return;
+    const got = this.#raw.schemaHashes as Partial<Record<SchemaPart, string>> | undefined;
+    if (!got) throw new SchemaMismatchError("runtime", SCHEMA_HASH, "unknown (the cyg-web build predates the schema handshake)");
+    for (const part of Object.keys(SCHEMA_HASHES) as SchemaPart[]) {
+      const actual = got[part];
+      if (actual !== undefined && actual !== SCHEMA_HASHES[part]) throw new SchemaMismatchError(part, SCHEMA_HASHES[part], actual);
+    }
+  }
+  /** Resolves once the room's typed schemas arrived (and `also()`, e.g. our own player in the state). Rejects with a `SchemaMismatchError` when a stale `cyg.gen.ts` meets a newer server. */
   async ready(timeoutMs = 8000, also: () => boolean = () => true): Promise<void> {
+    const raw = this.#raw;
     const deadline = Date.now() + timeoutMs;
-    while (!(this.raw.sessionId !== undefined && !!this.raw.input?.Frame && !!this.raw.msg?.Honk) || !also()) {
+    while (!(raw.sessionId !== undefined && !!raw.input?.Frame && !!raw.msg?.Honk) || !also()) {
+      this.checkSchema();
       if (Date.now() > deadline) throw new Error("the room never sent its schemas");
       await new Promise((r) => setTimeout(r, 15));
     }
+    this.checkSchema();
   }
 
   /** Join (or create) the room: loads cyg-web, connects, and waits for the schemas. */
-  static async connect(baseUrl: string, opts: { options?: unknown; room?: string; transport?: Transport; iceServers?: string[] } = {}): Promise<TownRoom> {
+  static async connect(baseUrl: string, opts: { options?: TownOptions; room?: string; transport?: Transport; iceServers?: string[]; checkSchema?: boolean } = {}): Promise<TownRoom> {
     const room = await TownRoom.join(baseUrl, opts);
-    await room.ready();
+    try {
+      await room.ready();
+    } catch (e) {
+      room.leave(); // do not keep a seat this client cannot use
+      throw e;
+    }
     return room;
   }
 
   /** Like `connect`, without waiting for the schemas. */
-  static async join(baseUrl: string, opts: { options?: unknown; room?: string; transport?: Transport; iceServers?: string[] } = {}): Promise<TownRoom> {
+  static async join(baseUrl: string, opts: { options?: TownOptions; room?: string; transport?: Transport; iceServers?: string[]; checkSchema?: boolean } = {}): Promise<TownRoom> {
     await initCygWeb();
     const client = new Client(baseUrl);
     // WebRTC data channels when the browser has them and the server answers, else the game WebSocket.
     client.setTransport(opts.transport ?? "auto");
     if (opts.iceServers?.length) client.setIceServers(opts.iceServers);
-    return new TownRoom(await client.joinOrCreate(opts.room ?? "town", JSON.stringify(opts.options ?? {})));
+    const room = new TownRoom(await client.joinOrCreate(opts.room ?? "town", JSON.stringify(opts.options ?? {})));
+    room.#check = opts.checkSchema ?? true;
+    return room;
   }
 }
 

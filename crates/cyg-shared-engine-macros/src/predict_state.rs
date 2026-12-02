@@ -84,6 +84,7 @@ pub fn expand(input: TokenStream) -> TokenStream {
         indices.push(idx);
     }
 
+    let count = field_names.len();
     quote! {
         impl ::cyg_shared_engine::PredictState for #name {
             const FIELDS: &'static [&'static str] = &[ #(#field_strs),* ];
@@ -91,19 +92,38 @@ pub fn expand(input: TokenStream) -> TokenStream {
             const ANGLES: &'static [&'static str] = &[ #(#angles),* ];
 
             fn load(vals: &[f32]) -> Self {
-                Self {
-                    #( #field_names: <#tys as ::cyg_shared_engine::PredictScalar>::from_slot(
-                        vals.get(#indices).copied().unwrap_or(0.0),
-                    ), )*
+                const N: usize = #count;
+                #[inline(always)]
+                fn build(vals: &[f32; N]) -> #name {
+                    #name {
+                        #( #field_names: <#tys as ::cyg_shared_engine::PredictScalar>::from_slot(vals[#indices]), )*
+                    }
+                }
+                // One length check; a short slice is zero-padded.
+                if let Some(arr) = vals.first_chunk::<N>() {
+                    build(arr)
+                } else {
+                    let mut buf = [0.0f32; N];
+                    buf[..vals.len()].copy_from_slice(vals);
+                    build(&buf)
                 }
             }
 
             fn store(&self, vals: &mut [f32]) {
-                #(
-                    if let Some(slot) = vals.get_mut(#indices) {
-                        *slot = ::cyg_shared_engine::PredictScalar::to_slot(self.#field_names);
-                    }
-                )*
+                const N: usize = #count;
+                #[inline(always)]
+                fn fill(s: &#name, vals: &mut [f32; N]) {
+                    #( vals[#indices] = ::cyg_shared_engine::PredictScalar::to_slot(s.#field_names); )*
+                }
+                if let Some(arr) = vals.first_chunk_mut::<N>() {
+                    fill(self, arr);
+                } else {
+                    // Slots past the end of a short slice are skipped.
+                    let mut buf = [0.0f32; N];
+                    fill(self, &mut buf);
+                    let n = vals.len();
+                    vals.copy_from_slice(&buf[..n]);
+                }
             }
         }
     }

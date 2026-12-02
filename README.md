@@ -2,6 +2,8 @@
 
 Authoritative, single-binary multiplayer game server & shared client SDK written in Rust + Core WebAssembly.
 
+**New here?** The step-by-step guide, from install to a running game server, is the Docs page of the website: [`site/docs.html`](site/docs.html) (`site/index.html` links to it in the nav).
+
 ## Quickstart
 
 ```sh
@@ -386,15 +388,15 @@ Write authoritative Core WASM rooms (`wasm32-unknown-unknown`) with Colyseus-sty
 
 ```rust
 use engine_sdk::{
-    self as cyg, AutoSync, Client, CygInput, CygMessage, JoinOptions, Private,
+    self as cyg, AutoSync, Client, CygInput, CygMessage, JoinOptions, MapTracker, Private,
     RoomContext, StateSync, StateView,
 };
 
 // `default = "unreliable"` makes every field unreliable unless marked `#[sync(reliable)]`
 // (omit it and fields are reliable unless marked `#[sync(unreliable)]`): mark the minority.
-#[derive(StateSync, Default)]
+#[derive(StateSync, Default, Clone, PartialEq)]
 #[sync(default = "unreliable")]
-struct Player {
+pub struct Player {
     x: f32,
     y: f32,
     #[sync(reliable)]
@@ -407,25 +409,25 @@ struct Player {
 }
 
 #[derive(CygMessage)]
-enum ServerEvent {
+pub enum ServerEvent {
     Moved { id: i32, x: f32 },
 }
 
 #[derive(CygInput)]
-enum PlayerInput {
+pub enum PlayerInput {
     Move { dx: f32, dy: f32 },
 }
 
 #[derive(CygMessage)]
-enum ClientMsg {
+pub enum ClientMsg {
     Taunt,
     Spectate { target: i32 },
 }
 
 #[derive(AutoSync, Default)]
-struct ArenaRoom {
+pub struct ArenaRoom {
     #[sync]
-    players: std::collections::HashMap<i32, Player>,
+    players: MapTracker<Player>,
     #[view]
     view: StateView,
 }
@@ -442,11 +444,15 @@ impl ArenaRoom {
     }
 
     #[on_join]
-    fn joined(&mut self, client: Client, options: JoinOptions) {
-        let mut p = Player { hp: 100, name: options.get("name").unwrap_or_default(), ..Default::default() };
-        p.secret_hand.set(client.id(), 7);
-        self.view.allow(client, client.id());
+    fn joined(&mut self, client: Client, _options: JoinOptions) {
+        let p = Player {
+            hp: 100,
+            name: format!("player{}", client.id()),
+            secret_hand: Private::new(client, 7),
+            ..Default::default()
+        };
         self.players.insert(client.id(), p);
+        self.view.allow(client, self.players.wire_id(client.id())); // StateView takes the wire id
     }
 
     /// Typed client message: already decoded, no byte slicing.
@@ -464,7 +470,7 @@ impl ArenaRoom {
     #[on_step]
     fn step(&mut self, ctx: &RoomContext, client: Client, seq: u32, input: &PlayerInput) {
         let PlayerInput::Move { dx, .. } = *input else { return };
-        if let Some(p) = self.players.get_mut(&client.id()) {
+        if let Some(p) = self.players.get_mut(client.id()) {
             p.x += dx;
             ctx.emit(&ServerEvent::Moved { id: client.id(), x: p.x });
         }

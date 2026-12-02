@@ -2,6 +2,8 @@
 
 Zero-config CLI for CYG games: `cyg new <name>` (alias of `cyg init`), `cyg dev`, `cyg build`.
 
+A walkthrough from install to a running server, with every example run, is on the website: [`site/docs.html`](../../site/docs.html).
+
 ## `cyg new`
 
 ```sh

@@ -63,6 +63,7 @@ import { connectTownRoom } from "./net/cyg.gen.ts";
 const room = await connectTownRoom("http://localhost:3000", { options: { name: "Rocky" } });   // options: TownOptions
 room.sessionId;
 room.onMessage("Shot", (m) => console.log(m.s, m.yaw));   // m: { type: "Shot"; s: number; … }
+// fires for every way the server sends it: `ctx.emit` / `ctx.broadcast` (JSON by name) and `send_bin` / `broadcast_bin` (binary)
 room.msg.Spectate({ target: -1 });
 const bytes = room.input.Frame(0, 100, 0, 0, 1.5, 0, 0, 1);
 ```

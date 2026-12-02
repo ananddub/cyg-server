@@ -574,6 +574,8 @@ export class TownRoom {
     RAWS.set(this, raw);
     // `onEnum` decodes against the room's server-message schema (sent on join): `{ type, ...fields }`
     raw.onEnum((m: ServerMsg) => { for (const fn of this.handlers.get(m.type) ?? []) fn(m); });
+    // `ctx.emit` / `ctx.broadcast` send the event as named JSON (`{ type, ...fields }`); the same typed handlers get it
+    raw.onAnyEvent((m: ServerMsg) => { for (const fn of this.handlers.get(m.type) ?? []) fn(m); });
   }
   /** This player's session id. */
   get sessionId(): string { return this.#raw.sessionId; }

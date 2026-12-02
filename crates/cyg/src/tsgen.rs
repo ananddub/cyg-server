@@ -457,7 +457,7 @@ fn render_room(r: &RoomParts, spec: &Spec, o: &mut String) {
     }
     o.push_str("  constructor(raw: Room) {\n    this.#raw = raw;\n    RAWS.set(this, raw);\n");
     if r.server {
-        o.push_str("    // `onEnum` decodes against the room's server-message schema (sent on join): `{ type, ...fields }`\n    raw.onEnum((m: ServerMsg) => { for (const fn of this.handlers.get(m.type) ?? []) fn(m); });\n");
+        o.push_str("    // `onEnum` decodes against the room's server-message schema (sent on join): `{ type, ...fields }`\n    raw.onEnum((m: ServerMsg) => { for (const fn of this.handlers.get(m.type) ?? []) fn(m); });\n    // `ctx.emit` / `ctx.broadcast` send the event as named JSON (`{ type, ...fields }`); the same typed handlers get it\n    raw.onAnyEvent((m: ServerMsg) => { for (const fn of this.handlers.get(m.type) ?? []) fn(m); });\n");
     }
     o.push_str("  }\n  /** This player's session id. */\n  get sessionId(): string { return this.#raw.sessionId; }\n");
     if r.input {
@@ -701,6 +701,7 @@ mod tests {
         assert!(t.contains("export class TownRoom {"));
         assert!(t.contains("!!raw.input?.Frame && !!raw.msg?.Honk"));
         assert!(t.contains("onMessage<T extends ServerMsgTag>"));
+        assert!(t.contains("raw.onAnyEvent((m: ServerMsg)"), "ctx.emit / ctx.broadcast JSON events reach the typed handlers");
         assert!(t.contains("export const connectTownRoom = TownRoom.connect;"));
         assert!(t.contains("opts.room ?? \"town\""));
     }

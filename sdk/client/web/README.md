@@ -22,7 +22,11 @@ the module exports its field names and its `#[predict(angle)]` facings, and `Pre
 ```sh
 npm run build   # cargo build -p cyg-web (wasm32) + wasm-bindgen -> pkg/
 npm test        # PoseSmoother + codec unit tests
+npm install     # dev only: TypeScript, which the `cyg.d.ts` type test runs from node_modules/.bin/tsc (or a tsc on PATH)
+node --test --test-force-exit *.test.mjs   # every JS test; the E2E ones need `cargo build -p cyg-server` first
 ```
+
+The `view_entity` E2E test (`view_entity_e2e.test.mjs`) reads the secret entity by its wire id `ENTITY_SPAN + 9001`: the guest's `secrets` map is its second `#[sync]` map, and `StateView::show/hide` and the client both use wire ids (`MapTracker::wire_id`), not map keys.
 
 ## Transport and join time
 

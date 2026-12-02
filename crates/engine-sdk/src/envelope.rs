@@ -6,6 +6,8 @@ use engine_webrtc_protocol::state::tag;
 pub const TAG_STATE: u8 = tag::STATE;
 pub const TAG_MESSAGE: u8 = tag::MESSAGE;
 pub const TAG_STATE_TIMED: u8 = tag::STATE_TIMED;
+/// Client-to-server input prefix: `[0x0A][input bytes]`.
+pub const TAG_INPUT: u8 = tag::INPUT;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Envelope<'a> {

@@ -36,7 +36,7 @@ pub use ctx::{
     Spatial2dCtx, Spatial3dCtx, VoiceCtx,
 };
 pub use input::{ClientInputs, Input, InputBuffer, PushError, Reject, RewindRing};
-pub use envelope::{Envelope, decode_envelope, encode_message, encode_state, encode_state_timed};
+pub use envelope::{Envelope, TAG_INPUT, TAG_MESSAGE, decode_envelope, encode_message, encode_state, encode_state_timed};
 pub use messages::{CygInput, CygMessage, CygOptions, message_descriptor, write_dts, write_state_views_ts};
 pub use plugins::{LobbyListing, LobbyRoom, PluginSet, QueueRoom, QueuedPlayer, RelayRoom, RoomPlugin};
 pub use glam::{self, Quat, Vec2, Vec3};

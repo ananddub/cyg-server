@@ -14,6 +14,7 @@ pub const OPCODE_COMMAND: u8 = Opcode::Command as u8;
 
 pub const TAG_STATE: u8 = tag::STATE;
 pub const TAG_MESSAGE: u8 = tag::MESSAGE;
+pub const TAG_INPUT: u8 = tag::INPUT;
 pub const TAG_STATE_TIMED: u8 = tag::STATE_TIMED;
 pub const TAG_SCHEMA: u8 = tag::SCHEMA;
 /// Closes a join snapshot.

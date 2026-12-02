@@ -29,6 +29,9 @@ pub mod tag {
     pub const COMMAND_ACK: u8 = 0x08;
     /// Join refused by the room: `[code i32 LE][reason len u16 LE][utf-8 reason]`.
     pub const AUTH_ERROR: u8 = 0x09;
+    /// Client-to-server only: prefixes a typed input frame body (`[0x0A][input bytes]`) so an input
+    /// whose own first byte equals [`MESSAGE`] is never read as a named message.
+    pub const INPUT: u8 = 0x0A;
 }
 
 /// Encode a [`tag::AUTH_ERROR`] payload: `[tag::AUTH_ERROR][code i32 LE][len u16 LE][utf-8]`.

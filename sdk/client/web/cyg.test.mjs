@@ -35,7 +35,7 @@ test("packets and events larger than the scratch buffers are handled", async () 
 
   const frame = room.core.encodeMsg("big", new Uint8Array(9000));
   assert.equal(frame.length, 8 + 3 + 3 + 9000);
-  assert.equal(room.core.encodeInput(new Uint8Array(6000), false, 0).length, 6008);
+  assert.equal(room.core.encodeInput(new Uint8Array(6000), false, 0).length, 6009); // 8-byte header + the 0x0A input tag + payload
 });
 
 test("more than 1024 entities are all listed", async () => {

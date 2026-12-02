@@ -917,20 +917,26 @@ pub fn expand(attr_tokens: TokenStream, item_tokens: TokenStream) -> TokenStream
             let payload = unsafe { engine_sdk::abi::take_guest_buf(ptr, len) };
             let client = engine_sdk::Client::new(player_id);
             __cyg_with_room(|r| {
-                if let Some(engine_sdk::Envelope::Message { msg_type, payload: body }) =
-                    engine_sdk::decode_envelope(&payload)
-                {
-                    let consumed = <#ty as engine_sdk::GameRoom>::plugins(r).is_some_and(|p| {
-                        p.dispatch_message(&engine_sdk::RoomContext, client, msg_type, body)
-                    });
-                    #msg_dispatch
-                } else {
-                    <#ty as engine_sdk::GameRoom>::on_input(
-                        r,
-                        &engine_sdk::RoomContext,
-                        client,
-                        &payload,
-                    );
+                match payload.split_first() {
+                    // `[0x02][len][type][body]`: a named message.
+                    Some((&engine_sdk::TAG_MESSAGE, _)) => {
+                        if let Some(engine_sdk::Envelope::Message { msg_type, payload: body }) =
+                            engine_sdk::decode_envelope(&payload)
+                        {
+                            let consumed = <#ty as engine_sdk::GameRoom>::plugins(r).is_some_and(|p| {
+                                p.dispatch_message(&engine_sdk::RoomContext, client, msg_type, body)
+                            });
+                            #msg_dispatch
+                        }
+                    }
+                    // `[0x0A][input bytes]`: a client input, any first byte of its own.
+                    Some((&engine_sdk::TAG_INPUT, body)) => {
+                        <#ty as engine_sdk::GameRoom>::on_input(r, &engine_sdk::RoomContext, client, body);
+                    }
+                    // Untagged bytes (server-side callers): handed over as they are.
+                    _ => {
+                        <#ty as engine_sdk::GameRoom>::on_input(r, &engine_sdk::RoomContext, client, &payload);
+                    }
                 }
             });
         }

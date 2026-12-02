@@ -56,7 +56,11 @@ impl ClientState {
         } else {
             self.next_seq()
         };
-        Self::encode_frame(OPCODE_INPUT, u8::from(reliable), seq, tick, payload)
+        // `TAG_INPUT` keeps an input whose first byte is `TAG_MESSAGE` from reading as a message.
+        let mut tagged = SmallVec::<[u8; 256]>::with_capacity(1 + payload.len());
+        tagged.push(TAG_INPUT);
+        tagged.extend_from_slice(payload);
+        Self::encode_frame(OPCODE_INPUT, u8::from(reliable), seq, tick, &tagged)
     }
 
     /// Encode the join handshake carrying a matchmaking seat token.

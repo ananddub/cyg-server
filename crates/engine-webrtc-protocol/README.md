@@ -39,3 +39,7 @@ Zero-copy `bytemuck` wire framing, MTU fragmentation, RFC 9002 / Gaffer AIMD con
 cargo test -p engine-webrtc-protocol --all-features
 ```
 Includes `proptest` fuzzing for bitstream roundtrips, AIMD bounds, frame decoding, and out-of-order fragmentation.
+
+## `tag::INPUT` (client to server)
+
+`tag::INPUT = 0x0A` prefixes the body of a client `Opcode::Input` frame: `[0x0A][input bytes]`. `tag::MESSAGE = 0x02` marks a named message on the same opcode. The guest `on_input` export dispatches on this first byte.

@@ -2,7 +2,7 @@
 //! on the sim's own struct: no f32 mirror) as the predicted state, the wire input frame as a
 //! `PredictInput` (+ `CygInput` with the `cyg` feature), and the cars a client saw as a `PredictWorld`.
 //!
-//! `predict_step_fn` is the body of the `#[predict_step]` export (kept un-annotated here so the
+//! `predict_step_fn` is the body of the `#[predict]` step (kept un-annotated here so the
 //! sim crate stays an rlib that both the room and a browser wasm can link without extra exports).
 
 use cyg_shared_engine::{PredictInput, PredictWorld};
@@ -264,7 +264,7 @@ fn record_events(ctx: &SimCtx) {
 }
 
 /// The predicted step: `PlayerMotion` + one input frame + the frozen world → the next `PlayerMotion`.
-/// The body of a `#[predict_step]` export (`fn step(&mut PlayerMotion, &Cmd, &World)`).
+/// The body of the room's `#[predict]` step (`fn step(&mut PlayerMotion, &Cmd, &World)`).
 pub fn predict_step_fn(p: &mut PlayerMotion, cmd: &Cmd, world: &World) {
     let input = cmd.to_input();
     with_town(|town| {

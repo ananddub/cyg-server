@@ -27,7 +27,8 @@ pub mod world;
 
 use engine_sdk::{self as cyg, Client, CygOptions, Deserialize};
 use crate::sim::consts::TICK_RATE;
-use crate::sim::predict::Cmd;
+use crate::sim::predict::{Cmd, World, predict_step_fn};
+use crate::sim::step::PlayerMotion;
 
 pub use game::TownRoom;
 use msg::ClientMsg;
@@ -45,6 +46,15 @@ pub struct TownOptions {
 
 #[cyg::room(max_clients = 16)]
 impl TownRoom {
+    /// The browser's prediction export (`cyg_predict_step*`): the very `step_player` the room runs per
+    /// input frame. It reaches no host import, which `cyg build` verifies. `events` exports
+    /// `cyg_predict_events_*`: what the newest step set off (`sim::predict::events_bytes`), a lamp post
+    /// knocked over or a townsperson run over, which the browser reads right after stepping a frame by hand.
+    #[predict(events = crate::sim::predict::events_bytes)]
+    fn predict_player(player: &mut PlayerMotion, cmd: &Cmd, world: &World) {
+        predict_step_fn(player, cmd, world);
+    }
+
     /// A client message (not an input frame).
     #[on_message]
     pub fn on_message(&mut self, client: Client, msg: ClientMsg) {
@@ -102,7 +112,7 @@ impl TownRoom {
 
     /// The fixed step: the shared sim integrates at exactly 1 / TICK_RATE (the room step is not
     /// `#[on_step]`: it calls the host for the clock, messages and rewind, so only the typed
-    /// `#[predict_step]` in `lib.rs` is exported to the browser).
+    /// `#[predict]` step above is exported to the browser).
     #[on_tick]
     fn tick(&mut self) {
         self.step(1.0 / TICK_RATE);

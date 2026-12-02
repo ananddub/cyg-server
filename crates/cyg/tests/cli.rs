@@ -222,7 +222,8 @@ fn dev_serves_server_and_reloads() {
     let log_text = || std::fs::read_to_string(t.path().join("dev.log")).unwrap_or_default();
     assert!(wait_port(13280, Duration::from_secs(300)), "server never listened:\n{}", log_text());
     assert!(log_text().contains("http://localhost:13280"), "prints the server URL:\n{}", log_text());
-    assert!(!log_text().to_lowercase().contains("npm"), "dev must not touch npm:\n{}", log_text());
+    assert!(log_text().contains("npm run dev") && log_text().contains("http://localhost:5173"), "prints how to open the game:\n{}", log_text());
+    assert!(!log_text().contains("VITE") && !log_text().contains("added "), "dev must not run npm / vite itself:\n{}", log_text());
 
     let lib = p.join("src/lib.rs");
     let src = std::fs::read_to_string(&lib).unwrap();

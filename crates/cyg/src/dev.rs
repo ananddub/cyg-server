@@ -52,6 +52,32 @@ pub fn server_url(web_port: u16) -> String {
     format!("http://localhost:{web_port}")
 }
 
+/// The port `npm run dev` (Vite) serves the browser client on.
+pub const CLIENT_URL: &str = "http://localhost:5173";
+
+/// What to do after `cyg new`: the game server has no page of its own (`GET /` is 404; it serves `/matchmake`, `/ws`
+/// and `/health`), the page is the Vite client in `client/`, which proxies to the server.
+pub fn next_steps_after_new(dir: &Path, client: bool) -> String {
+    let mut s = format!("next:\n  cd {}\n  cyg dev                                   # the game server (terminal 1)\n", dir.display());
+    if client {
+        s.push_str(&format!("  cd client && npm install && npm run dev   # the browser client (terminal 2), then open {CLIENT_URL}\n"));
+    }
+    s
+}
+
+/// The `cyg dev` banner: what runs where and how to open the game (same steps as `cyg new` printed).
+pub fn dev_banner(name: &str, web_port: u16, client: Option<&Path>) -> String {
+    let mut s = format!("\n  {name}  ->  game server {} (API only: /matchmake, /ws, /health; `/` is not a page)\n", server_url(web_port));
+    match client {
+        Some(dir) => s.push_str(&format!(
+            "\n  to play, in a second terminal:\n    cd {}\n    npm install      # first time only\n    npm run dev      # then open {CLIENT_URL}\n",
+            dir.display()
+        )),
+        None => s.push_str("\n  (no client/ directory: connect your own client to the server above)\n"),
+    }
+    s
+}
+
 fn spawn_server(bin: &Path, p: &Project, room: &Path, port: Option<u16>, web_port: u16) -> Result<Proc> {
     let child = Command::new(bin)
         .args(server_args(&p.config_path, (!p.is_single()).then_some(room), port, web_port))
@@ -80,8 +106,8 @@ pub fn run(a: &DevArgs) -> Result<()> {
     let bin = server::locate()?;
     let mut srv = spawn_server(&bin, &p, &room, a.port, web_port)?;
 
-    println!("\n  {}  ->  {}", p.name, server_url(web_port));
-    println!("  watching {} for changes, Ctrl-C to quit\n", p.root.display());
+    print!("{}", dev_banner(&p.name, web_port, p.client.as_deref()));
+    println!("\n  watching {} for changes, Ctrl-C to quit\n", p.root.display());
 
     let roots = [p.root.clone()];
     let mut snap = watch::scan(&roots);
@@ -122,6 +148,17 @@ mod tests {
         assert_eq!(a, ["--config", "/p/cyg.toml", "--wasm", "/t/room.wasm", "--web-port", "3100"]);
         let a = server_args(Path::new("c"), None, Some(9000), 1);
         assert_eq!(a, ["--config", "c", "--web-port", "1", "--port", "9000"]);
+    }
+
+    #[test]
+    fn next_steps_name_the_client_and_its_url() {
+        let n = next_steps_after_new(Path::new("/w/duel"), true);
+        assert!(n.contains("cd /w/duel") && n.contains("cyg dev") && n.contains("cd client && npm install && npm run dev"), "{n}");
+        assert!(n.contains("http://localhost:5173"), "{n}");
+        assert!(!next_steps_after_new(Path::new("/w/duel"), false).contains("npm"));
+        let b = dev_banner("duel", 3100, Some(Path::new("/w/duel/client")));
+        assert!(b.contains("http://localhost:3100") && b.contains("cd /w/duel/client") && b.contains("npm run dev") && b.contains("http://localhost:5173"), "{b}");
+        assert!(dev_banner("duel", 3100, None).contains("no client/"));
     }
 
     #[test]

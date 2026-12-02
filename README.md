@@ -539,7 +539,7 @@ By default a ticket is **optional**, so anyone can join. Set `require_seat_ticke
 
 Over raw UDP, reliable messages reach the room in the order they were sent: a later one waits for a lost earlier one (head-of-line blocking), so send what may be skipped unreliably. A client of your own must number its reliable frames without gaps. QUIC and unordered WebRTC channels do not guarantee order.
 
-A room that calls `allowReconnection` in `onDrop` holds the seat; the player resumes it by connecting again with the same token. A deliberate leave (WebSocket close code 4000, or a `Leave` frame) frees the seat at once.
+A room that calls `allowReconnection` in `onDrop` holds the seat; the player resumes it by connecting again with the same token. A deliberate leave (WebSocket close code 4000, or a `Leave` frame) frees the seat at once. The browser `cyg-web` room leaves on `pagehide` (a closed or navigated-away tab; a back/forward-cache freeze keeps the seat), so a closed tab frees its seat at once instead of holding it for reconnection.
 
 ---
 

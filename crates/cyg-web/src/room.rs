@@ -876,6 +876,7 @@ impl Room {
         Self::run_session(&inner);
         JsFuture::from(promise).await?;
         Self::start_clock_timer(&inner);
+        Self::leave_on_pagehide(&inner);
         Ok(room)
     }
 
@@ -1180,6 +1181,31 @@ impl Room {
         }
         Self::pump_clock(inner);
         Self::run_session(inner);
+    }
+
+    /// Closing the tab must free the seat at once: on `pagehide` (not a back/forward-cache freeze) send the
+    /// consented leave, instead of letting the server hold the seat for reconnection as if the network had died.
+    /// A no-op outside a browser window (Node, workers have no `pagehide`).
+    fn leave_on_pagehide(inner: &Rc<RefCell<RoomInner>>) {
+        let global = js_sys::global();
+        let Ok(add) = js_sys::Reflect::get(&global, &"addEventListener".into()) else { return };
+        let Ok(add) = add.dyn_into::<js_sys::Function>() else { return };
+        if js_sys::Reflect::get(&global, &"document".into()).is_ok_and(|d| d.is_undefined()) {
+            return;
+        }
+        let weak = Rc::downgrade(inner);
+        let cb = Closure::<dyn FnMut(JsValue)>::new(move |ev: JsValue| {
+            // `persisted`: the page goes into the back/forward cache and may come back, so keep the seat.
+            let persisted = js_sys::Reflect::get(&ev, &"persisted".into()).is_ok_and(|p| p.is_truthy());
+            if persisted {
+                return;
+            }
+            if let Some(inner) = weak.upgrade() {
+                Room { inner }.leave(Some(true));
+            }
+        });
+        let _ = add.call2(&global, &"pagehide".into(), cb.as_ref().unchecked_ref());
+        cb.forget();
     }
 
     /// Send a clock ping when one is due, so `serverTime` / `renderTime` work with no setup.

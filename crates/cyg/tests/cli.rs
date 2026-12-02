@@ -89,6 +89,8 @@ fn basic_scaffold_builds_wasm_types_and_client() {
     let t = tempfile::tempdir().unwrap();
     let p = scaffold(t.path(), "arena", "basic");
     assert!(p.join("client/src/vendor/cyg-web/cyg_web.js").is_file());
+    assert!(p.join("client/public/favicon.svg").is_file(), "the page has an icon: no /favicon.ico 404");
+    assert!(std::fs::read_to_string(p.join("client/index.html")).unwrap().contains(r#"rel="icon""#));
     let client = link_node_modules(&p);
     if !client {
         // no npm packages available: still prove the wasm + types half
@@ -116,6 +118,8 @@ fn basic_scaffold_builds_wasm_types_and_client() {
 fn predict_scaffold_builds_both_wasms_and_publishes_predict_to_the_client() {
     let t = tempfile::tempdir().unwrap();
     let p = scaffold(t.path(), "duel", "predict");
+    let main_ts = std::fs::read_to_string(p.join("client/src/main.ts")).unwrap();
+    assert!(main_ts.contains(r#"addEventListener("blur", () => keys.clear())"#), "held keys are forgotten on focus loss");
     let client = link_node_modules(&p);
     let out = t.path().join("dist-out");
     ok(cyg().args(["build", "--dir"]).arg(&p).arg("--out").arg(&out).output().unwrap(), "cyg build");

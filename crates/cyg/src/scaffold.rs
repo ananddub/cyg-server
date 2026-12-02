@@ -96,7 +96,8 @@ pub fn files(name: &str, template: Template, sdk: &Sdk) -> Vec<(String, String)>
             "{{\n  \"private\": true,\n  \"name\": \"{name}-client\",\n  \"version\": \"0.1.0\",\n  \"type\": \"module\",\n  \"scripts\": {{\n    \"dev\": \"vite\",\n    \"build\": \"tsc --noEmit && vite build\"\n  }},\n  \"devDependencies\": {{\n    \"typescript\": \"^5.0.4\",\n    \"vite\": \"^8.2.1\"\n  }}\n}}\n"
         ),
     );
-    add("client/index.html", format!("<!doctype html>\n<html lang=\"en\">\n  <head>\n    <meta charset=\"UTF-8\" />\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n    <title>{name}</title>\n    <style>body {{ margin: 0; background: #111; color: #ddd; font: 14px monospace; }} canvas {{ display: block; margin: 0 auto; }}</style>\n  </head>\n  <body>\n    {}\n    <script type=\"module\" src=\"/src/main.ts\"></script>\n  </body>\n</html>\n", if predict { "<canvas id=\"view\" width=\"640\" height=\"480\"></canvas>\n    <pre id=\"out\">connecting…</pre>" } else { "<pre id=\"out\">connecting…</pre>" }));
+    add("client/index.html", format!("<!doctype html>\n<html lang=\"en\">\n  <head>\n    <meta charset=\"UTF-8\" />\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n    <link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\" />\n    <title>{name}</title>\n    <style>body {{ margin: 0; background: #111; color: #ddd; font: 14px monospace; }} canvas {{ display: block; margin: 0 auto; }}</style>\n  </head>\n  <body>\n    {}\n    <script type=\"module\" src=\"/src/main.ts\"></script>\n  </body>\n</html>\n", if predict { "<canvas id=\"view\" width=\"640\" height=\"480\"></canvas>\n    <pre id=\"out\">connecting…</pre>" } else { "<pre id=\"out\">connecting…</pre>" }));
+    add("client/public/favicon.svg", FAVICON_SVG.to_string());
     add("client/vite.config.ts", VITE_CONFIG_TS.to_string());
     add("client/tsconfig.json", "{\n  \"compilerOptions\": {\n    \"target\": \"ESNext\",\n    \"module\": \"ESNext\",\n    \"moduleResolution\": \"bundler\",\n    \"lib\": [\"ESNext\", \"DOM\", \"DOM.Iterable\"],\n    \"strict\": true,\n    \"noEmit\": true,\n    \"skipLibCheck\": true\n  },\n  \"include\": [\"src\"]\n}\n".into());
     add("client/src/env.d.ts", "/// <reference types=\"vite/client\" />\n".into());
@@ -115,6 +116,9 @@ pub fn files(name: &str, template: Template, sdk: &Sdk) -> Vec<(String, String)>
     );
     v
 }
+
+/// The page icon (`<link rel="icon">` in `client/index.html`), so the browser never asks for a missing /favicon.ico.
+const FAVICON_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect width=\"32\" height=\"32\" rx=\"6\" fill=\"#111\"/><rect x=\"8\" y=\"8\" width=\"16\" height=\"16\" fill=\"#fc4\"/></svg>\n";
 
 const VITE_CONFIG_TS: &str = r##"import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
@@ -183,6 +187,9 @@ const prediction = await raw.predictWasm(me, wasm);
 const keys = new Set<string>();
 addEventListener("keydown", (e) => keys.add(e.key.toLowerCase()));
 addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
+// a key released while the page is not focused never sends `keyup`: forget what is held, or the square keeps walking
+addEventListener("blur", () => keys.clear());
+document.addEventListener("visibilitychange", () => document.hidden && keys.clear());
 const axis = (neg: string[], pos: string[]) => (pos.some((k) => keys.has(k)) ? 100 : 0) - (neg.some((k) => keys.has(k)) ? 100 : 0);
 
 let last = performance.now();

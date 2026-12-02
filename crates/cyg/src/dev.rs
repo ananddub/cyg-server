@@ -131,6 +131,7 @@ pub fn run(a: &DevArgs) -> Result<()> {
     let web_port = a.web_port.unwrap_or_else(|| p.web_port());
     let mut room = rebuild(&p)?;
     let bin = server::locate()?;
+    eprintln!("cyg: using {}", server::describe(&bin));
     let mut srv = spawn_server(&bin, &p, &room, a.port, web_port)?;
 
     print!("{}", dev_banner(&p.name, web_port, p.client.as_deref()));

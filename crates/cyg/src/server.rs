@@ -5,7 +5,6 @@ use std::process::Command;
 
 use anyhow::{Result, bail};
 
-use crate::builder::run_checked;
 
 /// The cyg-server workspace this CLI was compiled from (when it still exists).
 pub fn source_repo() -> Option<PathBuf> {
@@ -17,30 +16,75 @@ fn exe_name() -> &'static str {
     if cfg!(windows) { "cyg-server.exe" } else { "cyg-server" }
 }
 
-/// Candidate paths without side effects: next to `cyg`, then `PATH`.
-pub fn find_installed() -> Option<PathBuf> {
-    if let Ok(me) = std::env::current_exe() {
-        if let Some(dir) = me.parent() {
-            let p = dir.join(exe_name());
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
+/// The sibling of the running `cyg` (an installed pair, or both in the same `target/` dir).
+fn sibling() -> Option<PathBuf> {
+    let me = std::env::current_exe().ok()?;
+    let p = me.parent()?.join(exe_name());
+    p.is_file().then_some(p)
+}
+
+/// Is the running `cyg` one built inside the source checkout (`<repo>/target/<profile>/cyg`)?
+fn running_from_repo_target(repo: &Path) -> bool {
+    std::env::current_exe().is_ok_and(|me| me.starts_with(repo.join("target")))
+}
+
+/// `PATH` entry (what `cargo install` leaves behind: may be older than this `cyg`).
+fn on_path() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).map(|d| d.join(exe_name())).find(|p| p.is_file())
 }
 
-/// Find `cyg-server`, building it from the source checkout when it isn't installed.
+/// Candidate paths without side effects: next to `cyg`, then `PATH`.
+pub fn find_installed() -> Option<PathBuf> {
+    sibling().or_else(on_path)
+}
+
+/// `path (modified <age> ago)`, for the line `cyg dev` prints so a stale binary is visible.
+pub fn describe(bin: &Path) -> String {
+    let age = std::fs::metadata(bin)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .map(|d| {
+            let s = d.as_secs();
+            if s >= 86_400 { format!("{} d", s / 86_400) } else if s >= 3600 { format!("{} h", s / 3600) } else { format!("{} min", s / 60) }
+        });
+    let mut out = format!("cyg-server {}", bin.display());
+    if let Some(a) = age {
+        out.push_str(&format!(" (modified {a} ago)"));
+    }
+    if let (Ok(me), Ok(b)) = (std::env::current_exe().and_then(std::fs::metadata), std::fs::metadata(bin)) {
+        if let (Ok(m), Ok(t)) = (me.modified(), b.modified()) {
+            if t < m && sibling().as_deref() != Some(bin) {
+                out.push_str("; WARNING: older than this `cyg`, run `cargo build -p cyg-server` or `cargo install --path .`");
+            }
+        }
+    }
+    out
+}
+
+/// Find `cyg-server`: the one next to `cyg`; else, when `cyg` was built in the source checkout, a build from that
+/// checkout (a `cyg-server` left on `PATH` by an old install would otherwise run stale code); else `PATH`.
 pub fn locate() -> Result<PathBuf> {
-    if let Some(p) = find_installed() {
+    if let Some(p) = sibling() {
         return Ok(p);
     }
-    let Some(repo) = source_repo() else {
+    let repo = source_repo();
+    if let Some(repo) = repo.as_ref().filter(|r| running_from_repo_target(r)) {
+        return build_from(repo);
+    }
+    if let Some(p) = on_path() {
+        return Ok(p);
+    }
+    let Some(repo) = repo else {
         bail!("cyg-server not found next to `cyg` or on PATH (install it with `cargo install --path <cyg-server>`)");
     };
-    eprintln!("cyg: building cyg-server");
-    run_checked(Command::new("cargo").args(["build", "-p", "cyg-server", "--manifest-path"]).arg(repo.join("Cargo.toml")))?;
+    build_from(&repo)
+}
+
+fn build_from(repo: &Path) -> Result<PathBuf> {
+    eprintln!("cyg: building cyg-server from {}", repo.display());
+    crate::builder::run_cargo_quiet_deps(Command::new("cargo").args(["build", "-p", "cyg-server", "--manifest-path"]).arg(repo.join("Cargo.toml")), None).map(drop)?;
     let target = crate::builder::target_dir(&repo.join("Cargo.toml"))?;
     Ok(target.join("debug").join(exe_name()))
 }

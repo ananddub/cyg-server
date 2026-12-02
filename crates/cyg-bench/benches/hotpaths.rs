@@ -19,13 +19,13 @@ use cyg_client::core::{ClientState, OP_TIME, TAG_STATE};
 use cyg_shared_engine::wasm_step::{
     SCRATCH, alloc_cmd_ptr, alloc_vals_ptr, alloc_world_ptr, run_typed_world_step,
 };
-use cyg_shared_engine::{PredictInput, PredictState, PredictWorld, predict_step};
+use cyg_shared_engine::{PredictInput, PredictState, PredictWorld};
 use cyg_wire::{Reader, Writer, WriteExt, named_message};
 use engine_schema::{
     DynamicDeltaBatch, EntityPatch, FieldFlags, FieldPatch, PatchOp, SchemaDescriptor, SchemaField,
     WireKind, WireValue, partition_owner_fields, partition_owner_fields_into,
 };
-use engine_sdk::{Client, Deserialize, MapTracker, NetCtx, StateSync, StateView, encode_state_timed};
+use engine_sdk::{self as cyg, Client, Deserialize, MapTracker, NetCtx, StateSync, StateView, encode_state_timed};
 use serde::Serialize;
 
 // ───────────────────────────── cyg-wire ─────────────────────────────
@@ -332,19 +332,25 @@ enum Input {
     Grab,
 }
 
-#[predict_step]
-fn step(h: &mut Me, input: &Input, world: &World) {
-    match input {
-        Input::Run { dt } if world.server_time >= world.go_at => {
-            let boost = world.cars.first().map_or(1.0, |c| c.vx);
-            h.x += dt * boost;
-        }
-        Input::Grab => {
-            if world.pickups.iter().any(|p| !p.taken) {
-                h.score += 1.0;
+#[derive(Default)]
+struct BenchRoom;
+
+#[cyg::room(manual_sync)]
+impl BenchRoom {
+    #[predict]
+    fn step(h: &mut Me, input: &Input, world: &World) {
+        match input {
+            Input::Run { dt } if world.server_time >= world.go_at => {
+                let boost = world.cars.first().map_or(1.0, |c| c.vx);
+                h.x += dt * boost;
             }
+            Input::Grab => {
+                if world.pickups.iter().any(|p| !p.taken) {
+                    h.score += 1.0;
+                }
+            }
+            _ => {}
         }
-        _ => {}
     }
 }
 
@@ -384,7 +390,7 @@ fn bench_predict_world(c: &mut Criterion) {
                 vals.len() as u32,
                 cmd.len() as u32,
                 bytes.len() as u32,
-                step,
+                BenchRoom::step,
             );
             black_box(SCRATCH.with(|c| c.borrow().vals[0]));
         });

@@ -278,6 +278,52 @@ const HOOKS: [&str; 11] = [
     "on_input", "on_drop", "on_reconnect",
 ];
 
+/// Pull every `#[predict]` method out of an inherent room impl (removing the marker) and build the
+/// browser half from it: a private forwarder carrying `#[cyg_shared_engine::predict_step]`, which
+/// exports `cyg_predict_step` / `cyg_vals_buf` / `cyg_cmd_buf` (and the world exports for a 3-argument
+/// step). The method stays an ordinary associated fn, so the server calls the very same code.
+/// `#[predict(events = path::to::fn)]` is forwarded to `predict_step`.
+fn lower_predict(imp: &mut venial::Impl) -> Result<TokenStream, TokenStream> {
+    let ty = imp.self_ty.clone();
+    let mut out: Option<TokenStream> = None;
+    for m in imp.body_items.iter_mut() {
+        let venial::ImplMember::AssocFunction(f) = m else { continue };
+        let mut marker: Option<TokenStream> = None;
+        f.attributes.retain(|a| {
+            let name = a.path.iter().map(|t| t.to_string()).collect::<String>();
+            if name.rsplit("::").next() != Some("predict") {
+                return true;
+            }
+            marker = Some(match &a.value {
+                venial::AttributeValue::Group(_, toks) => toks.iter().cloned().collect(),
+                _ => TokenStream::new(),
+            });
+            false
+        });
+        let Some(attr) = marker else { continue };
+        if out.is_some() {
+            return Err(Error::new_at_tokens(&f.name, "only one #[predict] method per room").to_compile_error());
+        }
+        if f.params.items().any(|p| matches!(p, venial::FnParam::Receiver(_))) {
+            return Err(Error::new_at_tokens(
+                &f.name,
+                "#[predict] runs in the browser too, so it takes no `self`: `fn step(player: &mut State, cmd: &Input)`",
+            )
+            .to_compile_error());
+        }
+        let tys = typed_param_types(f);
+        let names: Vec<_> = (0..tys.len()).map(|i| quote::format_ident!("__p{i}")).collect();
+        let fname = &f.name;
+        out = Some(quote! {
+            #[::cyg_shared_engine::predict_step(#attr)]
+            fn __cyg_predict_forward(#(#names: #tys),*) {
+                <#ty>::#fname(#(#names),*)
+            }
+        });
+    }
+    Ok(out.unwrap_or_default())
+}
+
 fn hook_name(f: &venial::Function) -> Option<String> {
     f.attributes.iter().find_map(|a| {
         let name = a.path.iter().map(|t| t.to_string()).collect::<String>();
@@ -532,6 +578,14 @@ pub fn expand(attr_tokens: TokenStream, item_tokens: TokenStream) -> TokenStream
                 .to_compile_error();
         }
     };
+    let predict_out = if imp.trait_ty.is_none() {
+        match lower_predict(&mut imp) {
+            Ok(ts) => ts,
+            Err(e) => return e,
+        }
+    } else {
+        TokenStream::new()
+    };
     if imp.trait_ty.is_none() {
         infer_meta(&imp, &mut meta);
     }
@@ -761,6 +815,7 @@ pub fn expand(attr_tokens: TokenStream, item_tokens: TokenStream) -> TokenStream
 
     quote! {
         #item_out
+        #predict_out
         #meta_exports
         #auto_sync_helpers
 

@@ -21,6 +21,7 @@ smallvec.workspace = true
 [dev-dependencies]
 bolero.workspace = true
 cyg-client = { path = "../cyg-client" }
+cyg-shared-engine = { path = "../cyg-shared-engine" }
 dhat.workspace = true
 proptest.workspace = true
 

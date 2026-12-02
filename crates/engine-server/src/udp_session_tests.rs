@@ -26,7 +26,7 @@ pub(crate) const HOLD_WAT: &str = r#"
       (func (export "alloc") (param i32) (result i32) (i32.const 1024))
       (func (export "on_drop") (param i32) (call $hold (local.get 0) (i32.const 60)))
       (func (export "on_input") (param i32 i32 i32)
-        (if (i32.eq (i32.load8_u (i32.add (local.get 1) (i32.const 3))) (i32.const 107))
+        (if (i32.eq (i32.load8_u (i32.add (local.get 1) (i32.const 4))) (i32.const 107))
           (then (call $kick (local.get 0)))
           (else (call $bcast (i32.const 1) (local.get 1) (local.get 2)))))
     )

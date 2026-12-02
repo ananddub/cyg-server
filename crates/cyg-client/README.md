@@ -41,3 +41,7 @@ Shared CYG client core compiled to both **C-ABI native libraries** (`.so`/`.dll`
 cargo test -p cyg-client
 ```
 Includes unit, FFI C-ABI, `turmoil` partition/jitter, and `proptest` suites (101+ tests).
+
+## Input frames
+
+`ClientState::encode_input` prefixes the payload with `tag::INPUT` (`0x0A`) so that the server can tell an input from a named message (`0x02`) whatever the first byte of the input is (a typed `CygInput` variant at index 2 used to be dropped as a message).

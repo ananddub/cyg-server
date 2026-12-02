@@ -405,7 +405,7 @@ fn slow_bind_requests_one_seat_and_keeps_early_inputs() {
     wait_until("queued inputs", || {
         while let Ok(input) = server.host.bus.inputs.rx.try_recv() {
             assert_eq!(input.player_id, 7);
-            received.push(input.payload[0]);
+            received.push(input.payload[1]);
         }
         received.len() == 5
     });

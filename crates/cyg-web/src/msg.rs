@@ -60,6 +60,9 @@ pub(crate) fn encode_field(ty: &str, v: &JsValue, out: &mut Vec<u8>) {
         "vec2" => out.put_vec2(num_of(v, "x"), num_of(v, "y")),
         "vec3" => out.put_vec3(num_of(v, "x"), num_of(v, "y"), num_of(v, "z")),
         "string" => out.put_str_u8(&v.as_string().unwrap_or_default()),
+        // A `bigint` is exact; a plain number is accepted too (exact up to 2^53).
+        "i64" if v.is_bigint() => out.put_num(i64::try_from(v.clone()).unwrap_or(0)),
+        "u64" if v.is_bigint() => out.put_num(u64::try_from(v.clone()).unwrap_or(0)),
         _ => {
             if let Some(scalar) = Scalar::from_name(ty) {
                 out.put_scalar(scalar, v.as_f64().unwrap_or(0.0));
@@ -123,13 +126,45 @@ pub(crate) fn decode_field(ty: &str, r: &mut Reader<'_>) -> Option<JsValue> {
         "vec2" => vec_obj(&[("x", f(r.f32()?)), ("y", f(r.f32()?))]),
         "vec3" => vec_obj(&[("x", f(r.f32()?)), ("y", f(r.f32()?)), ("z", f(r.f32()?))]),
         "string" => JsValue::from_str(r.str_u8()?),
+        // 64-bit integers are `bigint`s: a JS number is exact only up to 2^53.
+        "i64" => JsValue::from(r.i64()?),
+        "u64" => JsValue::from(r.u64()?),
         _ => {
             let scalar = Scalar::from_name(ty)?;
             let n = scalar.read_f64(r)?;
-            // Floats are sanitised; integers (64-bit ones as JS numbers) pass through.
+            // Floats are sanitised; the other integers pass through.
             JsValue::from_f64(if scalar.is_float() { finite(n) } else { n })
         }
     })
+}
+
+/// `JSON.parse` of a server event whose variant `kind` has `i64` / `u64` fields: those come back as
+/// `bigint`, exact beyond 2^53. The digits are read from the source text (`JSON.parse`'s reviver
+/// `context.source`, Chrome 114+, Node 21+, Firefox 135+, Safari 18.4+); an engine without it gets the
+/// parsed number, rounded, but still a `bigint`. Falls back to a plain parse when the schema is unknown.
+pub(crate) fn parse_event_json(text: &str, schema: &[EnumVariant], kind: &str) -> Result<JsValue, JsValue> {
+    let wide = js_sys::Array::new();
+    if let Some(variant) = schema.iter().find(|v| v.name == kind) {
+        for (name, ty) in &variant.fields {
+            if ty == "i64" || ty == "u64" {
+                wide.push(&JsValue::from_str(name));
+            }
+        }
+    }
+    if wide.length() == 0 {
+        return js_sys::JSON::parse(text);
+    }
+    let parse = js_sys::Function::new_with_args(
+        "text, wide",
+        "const w = new Set(wide);\
+         const revive = (k, v, c) => {\
+           if (!w.has(k) || typeof v !== 'number') return v;\
+           const s = c && c.source;\
+           return typeof s === 'string' && /^-?\\d+$/.test(s) ? BigInt(s) : BigInt(Math.trunc(v));\
+         };\
+         return JSON.parse(text, revive);",
+    );
+    parse.call2(&JsValue::NULL, &JsValue::from_str(text), &wide)
 }
 
 pub(crate) fn decode_variant(variants: &[EnumVariant], raw: &[u8]) -> Option<JsValue> {

@@ -187,6 +187,7 @@ pub(crate) fn poll_webrtc_peers(
     }
     let mut inbound: SmallVec<[(PeerKey, Vec<u8>); 8]> = SmallVec::new();
     let mut round_trips: SmallVec<[(PeerKey, f32); 4]> = SmallVec::new();
+    let mut closed: SmallVec<[PeerKey; 4]> = SmallVec::new();
     for (key, entry) in &mut state.peers {
         let Some(ref mut rtc) = entry.webrtc else {
             continue;
@@ -208,6 +209,13 @@ pub(crate) fn poll_webrtc_peers(
                         .and_then(|pair| pair.current_round_trip_time)
                     {
                         round_trips.push((key, rtt.as_secs_f32() * 1_000.0));
+                    }
+                }
+                // The browser closed a data channel (a closed tab or a closed peer connection): the
+                // peer is gone, so end it now instead of after the idle timeout (~30 s) of a silent one.
+                Str0mOutput::Event(Str0mEvent::ChannelClose(_)) => {
+                    if !closed.contains(&key) {
+                        closed.push(key);
                     }
                 }
                 Str0mOutput::Timeout(_) => break,
@@ -242,5 +250,9 @@ pub(crate) fn poll_webrtc_peers(
             rooms,
             Via::Browser,
         );
+    }
+    // After the frames that came with it, so a `Leave` sent just before closing still counts as consented.
+    for key in closed {
+        state.evict_peer(key, bus, None);
     }
 }

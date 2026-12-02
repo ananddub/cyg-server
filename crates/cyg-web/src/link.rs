@@ -85,6 +85,18 @@ impl Link {
         }
     }
 
+    /// Close without any event reaching this page afterwards: a page in the back/forward cache is evicted
+    /// the moment a handler would have to run in it.
+    pub(crate) fn close_silently(&self) {
+        if let Self::Ws(ws) = self {
+            ws.set_onopen(None);
+            ws.set_onmessage(None);
+            ws.set_onerror(None);
+            ws.set_onclose(None);
+        }
+        self.close(None);
+    }
+
     pub(crate) fn is_rtc(&self) -> bool {
         matches!(self, Self::Rtc(_))
     }
@@ -257,6 +269,8 @@ impl RtcLink {
         // (waiting for gathering to finish can take seconds on a multi-homed machine).
         let ice_ws = signaling.ws.clone();
         let ice_peer = peer_id.clone();
+        let gathered = Rc::new(Cell::new(0u32));
+        let gathered_in = Rc::clone(&gathered);
         let on_candidate = Closure::<dyn FnMut(RtcPeerConnectionIceEvent)>::new(
             move |ev: RtcPeerConnectionIceEvent| {
                 let Some(c) = ev.candidate() else { return };
@@ -264,6 +278,7 @@ impl RtcLink {
                 if text.is_empty() {
                     return;
                 }
+                gathered_in.set(gathered_in.get() + 1);
                 let msg = js_sys::Object::new();
                 crate::js::set(&msg, "type", &"ice".into());
                 crate::js::set(&msg, "from", &JsValue::from_str(&ice_peer));
@@ -281,6 +296,14 @@ impl RtcLink {
             },
         );
         pc.set_onicecandidate(Some(on_candidate.as_ref().unchecked_ref()));
+
+        // A host with no usable network interface (loopback only) gathers no candidate at all and Chrome never
+        // reports gathering as complete: the data channel can never open, so give up after `CANDIDATE_WAIT_MS`
+        // without a candidate instead of waiting out `timeout_ms` before the WebSocket takes over.
+        let no_candidates = candidate_deadline(CANDIDATE_WAIT_MS, gathered);
+        let swallow = Closure::<dyn FnMut(JsValue)>::new(|_: JsValue| {});
+        let _ = no_candidates.catch(&swallow); // not awaited until the race below
+        swallow.forget();
 
         let offer: RtcSessionDescriptionInit = JsFuture::from(pc.create_offer()).await?.unchecked_into();
         JsFuture::from(pc.set_local_description(&offer)).await?;
@@ -300,9 +323,10 @@ impl RtcLink {
         answer.set_sdp(&answer_sdp);
         JsFuture::from(pc.set_remote_description(&answer)).await?;
 
-        let raced = JsFuture::from(js_sys::Promise::race(&js_sys::Array::of2(
+        let raced = JsFuture::from(js_sys::Promise::race(&js_sys::Array::of3(
             opened,
             &deadline(timeout_ms, "WebRTC data channel did not open in time"),
+            &no_candidates,
         )))
         .await;
         signaling.close();
@@ -310,6 +334,32 @@ impl RtcLink {
         drop(on_candidate);
         raced.map(|_| ())
     }
+}
+
+/// How long a data-channel setup waits for its first local ICE candidate. A browser gathers its host
+/// candidates within milliseconds; none after this long means there is no usable network interface.
+const CANDIDATE_WAIT_MS: i32 = 500;
+
+/// A promise that rejects after `ms` if no candidate was gathered by then (`gathered` is still 0), and
+/// otherwise never settles.
+fn candidate_deadline(ms: i32, gathered: Rc<Cell<u32>>) -> js_sys::Promise {
+    js_sys::Promise::new(&mut |_, reject| {
+        let global = js_sys::global();
+        let gathered = Rc::clone(&gathered);
+        let cb = Closure::once_into_js(move || {
+            if gathered.get() == 0 {
+                let _ = reject.call1(
+                    &JsValue::NULL,
+                    &JsValue::from_str("no ICE candidates (no usable network interface)"),
+                );
+            }
+        });
+        if let Ok(f) = js_sys::Reflect::get(&global, &"setTimeout".into())
+            && let Ok(f) = f.dyn_into::<js_sys::Function>()
+        {
+            let _ = f.call2(&global, &cb, &JsValue::from(ms));
+        }
+    })
 }
 
 /// A promise that rejects with `message` after `ms`.

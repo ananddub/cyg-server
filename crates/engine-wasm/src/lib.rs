@@ -21,6 +21,8 @@ pub type WasmPreInstance = wasmtime::InstancePre<HostState>;
 #[cfg(test)]
 mod abi_fuzz_tests;
 #[cfg(test)]
+mod input_variant_tests;
+#[cfg(test)]
 mod review_tests;
 #[cfg(test)]
 mod sync_tests;

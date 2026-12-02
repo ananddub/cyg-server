@@ -34,3 +34,7 @@ Guest-side CYG game SDK for authoring authoritative Core WASM rooms (`Rust -> wa
 cargo test -p engine-sdk
 cargo test -p engine-sdk --test bolero_fuzz
 ```
+
+## Client input framing
+
+A client input travels as `OPCODE_INPUT` frame body `[0x0A (tag::INPUT)][input bytes]`; a named message as `[0x02][len u16][type][payload]`. The exported `on_input` strips the `0x0A` tag before calling `GameRoom::on_input`, so a typed input variant at index 2 (first byte `0x02`) is no longer read as a message. Untagged bytes (server-side callers) are passed through unchanged. Covered by `engine-wasm` `input_variant_tests`.

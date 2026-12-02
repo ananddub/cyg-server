@@ -255,8 +255,9 @@ fn to_js(inner: &Rc<RefCell<RoomInner>>, value: &EntityValue) -> JsValue {
         EntityValue::F32(v) => JsValue::from_f64(f64::from(*v)),
         EntityValue::Bool(v) => JsValue::from_bool(*v),
         EntityValue::Str(v) => JsValue::from_str(v),
-        EntityValue::I64(v) => JsValue::from_f64(*v as f64),
-        EntityValue::U64(v) => JsValue::from_f64(*v as f64),
+        // `bigint`: a JS number is exact only up to 2^53.
+        EntityValue::I64(v) => JsValue::from(*v),
+        EntityValue::U64(v) => JsValue::from(*v),
         EntityValue::F64(v) => JsValue::from_f64(*v),
         EntityValue::Vec2(v) => v.iter().map(|n| JsValue::from_f64(f64::from(*n))).collect::<js_sys::Array>().into(),
         EntityValue::Vec3(v) => v.iter().map(|n| JsValue::from_f64(f64::from(*n))).collect::<js_sys::Array>().into(),

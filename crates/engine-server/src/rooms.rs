@@ -119,6 +119,8 @@ impl BuiltinRoom {
         payload: &[u8],
     ) {
         if matches!(self, Self::Relay) {
+            // Clients tag their inputs (`tag::INPUT`); peers get the input bytes themselves.
+            let payload = payload.strip_prefix(&[tag::INPUT]).unwrap_or(payload);
             let shared = Bytes::copy_from_slice(payload);
             for peer in room_peers {
                 if peer != sender {

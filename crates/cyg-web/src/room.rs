@@ -20,7 +20,7 @@ use web_sys::{BinaryType, CloseEvent, MessageEvent, WebSocket};
 use crate::link::{Link, RtcLink, RtcSetup, TransportMode};
 
 use crate::rules::{opt, parse_rules, rule_for, to_u64, vec3};
-use crate::msg::{EnumVariant, build_input_object, build_msg_object, decode_variant, parse_schema};
+use crate::msg::{EnumVariant, build_input_object, build_msg_object, decode_variant, parse_event_json, parse_schema};
 use crate::state::{EntityView, Prediction, RoomState, StepTarget, WasmStep};
 use crate::{now_ms, now_u64};
 
@@ -47,6 +47,9 @@ pub(crate) struct RoomInner {
     pub msg_schema: Rc<Vec<EnumVariant>>,
     /// The server→client enum (`__server_schema`); `onEnum` decodes with it when present.
     pub server_schema: Rc<Vec<EnumVariant>>,
+    /// The same enum as the generated client knows it (`setEventSchema`): types the JSON events when the
+    /// room does not announce `__server_schema`.
+    pub event_schema: Rc<Vec<EnumVariant>>,
     pub input_schema: Vec<EnumVariant>,
     /// FNV-1a hashes (hex) of the schema texts the server sent: `msg`, `server`, `input` (see `schemaHashes`).
     pub schema_hashes: Vec<(&'static str, String)>,
@@ -629,6 +632,15 @@ impl Room {
         obj.into()
     }
 
+    /// The server-message schema JSON the client was generated from (`SERVER_SCHEMA` in `cyg.gen.ts`): names
+    /// the `i64` / `u64` fields of the JSON events, which are delivered as exact `bigint`s.
+    #[wasm_bindgen(js_name = setEventSchema)]
+    pub fn set_event_schema(&self, schema_json: &str) {
+        if let Some(variants) = parse_schema(schema_json) {
+            self.inner.borrow_mut().event_schema = Rc::new(variants);
+        }
+    }
+
     #[wasm_bindgen(getter, js_name = pendingCommands)]
     pub fn pending_commands(&self) -> js_sys::Array {
         let b = self.inner.borrow();
@@ -842,6 +854,7 @@ impl Room {
             enum_listeners: Rc::new(Vec::new()),
             msg_schema: Rc::new(Vec::new()),
             server_schema: Rc::new(Vec::new()),
+            event_schema: Rc::new(Vec::new()),
             input_schema: Vec::new(),
             schema_hashes: Vec::new(),
             input_obj: None,
@@ -1149,7 +1162,11 @@ impl Room {
                         continue;
                     }
                     let text = String::from_utf8_lossy(&payload);
-                    let decoded = js_sys::JSON::parse(&text)
+                    let schema = {
+                        let b = inner.borrow();
+                        if b.server_schema.is_empty() { Rc::clone(&b.event_schema) } else { Rc::clone(&b.server_schema) }
+                    };
+                    let decoded = parse_event_json(&text, &schema, &kind)
                         .unwrap_or_else(|_| JsValue::from_str(&text));
                     let (cb, any_cbs) = {
                         let b = inner.borrow();
@@ -1183,8 +1200,19 @@ impl Room {
         Self::run_session(inner);
     }
 
-    /// Closing the tab must free the seat at once: on `pagehide` (not a back/forward-cache freeze) send the
-    /// consented leave, instead of letting the server hold the seat for reconnection as if the network had died.
+    /// Closing the tab must free the seat at once, and a page that may come back must not keep it for the
+    /// server's idle timeout (about 30 s) on a connection nobody is using.
+    ///
+    /// * `pagehide` (not persisted): the page is gone, send the consented leave.
+    /// * `pagehide` with `persisted` (the back/forward cache) over the WebSocket: the page may be restored, but
+    ///   a cached page may also be evicted without any further event. So the link is closed now, as a drop,
+    ///   and the server applies the room's own policy at once: the seat is held for as long as the room's `allow_reconnection` says, or
+    ///   freed. The session schedules a reconnect, which only runs if the page runs again.
+    /// * `pagehide` over WebRTC, persisted or not: the page cannot be restored (Chrome reports `persisted` for
+    ///   it anyway, then drops it), so it is the consented leave.
+    /// * `pageshow` with `persisted`: the page was restored, so reconnect without waiting for the retry timer.
+    ///   Within the room's window the seat resumes; after it, the attempt fails and the room reports the leave.
+    ///
     /// A no-op outside a browser window (Node, workers have no `pagehide`).
     fn leave_on_pagehide(inner: &Rc<RefCell<RoomInner>>) {
         let global = js_sys::global();
@@ -1193,19 +1221,60 @@ impl Room {
         if js_sys::Reflect::get(&global, &"document".into()).is_ok_and(|d| d.is_undefined()) {
             return;
         }
+        let persisted = |ev: &JsValue| js_sys::Reflect::get(ev, &"persisted".into()).is_ok_and(|p| p.is_truthy());
         let weak = Rc::downgrade(inner);
-        let cb = Closure::<dyn FnMut(JsValue)>::new(move |ev: JsValue| {
-            // `persisted`: the page goes into the back/forward cache and may come back, so keep the seat.
-            let persisted = js_sys::Reflect::get(&ev, &"persisted".into()).is_ok_and(|p| p.is_truthy());
-            if persisted {
-                return;
-            }
-            if let Some(inner) = weak.upgrade() {
+        let on_hide = Closure::<dyn FnMut(JsValue)>::new(move |ev: JsValue| {
+            let Some(inner) = weak.upgrade() else { return };
+            // A WebRTC page is never restored (browsers keep a page with a live peer connection out of the
+            // cache), and closing the peer connection tells the server nothing: leave for good.
+            let rtc = inner.borrow().ws.as_ref().is_some_and(Link::is_rtc);
+            if persisted(&ev) && !rtc {
+                Self::suspend(&inner);
+            } else {
                 Room { inner }.leave(Some(true));
             }
         });
-        let _ = add.call2(&global, &"pagehide".into(), cb.as_ref().unchecked_ref());
-        cb.forget();
+        let _ = add.call2(&global, &"pagehide".into(), on_hide.as_ref().unchecked_ref());
+        on_hide.forget();
+        let weak = Rc::downgrade(inner);
+        let on_show = Closure::<dyn FnMut(JsValue)>::new(move |ev: JsValue| {
+            let Some(inner) = weak.upgrade() else { return };
+            if persisted(&ev) {
+                Self::resume(&inner);
+            }
+        });
+        let _ = add.call2(&global, &"pageshow".into(), on_show.as_ref().unchecked_ref());
+        on_show.forget();
+    }
+
+    /// The page enters the back/forward cache: close the link as a drop (see `leave_on_pagehide`).
+    fn suspend(inner: &Rc<RefCell<RoomInner>>) {
+        {
+            let mut b = inner.borrow_mut();
+            if b.left || !b.core.session.is_seated() {
+                return;
+            }
+            b.conn_gen = b.conn_gen.wrapping_add(1); // the close of this link is ours: ignore its events
+            if let Some(ws) = b.ws.take() {
+                ws.close_silently();
+            }
+            b.core.session.closed(1006, now_u64());
+        }
+        Self::run_session(inner);
+    }
+
+    /// The page left the back/forward cache: resume the seat now if the link is down.
+    fn resume(inner: &Rc<RefCell<RoomInner>>) {
+        {
+            let mut b = inner.borrow_mut();
+            if b.left || b.ws.as_ref().is_some_and(Link::is_open) {
+                return;
+            }
+            if !b.core.session_reconnect(now_u64()) {
+                return;
+            }
+        }
+        Self::run_session(inner);
     }
 
     /// Send a clock ping when one is due, so `serverTime` / `renderTime` work with no setup.
@@ -1475,8 +1544,9 @@ fn read_js_value(r: &mut Reader<'_>) -> Option<JsValue> {
         2 => r.f32().map(|v| JsValue::from_f64(f64::from(v))),
         3 => r.bool().map(JsValue::from),
         4 => r.str_u16().map(JsValue::from_str),
-        6 => r.i64().map(|v| JsValue::from_f64(v as f64)),
-        7 => r.u64().map(|v| JsValue::from_f64(v as f64)),
+        // 64-bit integers are `bigint`s: a JS number is exact only up to 2^53.
+        6 => r.i64().map(JsValue::from),
+        7 => r.u64().map(JsValue::from),
         8 => r.f64().map(JsValue::from_f64),
         9 => Some(xy_obj(&[("x", r.f32()?), ("y", r.f32()?)])),
         10 => Some(xy_obj(&[("x", r.f32()?), ("y", r.f32()?), ("z", r.f32()?)])),

@@ -105,7 +105,7 @@
   const $ = (id) => document.getElementById(id);
 
   /* ───────────── copy buttons ───────────── */
-  const QS = 'cargo install cyg\ncyg new my-game\ncd my-game && cyg dev';
+  const QS = 'cargo install --path crates/cyg\ncyg new my-game\ncd my-game && cyg dev\n# second terminal:\ncd my-game/client && npm install && npm run dev';
   async function copy(text, btn, done) {
     try { await navigator.clipboard.writeText(text); }
     catch {
@@ -115,7 +115,7 @@
     const old = btn.textContent; btn.textContent = done; setTimeout(() => (btn.textContent = old), 1400);
   }
   $('copy').onclick = (e) => copy(QS, e.currentTarget, 'Copied ✓');
-  $('copy2').onclick = (e) => copy('cargo install cyg', e.currentTarget, 'Copied ✓');
+  $('copy2').onclick = (e) => copy('cargo install --path crates/cyg', e.currentTarget, 'Copied ✓');
 
   /* ───────────── scroll reveal + bars ───────────── */
   const io = new IntersectionObserver((es) => es.forEach((e) => {
@@ -123,54 +123,68 @@
   }), { threshold: 0.15 });
   document.querySelectorAll('.reveal').forEach((el) => io.observe(el));
   /* ───────────── code viewer ───────────── */
-  const RUST = `use cyg::prelude::*;
+  const RUST = `use cyg_shared_engine::{PredictInput, PredictState, predict_step};
+use engine_sdk::{self as cyg, AutoSync, Client, CygInput, JoinOptions, MapTracker, StateSync};
 
-#[cyg::state]
-pub struct World { pub players: Map<Player> }
+#[derive(Default, Clone, PartialEq, StateSync, PredictState)]
+pub struct PlayerSt { pub x: f32, pub z: f32 }
 
-#[cyg::entity]
-pub struct Player { pub pos: Vec2, pub score: u32 }
-
-#[derive(CygInput)]
-pub enum Input {
-    Move { dir: Vec2 },
-    Jump,
-    Fire { aim: Vec2 },
+#[derive(Clone, Copy, PartialEq, PredictInput, CygInput)]
+pub enum Cmd {
+    Move { dx: i8, dz: i8 },
+    Dash { dx: i8, dz: i8 },
 }
 
-#[cyg::room(input = Input)]
-impl Game {
+// The one step: the server runs it for every input, the browser runs it ahead.
+#[predict_step]
+pub fn step(p: &mut PlayerSt, cmd: &Cmd) {
+    let (dx, dz, k) = match *cmd {
+        Cmd::Move { dx, dz } => (dx, dz, 1.0),
+        Cmd::Dash { dx, dz } => (dx, dz, 3.0),
+    };
+    p.x += f32::from(dx) / 100.0 * k * 0.2;
+    p.z += f32::from(dz) / 100.0 * k * 0.2;
+}
+
+#[derive(Default, AutoSync)]
+pub struct MainRoom { #[sync] players: MapTracker<PlayerSt> }
+
+#[cyg::room(max_clients = 16)]
+impl MainRoom {
+    #[on_join]
+    fn joined(&mut self, c: Client, _o: JoinOptions) {
+        self.players.insert(c.id(), PlayerSt::default());
+    }
+
     #[on_step]
-    fn step(&mut self, p: &mut Player, input: &Input, dt: f32) {
-        match input {
-            Input::Move { dir } => p.pos += dir * SPEED * dt,
-            Input::Jump => p.jump(),
-            Input::Fire { aim } => self.spawn_bullet(p.pos, *aim),
-        }
+    fn input(&mut self, c: Client, _n: u32, cmd: &Cmd) {
+        if let Some(p) = self.players.get_mut(c.id()) { step(p, cmd); }
     }
 }`;
-  const TS = `import { connect } from "cyg";
+  const TS = `import { connectMainRoom, eidOf, rawRoom } from "./cyg.gen";
 
-const room = await connect("game");
+const room = await connectMainRoom(location.origin);
+const raw = rawRoom(room);
+const me = eidOf("players", Number(room.sessionId));
+await room.ready(8000, () => raw.state.entity(me) !== undefined);
 
-// Same step, compiled to WASM: instant here, reconciled on ack.
-room.predict((player, input, dt) => {
-  switch (input.type) {
-    case "Move": player.pos.addScaled(input.dir, SPEED * dt); break;
-    case "Jump": player.jump(); break;
-  }
-});
+// The same step, compiled to WASM: instant here, reconciled on ack.
+const wasm = new Uint8Array(await (await fetch("/game.predict.wasm")).arrayBuffer());
+const prediction = await raw.predictWasm(me, wasm);
 
-room.state.players.onAdd((p, id) => sprites.spawn(id, p));
-room.state.players.onRemove((_, id) => sprites.kill(id));
+room.onAdd("players", (p, id) => sprites.spawn(id, p));
+room.onRemove("players", (_, id) => sprites.kill(id));
 
-addEventListener("pointerdown", (e) =>
-  room.input({ type: "Fire", aim: aimAt(e) }));`;
+// one typed input frame per server tick: stepped here at once, and sent
+setInterval(() => prediction.command(room.input.Move(stick.x, stick.y), undefined), 1000 / 30);
+
+// without prediction: build the bytes, then send them
+addEventListener("pointerdown", () => room.sendInput(room.input.Dash(stick.x, stick.y)));`;
   /* walkthrough steps: tab + 1-based inclusive line ranges to spotlight */
   const STEPS = [
-    { lang: 'rs', r: [[3, 7]] },
-    { lang: 'rs', r: [[9, 14], [18, 25]] },
-    { lang: 'ts', r: [[5, 11]] },
+    { lang: 'rs', r: [[4, 5], [24, 25]] },
+    { lang: 'rs', r: [[7, 11], [13, 22]] },
+    { lang: 'ts', r: [[8, 10]] },
   ];
   const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   function highlight(src, lang) {

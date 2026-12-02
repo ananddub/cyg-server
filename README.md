@@ -75,7 +75,7 @@ file, and `examples/trash-panda` for a full game. Licensed under [Apache-2.0](LI
 
 ## Four transports, one API
 
-One `connect("cyg://host/room?via=...")` call; the room and client code never change.
+One `connectMainRoom("https://host")` call (the generated `connect<Room>Room`); the room and client code never change.
 
 | Transport | Best for | Browser | Notes |
 |---|---|---|---|

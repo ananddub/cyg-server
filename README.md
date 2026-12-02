@@ -94,7 +94,7 @@ cyg-server/
 ├── src/main.rs                 # Server entrypoint
 ├── crates/
 │   ├── cyg-client/             # Shared client core (.so C-ABI + .wasm): UDP ARQ, schema, prediction, interp
-│   ├── cyg-shared-engine/      # Shared deterministic simulation (FixedTimestep, SimStep, InputBuffer, export_predict_step!)
+│   ├── cyg-shared-engine/      # Shared deterministic simulation (FixedTimestep, SimStep, InputBuffer)
 │   ├── cyg-web/                # wasm-bindgen Web SDK generating sdk/client/web/pkg/ (cyg_web.js + .d.ts + .wasm)
 │   ├── engine-bus/             # Lock-free inter-thread bus (crossbeam + rtrb SpscChannel)
 │   ├── engine-config/          # GameConfig & optional per-room FeaturesConfig
@@ -115,7 +115,7 @@ cyg-server/
 │   └── engine-webrtc-protocol/ # Zero-copy 8-byte FrameHeader, fragmentation, quantization
 └── sdk/
     ├── server/assemblyscript/  # Colyseus-style AssemblyScript SDK (defineRoom, RoomPlugin, Schema, Nav, Rewind)
-    ├── client/web/             # Browser SDK: generated pkg/cyg_web.js + cyg_web.d.ts (and legacy cyg.js)
+    ├── client/web/             # Browser SDK: generated pkg/cyg_web.js + cyg_web.d.ts
     └── client/csharp/          # Auto-generated C# P/Invoke bindings (NativeMethods.g.cs)
 ```
 
@@ -171,13 +171,13 @@ flowchart TD
     AS -. "runs inside" .-> WASM
     RSDK -. "runs inside" .-> WASM
 
-    SHARED["cyg-shared-engine (FixedTimestep, SimStep, InputBuffer, export_predict_step!)"]
+    SHARED["cyg-shared-engine (FixedTimestep, SimStep, InputBuffer)"]
     SHARED -. "shared sim (optional)" .-> RSDK
 
     subgraph CLIENT["Client SDKs"]
         CC["cyg-client (.so / .wasm Client Core)"]
         CWEB["cyg-web (wasm-bindgen Web SDK)"]
-        WEB["sdk/client/web/pkg (cyg_web.js + cyg_web.d.ts) & legacy cyg.js"]
+        WEB["sdk/client/web/pkg (cyg_web.js + cyg_web.d.ts)"]
         CS["sdk/client/csharp (NativeMethods.g.cs)"]
     end
     CWEB --> CC
@@ -210,7 +210,7 @@ flowchart TD
 | **`engine-sdk-macros`** | Proc-macros for `#[derive(StateSync, AutoSync, CygMessage, CygInput)]` and `#[game_room(filter_by, sort_by, max_clients)]` | `venial`, `quote` |
 | **`cyg-client`** | Shared client core (`.so` C-ABI + `.wasm`): UDP ARQ, schema decode, join/reconnect session, matchmaking addresses, prediction, interpolation | None (client-side) |
 | **`cyg-web`** | `wasm-bindgen` Web SDK generating `sdk/client/web/pkg/{cyg_web.js, cyg_web.d.ts, cyg_web_bg.wasm}` | `cyg-client`, `wasm-bindgen`, `web-sys` |
-| **`cyg-shared-engine`** | Shared deterministic simulation (`FixedTimestep`, `SimStep`, `InputBuffer`, `reconcile`, `Body2D`/`Body3D`, `export_predict_step!`) | `glam`, `bytemuck`, `postcard`, `serde` |
+| **`cyg-shared-engine`** | Shared deterministic simulation (`FixedTimestep`, `SimStep`, `InputBuffer`, `reconcile`, `Body2D`/`Body3D`) | `glam`, `bytemuck`, `postcard`, `serde` |
 
 ## How It Works (End-to-End Request & Tick Flow)
 
@@ -845,32 +845,26 @@ Also: `create`, `join`, `joinById`, `getAvailableRooms`, `consumeSeatReservation
   });
   room.onEvent("Moved", (ev) => console.log(ev));
 
-  // Prediction Option 1: JS callback
+  // Prediction: a JS callback (or start from `cyg new --template predict`, which needs no JS step at all)
   const pred = room.predict(Number(room.sessionId), ["x", "y"], (vals, cmd) => {
     vals[0] += cmd[0] * 0.05;
   });
-
-  // Prediction Option 2: Load your Rust shared step WASM (exported via cyg_shared_engine::export_predict_step!)
-  // const pred = await room.predictWasm(Number(room.sessionId), ["x", "y"], "/shared_step.wasm");
   ```
-- **Shared Rust Simulation (`cyg-shared-engine`):** Write `SimStep` / `Body2D` / `Body3D` / `FixedTimestep` / `reconcile` once in Rust for both `engine-sdk` servers and native/WASM clients, and optionally export a browser-ready prediction step. Typed form (recommended):
+- **Shared Rust Simulation (`cyg-shared-engine`):** Write `SimStep` / `Body2D` / `Body3D` / `FixedTimestep` / `reconcile` once in Rust for both `engine-sdk` servers and native/WASM clients, and optionally run the same step in the browser. Typed form:
 
   ```rust
   #[derive(Default, PredictState)]          // scalars: f32, f64, ints, bool (each rides one f32 slot)
   struct Hero { x: f32, y: f32, #[predict(angle)] yaw: f32 }
-  // The module exports its own field names (`cyg_fields`) and facings (`cyg_angles`), so JS needs no list:
+  // The field names and facings are read from the module, so JS needs no list:
   //   const pred = await room.predictWasm(id, "/game.predict.wasm");   // pred.fields: ["x", "y", "yaw"]
   // Derive it on the struct the server already syncs / simulates (e.g. `StateSync` + `PredictState`): no f32 mirror.
 
   #[derive(PredictInput, CygInput)]         // the same enum the room decodes: [variant_u8][fields_LE], no manual byte slicing
   enum Input { Move { dx: f32 } }
 
-  #[predict_step]
   fn step(hero: &mut Hero, input: &Input) { let Input::Move { dx } = *input; hero.x += dx; }
   ```
-  `#[predict_step(events = path::to::fn)]` (a `fn() -> Vec<u8>`) also exports `cyg_predict_events_ptr/len` for one-way events a step set off beyond its fields, so user code needs no raw `extern "C"`.
   Undecodable commands are skipped. Prefer this over hand-written `PredictInput::decode(&[u8])`.
-  The raw form `export_predict_step!(step)` with `fn step(&mut [f32], &[u8], i32)` still works (then name the fields in JS: `predictWasm(id, ["x", "y"], url)`).
   **Drawing the predicted entity:** `@cyg/client/smooth` exports `PoseSmoother<F>` (generic over the channel names; `NumKeys<Entity>`), the critically-damped follower (`FOLLOW_MS` = 30) with short-way angle wrapping (`wrapPi`), a never-under-the-floor channel, teleport / frame-change snapping, the eased server correction (`owe`/`decay`) and a `smooth: false` mode. `sdk/client/web` is the publishable `@cyg/client` package (`package.json` `exports`: `.` → `pkg/cyg_web.js` + types, `./smooth`, `./cyg_web_bg.wasm`; `npm run build` regenerates `pkg/`).
 - **World-aware prediction.** A step may take a third parameter, a read-only `&World` the client freezes with each input (server time, a start gate, cars, pickups). It is never sent; every rollback replays the command with the same bytes:
 
@@ -880,7 +874,6 @@ Also: `create`, `join`, `joinById`, `getAvailableRooms`, `consumeSeatReservation
   #[derive(Default, PredictWorld)]
   struct Car { id: u32, x: f32, vx: f32 }
 
-  #[predict_step]
   fn step(hero: &mut Hero, input: &Input, world: &World) { /* two-argument steps are unchanged */ }
   ```
 
@@ -893,11 +886,10 @@ Also: `create`, `join`, `joinById`, `getAvailableRooms`, `consumeSeatReservation
   pred.pendingWorlds;                           // frozen snapshots still held (until the server answers)
   ```
 
-  The module exports `cyg_world_buf`, `cyg_world_schema_*` and `cyg_predict_step_world` next to the usual exports; a bad object (missing field, list over `max`, > 4 KiB) throws before anything is sent, and `worldVersion` catches a stale `.wasm`.
+  A bad object (missing field, list over `max`, > 4 KiB) throws before anything is sent, and `worldVersion` catches a stale `.wasm`.
 - **Lists in messages.** `#[derive(CygMessage)]` and `#[derive(CygInput)]` fields may be `Vec<T>` (scalar, `Vec2`/`Vec3`, `String`): a `u16` count then the elements (`defineMessage` type `"vec:u32"`, TypeScript `number[]`).
 - **cyg-web parity.** The wasm-bindgen `Room` has the `cyg.js` netcode surface: `interpolate({ yaw: { angle: "radians", snap } }, { delay, extrapolate, curved })`, `reckon`, `spawnPredict`/`confirmSpawn`/`spawnPos`/`spawnServerId`/`spawnCount`, `predictEvent`/`confirmEvent`/`rejectEvent`/`hasPredictedEvent`, and nested `MapSchema`/`ArraySchema` access through `entity.collection(field)` / `entity.get(field)` / `state.collection(id)` (`CollectionView`: `kind`, `size`, `keys()`, `get()`, `has()`, `entries()`, `values()`).
 - **`@cyg/client`** ([sdk/client/web/package.json](sdk/client/web/package.json)): the publishable package of the above (`import init, { Client } from "@cyg/client"`, `import { PoseSmoother } from "@cyg/client/smooth"`).
-- **Web / Browser (Legacy):** [sdk/client/web/cyg.js](sdk/client/web/cyg.js) + `cyg_client.wasm` (TypeScript types in [cyg.d.ts](sdk/client/web/cyg.d.ts)).
 - **C# (Unity / Godot):** Use [sdk/client/csharp/NativeMethods.g.cs](sdk/client/csharp/NativeMethods.g.cs) paired with the compiled `cyg-client` native shared library (`.so` / `.dll`).
 
 ---

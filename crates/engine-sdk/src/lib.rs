@@ -55,7 +55,7 @@ pub use serde as __serde;
 pub use serde_json as __json;
 pub use state::{
     MapTracker, OP_REMOVE, OP_UPSERT, Private, PrivateMap, SplitPatch, StateSync, StateTracker,
-    IntoEntityId, StateView, SyncField, Syncable, schema_descriptor,
+    IntoEntityId, StateView, SyncField, Syncable, schema_descriptor, ENTITY_SPAN, EntityKind, EntityBinder,
 };
 
 #[cfg(test)]

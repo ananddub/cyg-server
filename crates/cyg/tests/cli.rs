@@ -89,6 +89,8 @@ fn basic_scaffold_builds_wasm_types_and_client() {
     let t = tempfile::tempdir().unwrap();
     let p = scaffold(t.path(), "arena", "basic");
     assert!(p.join("client/src/vendor/cyg-web/cyg_web.js").is_file());
+    assert!(p.join("client/public/favicon.svg").is_file(), "the page has an icon: no /favicon.ico 404");
+    assert!(std::fs::read_to_string(p.join("client/index.html")).unwrap().contains(r#"rel="icon""#));
     let client = link_node_modules(&p);
     if !client {
         // no npm packages available: still prove the wasm + types half
@@ -116,6 +118,8 @@ fn basic_scaffold_builds_wasm_types_and_client() {
 fn predict_scaffold_builds_both_wasms_and_publishes_predict_to_the_client() {
     let t = tempfile::tempdir().unwrap();
     let p = scaffold(t.path(), "duel", "predict");
+    let main_ts = std::fs::read_to_string(p.join("client/src/main.ts")).unwrap();
+    assert!(main_ts.contains(r#"addEventListener("blur", () => keys.clear())"#), "held keys are forgotten on focus loss");
     let client = link_node_modules(&p);
     let out = t.path().join("dist-out");
     ok(cyg().args(["build", "--dir"]).arg(&p).arg("--out").arg(&out).output().unwrap(), "cyg build");
@@ -222,7 +226,8 @@ fn dev_serves_server_and_reloads() {
     let log_text = || std::fs::read_to_string(t.path().join("dev.log")).unwrap_or_default();
     assert!(wait_port(13280, Duration::from_secs(300)), "server never listened:\n{}", log_text());
     assert!(log_text().contains("http://localhost:13280"), "prints the server URL:\n{}", log_text());
-    assert!(!log_text().to_lowercase().contains("npm"), "dev must not touch npm:\n{}", log_text());
+    assert!(log_text().contains("npm run dev") && log_text().contains("http://localhost:5173"), "prints how to open the game:\n{}", log_text());
+    assert!(!log_text().contains("VITE") && !log_text().contains("added "), "dev must not run npm / vite itself:\n{}", log_text());
 
     let lib = p.join("src/lib.rs");
     let src = std::fs::read_to_string(&lib).unwrap();
@@ -240,4 +245,41 @@ fn dev_serves_server_and_reloads() {
     }
     assert!(log_text().contains("build failed, keeping the running server"), "{}", log_text());
     assert!(wait_port(13280, Duration::from_secs(5)), "server must survive a failed rebuild");
+}
+
+/// A SIGTERM / SIGINT sent to `cyg` alone (not its process group) must stop its `cyg-server` child too.
+#[cfg(unix)]
+#[test]
+#[ignore = "slow: builds cyg-server, binds fixed ports 18281/13281"]
+fn dev_stops_cyg_server_when_cyg_gets_a_signal() {
+    use std::os::unix::process::CommandExt;
+    for (sig, port) in [("-TERM", 13281u16), ("-INT", 13282u16)] {
+        let t = tempfile::tempdir().unwrap();
+        let p = scaffold(t.path(), "sig", "basic");
+        let log = std::fs::File::create(t.path().join("dev.log")).unwrap();
+        let child = cyg()
+            .process_group(0)
+            .args(["dev", "--port", &(port + 5000).to_string(), "--web-port", &port.to_string(), "--dir"])
+            .arg(&p)
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut guard = Kill(child);
+        let log_text = || std::fs::read_to_string(t.path().join("dev.log")).unwrap_or_default();
+        assert!(wait_port(port, Duration::from_secs(300)), "server never listened:\n{}", log_text());
+        // the signal goes to `cyg` only
+        ok(Command::new("kill").args([sig, &guard.0.id().to_string()]).output().unwrap(), "kill");
+        let end = Instant::now() + Duration::from_secs(10);
+        while guard.0.try_wait().unwrap().is_none() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(guard.0.try_wait().unwrap().is_some(), "cyg did not exit on {sig}:\n{}", log_text());
+        let end = Instant::now() + Duration::from_secs(5);
+        while TcpStream::connect(("localhost", port)).is_ok() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(TcpStream::connect(("localhost", port)).is_err(), "cyg-server still holds port {port} after {sig}:\n{}", log_text());
+    }
 }

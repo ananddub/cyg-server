@@ -21,6 +21,19 @@ the checkout `cyg` was built from (an absolute path otherwise); `--sdk-path <che
 `--sdk-git <url>` writes git dependencies, so the manifest holds no machine-specific path. The cyg-web bindings are
 copied into `client/src/vendor/cyg-web/`.
 
+The generated `client/vite.config.ts` proxies `/matchmake` and `/ws` to the server `cyg dev` runs (`web_port` from
+`cyg.toml`, default 3000), so `cd client && npm install && npm run dev` (http://localhost:5173) connects with no env var.
+Set `VITE_SERVER_URL` only to point the client at a different server.
+
+The game server serves no page of its own (`GET /` is 404; it has `/matchmake`, `/ws` and `/health`): the page is the Vite
+client. `cyg new` and `cyg dev` print the same next steps (`cd client`, `npm install`, `npm run dev`, then open
+http://localhost:5173). `cyg dev` stops its `cyg-server` when `cyg` gets SIGINT or SIGTERM, so the ports are free again.
+
+`cyg dev` runs the `cyg-server` next to `cyg`; a `cyg` built inside the source checkout without one builds it from that
+checkout (never a stale copy left on `PATH` by an old `cargo install`), and only otherwise falls back to `PATH`. It prints
+which binary it uses and warns when that file is older than `cyg` itself. The scaffold ships `client/public/favicon.svg`
+(no `/favicon.ico` 404), and the predict starter forgets held keys when the window loses focus.
+
 A project is a directory with a `cyg.toml` (the server config plus an optional `[cli]` table) and, by convention,
 `room/` (or one root crate: **one crate, one `game.wasm`**), an optional `predict/` and an optional `client/`.
 
@@ -40,10 +53,13 @@ ts_client     = "my_game::msg::ClientMsg"                   # CygMessage enum, c
 ts_input      = "my_game::sim::Cmd"                         # CygInput enum
 ts_options    = "my_game::room::TownOptions"                # the join options struct (`#[derive(CygOptions)]`)
 ts_entities   = ["players=my_game::state::PlayerSt", "cars=my_game::state::CarSt"]   # id blocks, in order
-ts_singletons = ["round=my_game::state::RoundSt"]           # ids right after the last block
+ts_singletons = ["round=my_game::state::RoundSt"]           # ids right after the last block (numbered for you: see below)
 ```
 
-All keys but `ts_out` are optional; paths are rooted at the room crate. The file contains:
+All keys but `ts_out` are optional; paths are rooted at the room crate. On the server, `#[derive(AutoSync)]` numbers the
+`#[sync]` fields to match (n-th `MapTracker` → ids `n * 0x10000 ..`, `StateTracker`s right after the last block), so a
+default `StateTracker` never collides with a map; `StateTracker::for_entity(id, ..)` / `MapTracker::raw_ids()` opt out.
+The file contains:
 
 | generated | from |
 |---|---|
@@ -51,8 +67,8 @@ All keys but `ts_out` are optional; paths are rooted at the room crate. The file
 | `interface PlayerSt {…}`, `PLAYERS_FIELDS`, `FIELDS`, `SINGLETON_FIELDS`, `WIRE_NAME` | each `StateSync` struct: a field is the plain string `"x"` when its client and wire names match and it is a number, else `[clientName (camelCase), wireName, conv?]` (`conv` `"b"` / `"s"` for booleans / strings); `PlayerStEntity` is an alias of `PlayerSt` when every wire name is already camelCase |
 | `ServerMsg`, `ServerMsgTag`, `ServerMsgOf<"Shot">`, `SERVER_MSG_TAGS` | `ts_server` |
 | `ClientMsgApi` (`room.msg.Honk()`, `room.msg.Spectate({ target })`) | `ts_client` |
-| `Cmd`, `InputApi` (`room.input.Frame(mx, mz, …)` → bytes) | `ts_input` |
-| `interface PlayerStEntity` (camelCase), `EntityTypes`, `EntityOf<"players">`, `FieldOf<"cars">`, `NumKeys<E>`, `GameState<E>`, `StateHooks<E>` (`onAdd` / `onChange` / `onRemove` / `listen`) | the entities: what the client decodes into, typed per kind (`E` swaps in your own entity types) |
+| `Cmd`, `InputApi` (`room.input.Frame(mx, mz, …)` → bytes; `room.sendInput(bytes)` sends them, a prediction's `command(bytes)` sends and predicts) | `ts_input` |
+| `interface PlayerStEntity` (camelCase), `EntityTypes`, `EntityOf<"players">`, `FieldOf<"cars">`, `NumKeys<E>`, `GameState<E>`, `StateHooks<E>` (`onAdd` / `onChange` / `onRemove` / `listen`; `listen` also fires once at once with the current value, so a late joiner starts from the state) | the entities: what the client decodes into, typed per kind (`E` swaps in your own entity types) |
 | `interface TownOptions { name?: string; … }` | `ts_options`: a struct with `#[derive(CygOptions)]` (an `Option<T>` or `#[serde(default)]` field is optional); `connectTownRoom(url, { options })` is typed by it |
 | `SCHEMA_HASHES`, `SCHEMA_HASH`, `SchemaMismatchError` | the schema JSON of `ts_client` / `ts_server` / `ts_input` (FNV-1a 64) |
 | `TownRoom` (`onMessage(tag, handler)`, `input`, `msg`, `sessionId`, `ready()`, `checkSchema()`, `leave()`, `TownRoom.connect/join`), `rawRoom(room)`, `connectTownRoom`, `initCygWeb` | all of the above |
@@ -63,6 +79,7 @@ import { connectTownRoom } from "./net/cyg.gen.ts";
 const room = await connectTownRoom("http://localhost:3000", { options: { name: "Rocky" } });   // options: TownOptions
 room.sessionId;
 room.onMessage("Shot", (m) => console.log(m.s, m.yaw));   // m: { type: "Shot"; s: number; … }
+// fires for every way the server sends it: `ctx.emit` / `ctx.broadcast` (JSON by name) and `send_bin` / `broadcast_bin` (binary)
 room.msg.Spectate({ target: -1 });
 const bytes = room.input.Frame(0, 100, 0, 0, 1.5, 0, 0, 1);
 ```

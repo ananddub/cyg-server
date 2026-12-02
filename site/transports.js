@@ -16,7 +16,7 @@
   function show(k) {
     const d = T[k]; cur = k;
     chips.querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.t === k)));
-    $('txUrl').innerHTML = '<span class="f">connect</span>("<span class="s">cyg://host/room</span><span class="q">?via=' + d.via + '</span>")';
+    $('txUrl').innerHTML = '<span class="f">connectMainRoom</span>("<span class="s">https://host</span>")';
     const tot = d.seg.reduce((a, s) => a + s[1], 0);
     $('txTotal').textContent = tot + ' B';
     $('txBytes').innerHTML = d.seg.map((s) => '<span class="k-' + s[2] + '" style="flex:' + s[1] + ' 1 0">' + s[0] + ' ' + s[1] + '</span>').join('');
@@ -31,7 +31,7 @@
     const k = ks[(i + n + ks.length) % ks.length]; show(k); chips.querySelector('[data-t="' + k + '"]').focus();
   });
   $('txCopy').addEventListener('click', () => {
-    const t = 'connect("cyg://host/room?via=' + T[cur].via + '")', b = $('txCopy');
+    const t = 'connectMainRoom("https://host")', b = $('txCopy');
     try { navigator.clipboard.writeText(t); } catch (_) {}
     b.textContent = 'Copied'; b.classList.add('done');
     setTimeout(() => { b.textContent = 'Copy'; b.classList.remove('done'); }, 1400);

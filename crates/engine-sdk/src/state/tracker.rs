@@ -12,19 +12,26 @@ pub struct StateTracker<T: StateSync> {
     pub state: T,
     pub(super) prev: T,
     entity_id: i32,
+    /// `for_entity` was used: the id is the caller's, a room never renumbers it.
+    explicit: bool,
     rel_scratch: Vec<u8>,
     unrel_scratch: Vec<u8>,
 }
 
 impl<T: StateSync> StateTracker<T> {
-    /// Track a single room-level object (entity id `0`).
+    /// Track a single room-level object. In a room's `#[sync]` field its entity id is assigned automatically (right
+    /// after the last `MapTracker` block, in field order: what the generated client expects); used on its own it is `0`.
     pub fn new(initial: T) -> Self {
-        Self::for_entity(0, initial)
+        let mut t = Self::for_entity(0, initial);
+        t.explicit = false;
+        t
     }
 
+    /// Track a single object under a fixed entity id (never renumbered by the room).
     pub fn for_entity(entity_id: i32, initial: T) -> Self {
         T::register();
         Self {
+            explicit: true,
             prev: initial.clone(),
             state: initial,
             entity_id,
@@ -249,6 +256,18 @@ impl<T: StateSync> StateTracker<T> {
 
 impl<T: StateSync> Syncable for StateTracker<T> {
     #[inline]
+    fn entity_kind(&self) -> super::EntityKind {
+        super::EntityKind::Singleton
+    }
+
+    #[inline]
+    fn bind_entity_id(&mut self, base: i32) {
+        if !self.explicit {
+            self.entity_id = base;
+        }
+    }
+
+    #[inline]
     fn send_snapshot_to(&self, net: &NetCtx, pid: i32) {
         self.send_snapshot(net, pid);
     }
@@ -301,6 +320,19 @@ impl<T: StateSync> EntityMapCore<T> {
         }
     }
 
+    /// Renumber every entity by `delta` (a map moving to another id block).
+    pub fn shift_ids(&mut self, delta: i32) {
+        self.entries = std::mem::take(&mut self.entries)
+            .into_iter()
+            .map(|(id, mut t)| {
+                t.entity_id = id + delta;
+                (id + delta, t)
+            })
+            .collect();
+        self.pending_adds = self.pending_adds.drain().map(|i| i + delta).collect();
+        self.pending_removes = self.pending_removes.drain().map(|i| i + delta).collect();
+    }
+
     pub fn insert(&mut self, id: i32, initial: T) {
         self.pending_removes.remove(&id);
         self.pending_adds.insert(id);
@@ -343,6 +375,12 @@ impl<T: StateSync> EntityMapCore<T> {
 pub struct MapTracker<T: StateSync> {
     core: EntityMapCore<T>,
     secret: bool,
+    /// First wire id of this map's block (set by [`super::bind_entity_ids`]); `insert(id)` puts `id` at `base + id`.
+    base: i32,
+    /// Numbered by a room (keys must then stay inside the block).
+    bound: bool,
+    /// `raw_ids()`: keys are wire ids chosen by the caller; a room never offsets this map.
+    raw: bool,
     pid_scratch: Vec<i32>,
     exit_scratch: Vec<i32>,
     enter_scratch: Vec<i32>,
@@ -362,6 +400,9 @@ impl<T: StateSync> MapTracker<T> {
         Self {
             core: EntityMapCore::new(),
             secret: T::ENTITY_SECRET,
+            base: 0,
+            bound: false,
+            raw: false,
             pid_scratch: Vec::new(),
             exit_scratch: Vec::new(),
             enter_scratch: Vec::new(),
@@ -369,6 +410,14 @@ impl<T: StateSync> MapTracker<T> {
             client_unrel_scratch: Vec::new(),
             diff_slices_scratch: Vec::new(),
         }
+    }
+
+    /// Keys are final wire ids (you place this map in the id space yourself, e.g. `CAR_BASE + n`): a room never
+    /// offsets it. Counterpart of [`StateTracker::for_entity`] for maps.
+    #[inline]
+    pub fn raw_ids(mut self) -> Self {
+        self.raw = true;
+        self
     }
 
     /// Opt this map into whole-entity default-deny secrecy even if `T` does not have `#[sync(view_entity)]`.
@@ -384,22 +433,34 @@ impl<T: StateSync> MapTracker<T> {
         self.secret
     }
 
+    /// Add entity `id` (its index inside this map; `0 <= id < ENTITY_SPAN`). On the wire it is `wire_id(id)`.
     pub fn insert(&mut self, id: i32, initial: T) {
-        self.core.insert(id, initial);
+        debug_assert!(
+            !self.bound || (0..super::ENTITY_SPAN).contains(&id),
+            "MapTracker key {id} is outside its id block (0..{}): the client would read it as another map",
+            super::ENTITY_SPAN
+        );
+        self.core.insert(self.base + id, initial);
     }
 
     pub fn remove(&mut self, id: i32) -> Option<T> {
-        self.core.remove(id)
+        self.core.remove(self.base + id)
     }
 
     #[inline]
     pub fn get(&self, id: i32) -> Option<&T> {
-        self.core.get(id)
+        self.core.get(self.base + id)
     }
 
     #[inline]
     pub fn get_mut(&mut self, id: i32) -> Option<&mut T> {
-        self.core.get_mut(id)
+        self.core.get_mut(self.base + id)
+    }
+
+    /// The entity id `id` has on the wire (and in a `StateView`): `block * ENTITY_SPAN + id`.
+    #[inline]
+    pub fn wire_id(&self, id: i32) -> i32 {
+        self.base + id
     }
 
     #[inline]
@@ -1022,6 +1083,23 @@ impl<T: StateSync> MapTracker<T> {
 }
 
 impl<T: StateSync> Syncable for MapTracker<T> {
+    #[inline]
+    fn entity_kind(&self) -> super::EntityKind {
+        super::EntityKind::Map
+    }
+
+    fn bind_entity_id(&mut self, base: i32) {
+        if self.raw {
+            return;
+        }
+        self.bound = true;
+        let delta = base - self.base;
+        if delta != 0 {
+            self.core.shift_ids(delta);
+            self.base = base;
+        }
+    }
+
     #[inline]
     fn send_snapshot_to(&self, net: &NetCtx, pid: i32) {
         self.send_snapshot(net, pid);

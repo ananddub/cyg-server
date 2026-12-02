@@ -82,6 +82,13 @@ pub fn expand(input: TokenStream) -> TokenStream {
 
     quote! {
         impl #name {
+            /// Give every `#[sync]` field its own entity-id block / id in field order (see `engine_sdk::EntityBinder`).
+            /// `#[game_room]` calls this when the room is created; call it yourself only when you drive the room by hand.
+            pub fn bind_ids(&mut self) {
+                let mut __binder = engine_sdk::EntityBinder::new(0 #( + engine_sdk::EntityBinder::is_map(&self.#sync_fields) )*);
+                #( __binder.bind(&mut self.#sync_fields); )*
+            }
+
             #[inline]
             pub fn sync_all(&mut self, ctx: &engine_sdk::RoomContext) {
                 #sync_all_body
@@ -124,6 +131,10 @@ pub fn expand(input: TokenStream) -> TokenStream {
             #[inline]
             fn __cyg_auto_sync(&mut self, ctx: &engine_sdk::RoomContext) {
                 self.sync_all(ctx);
+            }
+
+            fn __cyg_bind_ids(&mut self) {
+                self.bind_ids();
             }
         }
     }

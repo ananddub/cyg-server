@@ -35,7 +35,7 @@ where
         Command::New(a) => {
             let dir = scaffold::create(&a)?;
             println!("created {}", dir.display());
-            println!("\nnext:\n  cd {}\n  cyg dev", dir.display());
+            println!("\n{}", dev::next_steps_after_new(&dir, dir.join("client").is_dir()));
             Ok(())
         }
         Command::Dev(a) => dev::run(&a),

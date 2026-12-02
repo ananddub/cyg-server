@@ -20,6 +20,64 @@ pub fn run_checked(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
+/// What to print of a cargo `--message-format=json…` line: the compiler's own rendering of an
+/// error (from any crate) or of a warning from `own` (the user's crate), nothing for warnings raised inside dependency
+/// crates (engine-sdk & co. have their own lint policy) or for the other JSON records (artifacts, build scripts).
+fn diagnostic_to_show<'a>(line: &'a str, own: Option<&str>) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    if v["reason"] != "compiler-message" {
+        return None;
+    }
+    let level = v["message"]["level"].as_str()?;
+    let is_own = own.is_some_and(|o| v["package_id"].as_str().is_some_and(|id| package_id_names(id, o)));
+    let show = match level {
+        "warning" => is_own,
+        _ => true, // error, error: internal compiler error, note/help attached to nothing, failure-note ...
+    };
+    show.then(|| v["message"]["rendered"].as_str().map(str::to_string)).flatten()
+}
+
+/// Does cargo package id `id` (`path+file:///x/crate#name@0.1.0`, `name 0.1.0 (path+file:///x)`, `path+file:///x/name#0.1.0`) name package `name`?
+fn package_id_names(id: &str, name: &str) -> bool {
+    id.split_once('#').map_or(false, |(path, rest)| {
+        rest.split('@').next() == Some(name) || (rest.split('@').count() == 1 && path.rsplit('/').next() == Some(name))
+    }) || id.split_whitespace().next() == Some(name)
+}
+
+/// Run a `cargo build`-like `cmd` and print its progress and every error, but warnings only from the crate `own`:
+/// the dependency crates (the SDK, the wire crates) are not the user's to fix and buried the real output.
+/// Returns the executables cargo built (`compiler-artifact` records), or an error naming the command when cargo fails.
+pub fn run_cargo_quiet_deps(cmd: &mut Command, own: Option<&str>) -> Result<Vec<PathBuf>> {
+    use std::io::{BufRead as _, BufReader, IsTerminal as _};
+    use std::process::Stdio;
+    let desc = format!("{cmd:?}");
+    let mut child = cmd
+        .arg(if std::io::stderr().is_terminal() { "--message-format=json-diagnostic-rendered-ansi" } else { "--message-format=json" })
+        .stdout(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("failed to spawn {desc}"))?;
+    let stdout = child.stdout.take().context("cargo stdout")?;
+    let mut exes = Vec::new();
+    for line in BufReader::new(stdout).lines().map_while(|l| l.ok()) {
+        if let Some(text) = diagnostic_to_show(&line, own) {
+            eprint!("{text}");
+        } else if let Some(exe) = executable_of(&line) {
+            exes.push(exe);
+        }
+    }
+    let status = child.wait()?;
+    if !status.success() {
+        bail!("{desc} exited with {status}");
+    }
+    Ok(exes)
+}
+
+/// The `executable` of a `compiler-artifact` record.
+fn executable_of(line: &str) -> Option<PathBuf> {
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    (v["reason"] == "compiler-artifact").then(|| v["executable"].as_str().map(PathBuf::from)).flatten()
+}
+
 /// The Cargo target directory of the workspace/package owning `manifest`.
 pub fn target_dir(manifest: &Path) -> Result<PathBuf> {
     let out = Command::new("cargo")
@@ -40,11 +98,13 @@ pub fn target_dir(manifest: &Path) -> Result<PathBuf> {
 /// Release-build `krate` for `wasm32-unknown-unknown`; returns the `.wasm` path.
 pub fn build_wasm(krate: &CrateInfo) -> Result<PathBuf> {
     eprintln!("cyg: building {} ({WASM_TARGET}, release)", krate.package);
-    run_checked(
+    run_cargo_quiet_deps(
         Command::new("cargo")
             .args(["build", "--release", "--target", WASM_TARGET, "--manifest-path"])
             .arg(&krate.manifest),
-    )?;
+        Some(&krate.package),
+    )
+    .map(drop)?;
     let wasm = target_dir(&krate.manifest)?
         .join(WASM_TARGET)
         .join("release")
@@ -199,4 +259,35 @@ pub fn build_project(a: &BuildArgs) -> Result<PathBuf> {
         copy_dir(&d, &dst)?;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn msg(level: &str, pkg: &str) -> String {
+        format!(r#"{{"reason":"compiler-message","package_id":"{pkg}","message":{{"level":"{level}","rendered":"{level}: text\n"}}}}"#)
+    }
+
+    #[test]
+    fn dependency_warnings_are_dropped_but_errors_and_own_warnings_stay() {
+        let sdk = "path+file:///x/cyg-server/crates/engine-sdk#engine-sdk@0.1.0";
+        let own = "path+file:///x/duel#duel@0.1.0";
+        let old = "duel 0.1.0 (path+file:///x/duel)";
+        assert_eq!(diagnostic_to_show(&msg("warning", sdk), Some("duel")), None);
+        assert_eq!(diagnostic_to_show(&msg("warning", own), Some("duel")).as_deref(), Some("warning: text\n"));
+        assert_eq!(diagnostic_to_show(&msg("warning", old), Some("duel")).as_deref(), Some("warning: text\n"));
+        assert_eq!(diagnostic_to_show(&msg("error", sdk), Some("duel")).as_deref(), Some("error: text\n"));
+        assert_eq!(diagnostic_to_show(&msg("warning", own), None), None, "no own crate: every warning is dropped");
+        assert_eq!(diagnostic_to_show(r#"{"reason":"compiler-artifact"}"#, Some("duel")), None);
+        assert_eq!(diagnostic_to_show("not json", Some("duel")), None);
+    }
+
+    #[test]
+    fn package_ids_of_both_cargo_formats() {
+        assert!(package_id_names("path+file:///a/duel#duel@0.1.0", "duel"));
+        assert!(package_id_names("path+file:///a/duel#0.1.0", "duel"));
+        assert!(!package_id_names("path+file:///a/engine-sdk#engine-sdk@0.1.0", "duel"));
+        assert!(package_id_names("duel 0.1.0 (path+file:///a)", "duel"));
+    }
 }

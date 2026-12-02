@@ -57,6 +57,8 @@ impl From<String> for AuthError {
 pub trait AutoSyncRoom {
     fn __cyg_auto_snapshot(&self, ctx: &RoomContext, client: Client);
     fn __cyg_auto_sync(&mut self, ctx: &RoomContext);
+    /// Number the `#[sync]` fields' entity ids (see [`crate::EntityBinder`]); called once on room creation.
+    fn __cyg_bind_ids(&mut self);
 }
 
 /// Authoritative room lifecycle trait implemented by guest game modules.

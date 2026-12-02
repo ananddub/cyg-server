@@ -14,7 +14,13 @@ cd my-game
 
 # 3. run the server, rebuild the wasm and regenerate the typed client on every change
 cyg dev
+
+# 4. in a second terminal: the browser client (http://localhost:5173)
+cd client && npm install && npm run dev
 ```
+
+`npm run dev` proxies `/matchmake` and `/ws` to the server `cyg dev` prints (`web_port` in `cyg.toml`, default 3000),
+so no env var is needed. Set `VITE_SERVER_URL` only to point the client at a different server.
 
 `cyg new` writes one Rust crate (`src/lib.rs`), a `cyg.toml` and a Vite client in `client/`. The room is an
 `impl` block with hook attributes, and the join options are a struct with `#[derive(CygOptions)]`:
@@ -47,6 +53,12 @@ impl MainRoom {
 }
 ```
 
+Every `#[sync]` field gets its own place in the entity-id space automatically, in field order: the n-th `MapTracker`
+owns ids `n * 0x10000 ..` (`insert(client.id(), ..)` is the index inside that block, `map.wire_id(id)` is the wire
+id for a `StateView`), and each `StateTracker` takes one id after the last block. Two maps keyed by the same
+`client.id()`, or a default `StateTracker` next to a map, never collide. To pick ids yourself use
+`MapTracker::new().raw_ids()` / `StateTracker::for_entity(id, ..)`.
+
 `cyg dev` / `cyg build` turn the room's Rust types into `client/src/cyg.gen.ts` (entity types, `room.input.*`,
 `room.msg.*`, `room.onMessage`, `connect<Room>Room(url, { options })`), so the browser side is typed end to end:
 
@@ -54,7 +66,7 @@ impl MainRoom {
 import { connectMainRoom } from "./cyg.gen";   // `connect<Room>Room`, named after `ts_room` in `cyg.toml`
 
 const room = await connectMainRoom("http://localhost:3000", { options: { name: "Rocky" } });
-room.input.Move(100, 0);   // typed `CygInput` variants (a `--template predict` project)
+room.sendInput(room.input.Move(100, 0));   // `room.input.<Variant>(..)` builds the typed `CygInput` bytes, `sendInput` sends them
 ```
 
 The runtime that `cyg.gen.ts` wraps ships as `@cyg/client` (`sdk/client/web`; join, state sync, prediction,
@@ -63,7 +75,7 @@ file, and `examples/trash-panda` for a full game. Licensed under [Apache-2.0](LI
 
 ## Four transports, one API
 
-One `connect("cyg://host/room?via=...")` call; the room and client code never change.
+One `connectMainRoom("https://host")` call (the generated `connect<Room>Room`); the room and client code never change.
 
 | Transport | Best for | Browser | Notes |
 |---|---|---|---|
@@ -467,7 +479,7 @@ impl ArenaRoom {
 
 - **Code-defined matchmaking (`#[game_room]`):** `filter_by`, `sort_by`, and `max_clients` are exported directly from the WASM module and merged by `engine-server` without duplicating them in `config.toml` (`config.toml` remains an optional override).
 - **Runtime room controls (`RoomContext`):** `ctx.set_metadata(...)`, `ctx.set_metadata_typed(&val)`, `ctx.set_private(bool)`, `ctx.set_unlisted(bool)`, `ctx.lock()`, `ctx.unlock()`, `ctx.set_max_clients(n)`.
-- **TypeScript codegen:** `engine_sdk::write_dts::<ServerEvent, PlayerInput>(path)` generates `.d.ts` definitions for client events and inputs. `cyg build` / `cyg dev` go further: with `[cli] ts_out = "client/src/net/cyg.gen.ts"` in `cyg.toml` they emit a whole typed client from the compiled room's schemas: entity interfaces and wire→client field tables, the `ServerMsg` union with `room.onMessage(tag, handler)`, typed `room.input.<Variant>(…)` / `room.msg.<Variant>(…)`, the decoded `GameState` / `EntityOf<K>` / `StateHooks` (typed `onAdd` / `onChange` / `onRemove` / `listen`), the join options interface (`#[derive(CygOptions)]` → `TownOptions`), a `SCHEMA_HASH` handshake (a stale generated client fails on join with "Schema mismatch — run cyg build"), and `connect<Room>Room(url, opts)`. The raw `cyg-web` room stays private to the generated wrapper (`rawRoom()` is the engine's escape hatch). `PoseSmoother` / `Predict.value` / `Reconciler.display` are typed by the entity's fields, so `"yaww"` does not compile. See [`crates/cyg/README.md`](crates/cyg/README.md).
+- **TypeScript codegen:** `engine_sdk::write_dts::<ServerEvent, PlayerInput>(path)` generates `.d.ts` definitions for client events and inputs. `cyg build` / `cyg dev` go further: with `[cli] ts_out = "client/src/net/cyg.gen.ts"` in `cyg.toml` they emit a whole typed client from the compiled room's schemas: entity interfaces and wire→client field tables, the `ServerMsg` union with `room.onMessage(tag, handler)` (fed by `ctx.emit` / `ctx.broadcast` as well as the binary `send_bin` / `broadcast_bin`), typed `room.input.<Variant>(…)` / `room.msg.<Variant>(…)`, the decoded `GameState` / `EntityOf<K>` / `StateHooks` (typed `onAdd` / `onChange` / `onRemove` / `listen`), the join options interface (`#[derive(CygOptions)]` → `TownOptions`), a `SCHEMA_HASH` handshake (a stale generated client fails on join with "Schema mismatch — run cyg build"), and `connect<Room>Room(url, opts)`. The raw `cyg-web` room stays private to the generated wrapper (`rawRoom()` is the engine's escape hatch). `PoseSmoother` / `Predict.value` / `Reconciler.display` are typed by the entity's fields, so `"yaww"` does not compile. See [`crates/cyg/README.md`](crates/cyg/README.md).
 
 ---
 
@@ -539,7 +551,7 @@ By default a ticket is **optional**, so anyone can join. Set `require_seat_ticke
 
 Over raw UDP, reliable messages reach the room in the order they were sent: a later one waits for a lost earlier one (head-of-line blocking), so send what may be skipped unreliably. A client of your own must number its reliable frames without gaps. QUIC and unordered WebRTC channels do not guarantee order.
 
-A room that calls `allowReconnection` in `onDrop` holds the seat; the player resumes it by connecting again with the same token. A deliberate leave (WebSocket close code 4000, or a `Leave` frame) frees the seat at once.
+A room that calls `allowReconnection` in `onDrop` holds the seat; the player resumes it by connecting again with the same token. A deliberate leave (WebSocket close code 4000, or a `Leave` frame) frees the seat at once. The browser `cyg-web` room leaves on `pagehide` (a closed or navigated-away tab; a back/forward-cache freeze keeps the seat), so a closed tab frees its seat at once instead of holding it for reconnection.
 
 ---
 

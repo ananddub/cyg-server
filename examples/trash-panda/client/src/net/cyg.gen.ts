@@ -482,7 +482,7 @@ export interface StateHooks<E extends { [K in Kind | Singleton]: unknown } = Ent
   onAdd<K extends Kind>(kind: K, fn: (entity: E[K], key: string) => void): void;
   onChange<K extends Kind>(kind: K, fn: (entity: E[K], key: string) => void): void;
   onRemove<K extends Kind>(kind: K, fn: (entity: E[K], key: string) => void): void;
-  /** Call `fn(value, previous)` whenever `entity.field` changes; returns the unsubscriber. */
+  /** Call `fn(value, previous)` whenever `entity.field` changes, and once right away with the current value when the server already sent the entity; returns the unsubscriber. */
   listen<T extends object, F extends Extract<keyof T, string>>(entity: T, field: F, fn: (value: T[F], previous: T[F]) => void): () => void;
 }
 
@@ -528,7 +528,7 @@ export interface ClientMsgApi {
   Taunt(): void;
 }
 
-/** Typed input commands (`trash_panda::sim::predict::Cmd`): `room.input.<Variant>(…)` returns the command's bytes. */
+/** Typed input commands (`trash_panda::sim::predict::Cmd`): `room.input.<Variant>(…)` builds the command's bytes (send them with `room.sendInput(room.input.<Variant>(…))`, or hand them to a prediction's `command(...)`). */
 export type Cmd = { type: "Frame"; mx: number; mz: number; throttle: number; steer: number; aim: number; pitch: number; buttons: number; weapon: number };
 export interface InputApi {
   Frame(mx: number, mz: number, throttle: number, steer: number, aim: number, pitch: number, buttons: number, weapon: number): Uint8Array;
@@ -574,11 +574,15 @@ export class TownRoom {
     RAWS.set(this, raw);
     // `onEnum` decodes against the room's server-message schema (sent on join): `{ type, ...fields }`
     raw.onEnum((m: ServerMsg) => { for (const fn of this.handlers.get(m.type) ?? []) fn(m); });
+    // `ctx.emit` / `ctx.broadcast` send the event as named JSON (`{ type, ...fields }`); the same typed handlers get it
+    raw.onAnyEvent((m: ServerMsg) => { for (const fn of this.handlers.get(m.type) ?? []) fn(m); });
   }
   /** This player's session id. */
   get sessionId(): string { return this.#raw.sessionId; }
   /** Typed input senders (available once `ready()` resolved). */
   get input(): InputApi { return this.#raw.input; }
+  /** Send a command built by `room.input.<Variant>(…)` to the server (`reliable` defaults to false). A predicted game hands the bytes to its prediction's `command(...)` instead, which sends them too. */
+  sendInput(command: Uint8Array, reliable = false): void { this.#raw.sendInput(command, reliable); }
   /** Typed client messages (available once `ready()` resolved). */
   get msg(): ClientMsgApi { return this.#raw.msg; }
 
@@ -589,6 +593,7 @@ export class TownRoom {
   readonly #changes = new Map<string, StateCb[]>();
   readonly #removes = new Map<string, StateCb[]>();
   readonly #watch = new WeakMap<object, Map<string, Watch[]>>();
+  readonly #filled = new WeakSet<object>();
   #queued: any[] = [];
   #hooked = false;
 
@@ -613,7 +618,7 @@ export class TownRoom {
     this.#hook();
     pushCb(this.#removes, kind, fn);
   }
-  /** Call `fn(value, previous)` whenever `entity.field` changes; returns the unsubscriber. */
+  /** Call `fn(value, previous)` whenever `entity.field` changes; returns the unsubscriber. When the server already sent this entity, `fn(current, current)` also fires once right away, so a late joiner starts from the state, not from the next change. */
   listen<T extends object, F extends Extract<keyof T, string>>(entity: T, field: F, fn: (value: T[F], previous: T[F]) => void): () => void {
     this.#hook();
     let m = this.#watch.get(entity);
@@ -622,6 +627,7 @@ export class TownRoom {
     if (!l) m.set(field, (l = []));
     const list = l;
     list.push(fn as Watch);
+    if (this.#filled.has(entity)) fn(entity[field], entity[field]);
     return () => {
       const i = list.indexOf(fn as Watch);
       if (i >= 0) list.splice(i, 1);
@@ -667,6 +673,7 @@ export class TownRoom {
       const [name, wire, conv] = typeof f === "string" ? [f, f, undefined] : f;
       const raw = view.get(wire);
       if (raw === undefined) continue;
+      this.#filled.add(obj);
       const v = convertField(raw, conv);
       const prev = obj[name];
       if (v === prev) continue;

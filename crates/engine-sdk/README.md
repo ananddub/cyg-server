@@ -21,7 +21,7 @@ Guest-side CYG game SDK for authoring authoritative Core WASM rooms (`Rust -> wa
 | [`src/abi.rs`](src/abi.rs) | Raw `wasm32` `env` extern imports (`host_abi_version`, `host_physics_raycast`, `host_physics3d_raycast`, `host_room_id` resize-retry) + native host stubs. |
 | [`src/room.rs`](src/room.rs) | `GameRoom` trait definition for guest rooms. |
 | [`../engine-sdk-macros/`](../engine-sdk-macros/) | `venial`-based proc-macros (`#[derive(StateSync)]`, `#[derive(AutoSync)]`, `#[game_room]` with `WASM_ABI_VERSION` check in `on_create`). |
-| [`src/state.rs`](src/state.rs) | Deterministic FNV-1a hash `field_id`, lock-free `register_schema`, `f32` `to_bits()` `NaN` diff guard, `HashSet`-backed `MapTracker`, `SplitPatch`. |
+| [`src/state.rs`](src/state.rs) | Deterministic FNV-1a hash `field_id`, lock-free `register_schema`, `f32` `to_bits()` `NaN` diff guard, `HashSet`-backed `MapTracker`, `SplitPatch`, `EntityBinder` (`#[derive(AutoSync)]` gives each `#[sync]` map its own `ENTITY_SPAN` id block and each `StateTracker` an id after the last block). |
 | [`src/envelope.rs`](src/envelope.rs) | `Envelope`, `encode_state`, `encode_state_timed`, `encode_message`, `decode_envelope`. |
 | [`src/ctx/`](src/ctx/mod.rs) | Submodules `room.rs`, `net.rs`, `physics.rs`, `spatial.rs`, `nav.rs`, `voice.rs`. |
 | [`src/plugins/`](src/plugins/mod.rs) | `core.rs` (`RoomPlugin`, `PluginSet`), `lobby.rs`, `queue.rs`, `relay.rs`. |

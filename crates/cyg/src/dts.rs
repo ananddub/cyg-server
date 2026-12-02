@@ -123,13 +123,19 @@ pub fn generate(p: &Project) -> Result<Option<PathBuf>> {
     }
     let tmp = dir.join("generated.d.ts");
     let defs_tmp = dir.join("generated.defs");
-    let mut cmd = Command::new("cargo");
-    cmd.args(["run", "--quiet", "--manifest-path"]).arg(dir.join("Cargo.toml")).arg("--").arg(&tmp);
+    eprintln!("cyg: generating {}", [dts_out.as_ref(), ts.as_ref().map(|(o, _)| o)].into_iter().flatten().map(|o| o.display().to_string()).collect::<Vec<_>>().join(", "));
+    // build quietly (dependency warnings hidden), then run the binary itself: `cargo run` would replay cargo's cached warnings
+    let exes = crate::builder::run_cargo_quiet_deps(
+        Command::new("cargo").args(["build", "--quiet", "--manifest-path"]).arg(dir.join("Cargo.toml")).env("CARGO_TARGET_DIR", &meta.target_dir),
+        None,
+    )?;
+    let exe = exes.last().context("cargo built no type generator binary")?;
+    let mut cmd = Command::new(exe);
+    cmd.arg(&tmp);
     if !extra.is_empty() || !schemas.is_empty() {
         cmd.arg(&defs_tmp);
     }
-    eprintln!("cyg: generating {}", [dts_out.as_ref(), ts.as_ref().map(|(o, _)| o)].into_iter().flatten().map(|o| o.display().to_string()).collect::<Vec<_>>().join(", "));
-    run_checked(cmd.env("CARGO_TARGET_DIR", &meta.target_dir))?;
+    run_checked(&mut cmd)?;
     if let Some(out) = &dts_out {
         write_if_changed(out, &std::fs::read_to_string(&tmp)?)?;
     }

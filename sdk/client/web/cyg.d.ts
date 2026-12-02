@@ -156,7 +156,7 @@ export class Room<S = any> {
     /** `betweenTicks`: draw smoothly between commands, up to a tick later. */
     options?: { smoothing?: number; betweenTicks?: boolean },
   ): Prediction;
-  /** Predict the player's own entity using a shared Rust `#[predict_step]` WASM module. */
+  /** Predict the player's own entity using a shared Rust `#[predict]` WASM module. */
   predictWasm(
     entity: EntityView | number,
     wasmUrlOrBytes: string | URL | Uint8Array | ArrayBuffer | WebAssembly.Module | WebAssembly.Instance,
@@ -165,7 +165,7 @@ export class Room<S = any> {
       smoothing?: number;
       betweenTicks?: boolean;
       /**
-       * Required by a 3-argument `#[predict_step]` (one taking `&World`): called once
+       * Required by a 3-argument `#[predict]` step (one taking `&World`): called once
        * per input, before it is applied, for the snapshot it is predicted in.
        */
       world?: (ctx: PredictWorldContext) => WorldSnapshot;

@@ -149,7 +149,7 @@
         <p class="lede">State, entities and messages are plain Rust types. CYG generates the schema, the binary delta encoding, the client bindings and the prediction runtime.</p>
         <div class="cs-cards" id="csCards" role="group" aria-label="Code walkthrough">
           <button type="button" class="cs-card" data-step="0" aria-pressed="true"><span class="cs-n">1</span><span><b>State &amp; Entities</b><em>Plain Rust types. CYG generates schemas and binary delta streams.</em></span></button>
-          <button type="button" class="cs-card" data-step="1" aria-pressed="false"><span class="cs-n">2</span><span><b>Pattern-Matched Inputs</b><em>Zero raw byte decoding. Exhaustive <code>match cmd</code> inside the shared <code>#[predict_step]</code>, called from <code>#[on_step]</code>.</em></span></button>
+          <button type="button" class="cs-card" data-step="1" aria-pressed="false"><span class="cs-n">2</span><span><b>Pattern-Matched Inputs</b><em>Zero raw byte decoding. Exhaustive <code>match cmd</code> inside the shared <code>#[predict]</code> step, called from <code>#[on_step]</code>.</em></span></button>
           <button type="button" class="cs-card" data-step="2" aria-pressed="false"><span class="cs-n">3</span><span><b>Browser Prediction</b><em>Same logic runs in browser WASM for a 0&nbsp;ms feel.</em></span></button>
         </div>
       </div>

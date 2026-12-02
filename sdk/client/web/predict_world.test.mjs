@@ -1,4 +1,4 @@
-// World-aware `predictWasm` (cyg.js): a 3-argument `#[predict_step]` sees a world
+// World-aware `predictWasm` (cyg.js): a 3-argument `#[predict]` step sees a world
 // snapshot frozen with each command, replayed bit-for-bit on every rollback.
 //
 //   node --test --test-force-exit sdk/client/web/predict_world.test.mjs

@@ -1817,7 +1817,7 @@ export class Room {
   }
 
   /**
-   * Predict the player's own entity using a shared Rust `#[predict_step]` WASM
+   * Predict the player's own entity using a shared Rust `#[predict]` WASM
    * module. Reads `cyg_fields()` from the module unless `options.fields` is given.
    */
   async predictWasm(entity, wasmUrlOrBytes, options = {}) {

@@ -26,6 +26,4 @@ impl MainRoom {
 }
 ```
 
-`#[predict]` is read by `#[cyg::room]` (engine-sdk); it generates `cyg_predict_step`, `cyg_vals_buf` and `cyg_cmd_buf`, so you write no `extern`, export attribute or `export_predict_step!`. `cyg build` tree-shakes it into `game.predict.wasm`.
-
-`#[predict_step]` and `export_predict_step!` stay as the lower-level pieces `#[predict]` expands to (and for a standalone `cdylib` without a room); a room does not call them.
+`#[predict]` is read by `#[cyg::room]` (engine-sdk); it generates `cyg_predict_step`, `cyg_vals_buf` and `cyg_cmd_buf`, so you write no `extern` or export attribute. `cyg build` tree-shakes it into `game.predict.wasm`.

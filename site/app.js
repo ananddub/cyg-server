@@ -123,7 +123,7 @@
   }), { threshold: 0.15 });
   document.querySelectorAll('.reveal').forEach((el) => io.observe(el));
   /* ───────────── code viewer ───────────── */
-  const RUST = `use cyg_shared_engine::{PredictInput, PredictState, predict_step};
+  const RUST = `use cyg_shared_engine::{PredictInput, PredictState};
 use engine_sdk::{self as cyg, AutoSync, Client, CygInput, JoinOptions, MapTracker, StateSync};
 
 #[derive(Default, Clone, PartialEq, StateSync, PredictState)]
@@ -135,22 +135,22 @@ pub enum Cmd {
     Dash { dx: i8, dz: i8 },
 }
 
-// The one step: the server runs it for every input, the browser runs it ahead.
-#[predict_step]
-pub fn step(p: &mut PlayerSt, cmd: &Cmd) {
-    let (dx, dz, k) = match *cmd {
-        Cmd::Move { dx, dz } => (dx, dz, 1.0),
-        Cmd::Dash { dx, dz } => (dx, dz, 3.0),
-    };
-    p.x += f32::from(dx) / 100.0 * k * 0.2;
-    p.z += f32::from(dz) / 100.0 * k * 0.2;
-}
-
 #[derive(Default, AutoSync)]
 pub struct MainRoom { #[sync] players: MapTracker<PlayerSt> }
 
 #[cyg::room(max_clients = 16)]
 impl MainRoom {
+    // The one step: the server runs it for every input, the browser runs it ahead.
+    #[predict]
+    fn step(p: &mut PlayerSt, cmd: &Cmd) {
+        let (dx, dz, k) = match *cmd {
+            Cmd::Move { dx, dz } => (dx, dz, 1.0),
+            Cmd::Dash { dx, dz } => (dx, dz, 3.0),
+        };
+        p.x += f32::from(dx) / 100.0 * k * 0.2;
+        p.z += f32::from(dz) / 100.0 * k * 0.2;
+    }
+
     #[on_join]
     fn joined(&mut self, c: Client, _o: JoinOptions) {
         self.players.insert(c.id(), PlayerSt::default());
@@ -158,7 +158,7 @@ impl MainRoom {
 
     #[on_step]
     fn input(&mut self, c: Client, _n: u32, cmd: &Cmd) {
-        if let Some(p) = self.players.get_mut(c.id()) { step(p, cmd); }
+        if let Some(p) = self.players.get_mut(c.id()) { Self::step(p, cmd); }
     }
 }`;
   const TS = `import { connectMainRoom, eidOf, rawRoom } from "./cyg.gen";
@@ -182,8 +182,8 @@ setInterval(() => prediction.command(room.input.Move(stick.x, stick.y), undefine
 addEventListener("pointerdown", () => room.sendInput(room.input.Dash(stick.x, stick.y)));`;
   /* walkthrough steps: tab + 1-based inclusive line ranges to spotlight */
   const STEPS = [
-    { lang: 'rs', r: [[4, 5], [24, 25]] },
-    { lang: 'rs', r: [[7, 11], [13, 22]] },
+    { lang: 'rs', r: [[4, 5], [13, 14]] },
+    { lang: 'rs', r: [[7, 11], [18, 27]] },
     { lang: 'ts', r: [[8, 10]] },
   ];
   const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

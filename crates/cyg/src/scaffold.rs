@@ -192,14 +192,24 @@ addEventListener("blur", () => keys.clear());
 document.addEventListener("visibilitychange", () => document.hidden && keys.clear());
 const axis = (neg: string[], pos: string[]) => (pos.some((k) => keys.has(k)) ? 100 : 0) - (neg.some((k) => keys.has(k)) ? 100 : 0);
 
+// Inputs sent and not yet acknowledged by the server (it acknowledges the highest number it has run).
+// `pendingWorlds` is something else: it only counts inputs that carry a frozen world snapshot, so it is 0 here.
+const unacked = () => {
+  const acked = raw.lastCommandAck?.number ?? 0;
+  return raw.pendingCommands.filter((c: { number: number }) => c.number > acked).length;
+};
+
 let last = performance.now();
 let acc = 0;
 function frame(now: number) {
   acc += Math.min(250, now - last);
   last = now;
-  // one input frame per server tick, stepped here at once and sent to the server
+  // one input frame per server tick while a movement key is held, stepped here at once and sent to the server
+  // (an idle frame, `Move(0, 0)`, changes nothing, so none is sent)
   for (; acc >= STEP_MS; acc -= STEP_MS) {
-    prediction.command(room.input.Move(axis(["a", "arrowleft"], ["d", "arrowright"]), axis(["w", "arrowup"], ["s", "arrowdown"])), undefined);
+    const dx = axis(["a", "arrowleft"], ["d", "arrowright"]);
+    const dz = axis(["w", "arrowup"], ["s", "arrowdown"]);
+    if (dx || dz) prediction.command(room.input.Move(dx, dz), undefined);
   }
   g.fillStyle = "#111";
   g.fillRect(0, 0, canvas.width, canvas.height);
@@ -215,7 +225,7 @@ function frame(now: number) {
     g.fillStyle = "#fc4";
     const [px, py] = at(mine[0], mine[1]);
     g.fillRect(px - 8, py - 8, 16, 16);
-    out.textContent = `you (${mine[0].toFixed(2)}, ${mine[1].toFixed(2)}) · ${raw.state.entityIds().length} players · ${prediction.pendingWorlds} unacked`;
+    out.textContent = `you (${mine[0].toFixed(2)}, ${mine[1].toFixed(2)}) · ${raw.state.entityIds().length} players · ${unacked()} unacked`;
   }
   requestAnimationFrame(frame);
 }
@@ -431,6 +441,8 @@ mod tests {
         assert!(lib.contains("player.x += stick(dx)") && lib.contains("step(player, cmd)"), "a real step, run by the server too: {lib}");
         let ts = get(&f, "client/src/main.ts");
         assert!(ts.contains(".predictWasm(me, wasm)") && ts.contains("game.predict.wasm") && ts.contains("room.input.Move("));
+        // the "unacked" counter reports real unacknowledged inputs, not `pendingWorlds` (always 0 without a world)
+        assert!(ts.contains("raw.pendingCommands") && ts.contains("raw.lastCommandAck") && !ts.contains("prediction.pendingWorlds"), "{ts}");
         let cfg: toml::Value = toml::from_str(get(&f, "cyg.toml")).unwrap();
         assert_eq!(cfg["client"]["slice"].as_bool(), Some(true));
         assert_eq!(cfg["cli"]["ts_out"].as_str(), Some("client/src/cyg.gen.ts"));

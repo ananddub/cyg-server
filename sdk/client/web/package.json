@@ -2,7 +2,7 @@
   "name": "@cyg/client",
   "version": "0.1.0",
   "description": "CYG browser / Node client: the cyg-web wasm netcode (join, state sync, prediction, reconciliation) and display smoothing",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ananddub/cyg-server.git",

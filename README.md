@@ -59,7 +59,7 @@ room.input.Move(100, 0);   // typed `CygInput` variants (a `--template predict` 
 
 The runtime that `cyg.gen.ts` wraps ships as `@cyg/client` (`sdk/client/web`; join, state sync, prediction,
 reconciliation, smoothing). See [`crates/cyg/README.md`](crates/cyg/README.md) for `cyg.toml` and the generated
-file, and `examples/trash-panda` for a full game. Licensed under [MIT](LICENSE).
+file, and `examples/trash-panda` for a full game. Licensed under [Apache-2.0](LICENSE).
 
 ## Four transports, one API
 

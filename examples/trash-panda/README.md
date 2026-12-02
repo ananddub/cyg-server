@@ -109,6 +109,6 @@ advancing on every client, and no dropped connections.
 
 ## License / attribution
 
-MIT. The game design, art and simulation are ported from
+Apache-2.0 (server and SDK integration). The game design, art and simulation are ported from
 [trash-panda-royale](https://github.com/) (MIT licensed); see `client/LICENSE` for the copyright notice, which must be
 kept in copies and derivatives.

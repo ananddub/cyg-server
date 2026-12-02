@@ -66,7 +66,7 @@ id for a `StateView`), and each `StateTracker` takes one id after the last block
 import { connectMainRoom } from "./cyg.gen";   // `connect<Room>Room`, named after `ts_room` in `cyg.toml`
 
 const room = await connectMainRoom("http://localhost:3000", { options: { name: "Rocky" } });
-room.input.Move(100, 0);   // typed `CygInput` variants (a `--template predict` project)
+room.sendInput(room.input.Move(100, 0));   // `room.input.<Variant>(..)` builds the typed `CygInput` bytes, `sendInput` sends them
 ```
 
 The runtime that `cyg.gen.ts` wraps ships as `@cyg/client` (`sdk/client/web`; join, state sync, prediction,

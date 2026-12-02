@@ -58,8 +58,8 @@ The file contains:
 | `interface PlayerSt {…}`, `PLAYERS_FIELDS`, `FIELDS`, `SINGLETON_FIELDS`, `WIRE_NAME` | each `StateSync` struct: a field is the plain string `"x"` when its client and wire names match and it is a number, else `[clientName (camelCase), wireName, conv?]` (`conv` `"b"` / `"s"` for booleans / strings); `PlayerStEntity` is an alias of `PlayerSt` when every wire name is already camelCase |
 | `ServerMsg`, `ServerMsgTag`, `ServerMsgOf<"Shot">`, `SERVER_MSG_TAGS` | `ts_server` |
 | `ClientMsgApi` (`room.msg.Honk()`, `room.msg.Spectate({ target })`) | `ts_client` |
-| `Cmd`, `InputApi` (`room.input.Frame(mx, mz, …)` → bytes) | `ts_input` |
-| `interface PlayerStEntity` (camelCase), `EntityTypes`, `EntityOf<"players">`, `FieldOf<"cars">`, `NumKeys<E>`, `GameState<E>`, `StateHooks<E>` (`onAdd` / `onChange` / `onRemove` / `listen`) | the entities: what the client decodes into, typed per kind (`E` swaps in your own entity types) |
+| `Cmd`, `InputApi` (`room.input.Frame(mx, mz, …)` → bytes; `room.sendInput(bytes)` sends them, a prediction's `command(bytes)` sends and predicts) | `ts_input` |
+| `interface PlayerStEntity` (camelCase), `EntityTypes`, `EntityOf<"players">`, `FieldOf<"cars">`, `NumKeys<E>`, `GameState<E>`, `StateHooks<E>` (`onAdd` / `onChange` / `onRemove` / `listen`; `listen` also fires once at once with the current value, so a late joiner starts from the state) | the entities: what the client decodes into, typed per kind (`E` swaps in your own entity types) |
 | `interface TownOptions { name?: string; … }` | `ts_options`: a struct with `#[derive(CygOptions)]` (an `Option<T>` or `#[serde(default)]` field is optional); `connectTownRoom(url, { options })` is typed by it |
 | `SCHEMA_HASHES`, `SCHEMA_HASH`, `SchemaMismatchError` | the schema JSON of `ts_client` / `ts_server` / `ts_input` (FNV-1a 64) |
 | `TownRoom` (`onMessage(tag, handler)`, `input`, `msg`, `sessionId`, `ready()`, `checkSchema()`, `leave()`, `TownRoom.connect/join`), `rawRoom(room)`, `connectTownRoom`, `initCygWeb` | all of the above |

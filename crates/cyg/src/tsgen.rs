@@ -276,7 +276,7 @@ pub fn render(spec: &Spec, defs: &Defs) -> Result<String> {
     }
     if let Some(p) = &spec.input {
         let (_, text, vs) = union_of(defs, p)?;
-        o.push_str(&format!("\n/** Typed input commands (`{p}`): `room.input.<Variant>(…)` returns the command's bytes. */\n{text}\n"));
+        o.push_str(&format!("\n/** Typed input commands (`{p}`): `room.input.<Variant>(…)` builds the command's bytes (send them with `room.sendInput(room.input.<Variant>(…))`, or hand them to a prediction's `command(...)`). */\n{text}\n"));
         o.push_str("export interface InputApi {\n");
         for v in &vs {
             o.push_str(&format!("  {}({}): Uint8Array;\n", v.tag, params(&v.fields)));
@@ -380,7 +380,7 @@ fn render_entities(spec: &Spec, defs: &Defs, o: &mut String) -> Result<()> {
     let types: Vec<String> = entity_types.iter().map(|(k, t)| format!("  {k}: {t};")).collect();
     let single_part = if singles.is_empty() { String::new() } else { " & { [K in Singleton]: E[K] }".to_string() };
     o.push_str(&format!(
-        "\n// ---- the typed state ----\n/** Every entity kind and singleton → the object the client decodes it into. */\nexport interface EntityTypes {{\n{}\n}}\n/** The decoded entity of `K`. */\nexport type EntityOf<K extends {all_keys}> = EntityTypes[K];\n/** The field names of `K` (client names: `yawRate`, not `yaw_rate`). */\nexport type FieldOf<K extends {all_keys}> = Extract<keyof EntityTypes[K], string>;\n/** The names of `E`'s numeric fields (what a sampled / smoothed read can ask for). */\nexport type NumKeys<E> = {{ [F in Extract<keyof E, string>]: E[F] extends number ? F : never }}[Extract<keyof E, string>];\n/** What the client holds per kind (`E` swaps in the game's own entity types): a map per kind{}. */\nexport type GameState<E extends {{ [K in {all_keys}]: unknown }} = EntityTypes> = {{ [K in Kind]: Map<string, E[K]> }}{single_part};\n/** Typed state callbacks: `onAdd` (also for what is already there), `onChange` (after a patch changed it), `onRemove`, `listen` (one field). */\nexport interface StateHooks<E extends {{ [K in {all_keys}]: unknown }} = EntityTypes> {{\n  onAdd<K extends Kind>(kind: K, fn: (entity: E[K], key: string) => void): void;\n  onChange<K extends Kind>(kind: K, fn: (entity: E[K], key: string) => void): void;\n  onRemove<K extends Kind>(kind: K, fn: (entity: E[K], key: string) => void): void;\n  /** Call `fn(value, previous)` whenever `entity.field` changes; returns the unsubscriber. */\n  listen<T extends object, F extends Extract<keyof T, string>>(entity: T, field: F, fn: (value: T[F], previous: T[F]) => void): () => void;\n}}\n",
+        "\n// ---- the typed state ----\n/** Every entity kind and singleton → the object the client decodes it into. */\nexport interface EntityTypes {{\n{}\n}}\n/** The decoded entity of `K`. */\nexport type EntityOf<K extends {all_keys}> = EntityTypes[K];\n/** The field names of `K` (client names: `yawRate`, not `yaw_rate`). */\nexport type FieldOf<K extends {all_keys}> = Extract<keyof EntityTypes[K], string>;\n/** The names of `E`'s numeric fields (what a sampled / smoothed read can ask for). */\nexport type NumKeys<E> = {{ [F in Extract<keyof E, string>]: E[F] extends number ? F : never }}[Extract<keyof E, string>];\n/** What the client holds per kind (`E` swaps in the game's own entity types): a map per kind{}. */\nexport type GameState<E extends {{ [K in {all_keys}]: unknown }} = EntityTypes> = {{ [K in Kind]: Map<string, E[K]> }}{single_part};\n/** Typed state callbacks: `onAdd` (also for what is already there), `onChange` (after a patch changed it), `onRemove`, `listen` (one field). */\nexport interface StateHooks<E extends {{ [K in {all_keys}]: unknown }} = EntityTypes> {{\n  onAdd<K extends Kind>(kind: K, fn: (entity: E[K], key: string) => void): void;\n  onChange<K extends Kind>(kind: K, fn: (entity: E[K], key: string) => void): void;\n  onRemove<K extends Kind>(kind: K, fn: (entity: E[K], key: string) => void): void;\n  /** Call `fn(value, previous)` whenever `entity.field` changes, and once right away with the current value when the server already sent the entity; returns the unsubscriber. */\n  listen<T extends object, F extends Extract<keyof T, string>>(entity: T, field: F, fn: (value: T[F], previous: T[F]) => void): () => void;\n}}\n",
         types.join("\n"),
         if singles.is_empty() { "" } else { ", plus the singletons" },
     ));
@@ -461,7 +461,7 @@ fn render_room(r: &RoomParts, spec: &Spec, o: &mut String) {
     }
     o.push_str("  }\n  /** This player's session id. */\n  get sessionId(): string { return this.#raw.sessionId; }\n");
     if r.input {
-        o.push_str("  /** Typed input senders (available once `ready()` resolved). */\n  get input(): InputApi { return this.#raw.input; }\n");
+        o.push_str("  /** Typed input senders (available once `ready()` resolved). */\n  get input(): InputApi { return this.#raw.input; }\n  /** Send a command built by `room.input.<Variant>(…)` to the server (`reliable` defaults to false). A predicted game hands the bytes to its prediction's `command(...)` instead, which sends them too. */\n  sendInput(command: Uint8Array, reliable = false): void { this.#raw.sendInput(command, reliable); }\n");
     }
     if r.client {
         o.push_str("  /** Typed client messages (available once `ready()` resolved). */\n  get msg(): ClientMsgApi { return this.#raw.msg; }\n");
@@ -496,6 +496,7 @@ const STATE_MEMBERS: &str = r##"
   readonly #changes = new Map<string, StateCb[]>();
   readonly #removes = new Map<string, StateCb[]>();
   readonly #watch = new WeakMap<object, Map<string, Watch[]>>();
+  readonly #filled = new WeakSet<object>();
   #queued: any[] = [];
   #hooked = false;
 
@@ -520,7 +521,7 @@ const STATE_MEMBERS: &str = r##"
     this.#hook();
     pushCb(this.#removes, kind, fn);
   }
-  /** Call `fn(value, previous)` whenever `entity.field` changes; returns the unsubscriber. */
+  /** Call `fn(value, previous)` whenever `entity.field` changes; returns the unsubscriber. When the server already sent this entity, `fn(current, current)` also fires once right away, so a late joiner starts from the state, not from the next change. */
   listen<T extends object, F extends Extract<keyof T, string>>(entity: T, field: F, fn: (value: T[F], previous: T[F]) => void): () => void {
     this.#hook();
     let m = this.#watch.get(entity);
@@ -529,6 +530,7 @@ const STATE_MEMBERS: &str = r##"
     if (!l) m.set(field, (l = []));
     const list = l;
     list.push(fn as Watch);
+    if (this.#filled.has(entity)) fn(entity[field], entity[field]);
     return () => {
       const i = list.indexOf(fn as Watch);
       if (i >= 0) list.splice(i, 1);
@@ -574,6 +576,7 @@ const STATE_MEMBERS: &str = r##"
       const [name, wire, conv] = typeof f === "string" ? [f, f, undefined] : f;
       const raw = view.get(wire);
       if (raw === undefined) continue;
+      this.#filled.add(obj);
       const v = convertField(raw, conv);
       const prev = obj[name];
       if (v === prev) continue;
@@ -700,6 +703,8 @@ mod tests {
         assert!(t.contains("  Frame(mx: number, aim: number, pos: { x: number; y: number }): Uint8Array;"));
         assert!(t.contains("export class TownRoom {"));
         assert!(t.contains("!!raw.input?.Frame && !!raw.msg?.Honk"));
+        assert!(t.contains("sendInput(command: Uint8Array, reliable = false): void { this.#raw.sendInput(command, reliable); }"), "room.sendInput sends what room.input.X builds");
+        assert!(t.contains("if (this.#filled.has(entity)) fn(entity[field], entity[field]);"), "listen reports the current value on subscribe");
         assert!(t.contains("onMessage<T extends ServerMsgTag>"));
         assert!(t.contains("raw.onAnyEvent((m: ServerMsg)"), "ctx.emit / ctx.broadcast JSON events reach the typed handlers");
         assert!(t.contains("export const connectTownRoom = TownRoom.connect;"));

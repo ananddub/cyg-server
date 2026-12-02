@@ -2,7 +2,9 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
@@ -78,6 +80,30 @@ pub fn dev_banner(name: &str, web_port: u16, client: Option<&Path>) -> String {
     s
 }
 
+/// Set by SIGINT / SIGTERM sent to `cyg` itself (a terminal's Ctrl-C reaches the whole process group, a `kill` does not).
+fn stop_flag() -> Arc<AtomicBool> {
+    let flag = Arc::new(AtomicBool::new(false));
+    #[cfg(unix)]
+    for sig in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        if let Err(e) = signal_hook::flag::register(sig, flag.clone()) {
+            eprintln!("cyg: warning: cannot watch signal {sig}: {e}");
+        }
+    }
+    flag
+}
+
+/// Sleep up to `total`, waking early when `stop` is set. Returns whether it is set.
+fn sleep_unless_stopped(stop: &AtomicBool, total: Duration) -> bool {
+    let end = Instant::now() + total;
+    while Instant::now() < end {
+        if stop.load(Ordering::Relaxed) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    stop.load(Ordering::Relaxed)
+}
+
 fn spawn_server(bin: &Path, p: &Project, room: &Path, port: Option<u16>, web_port: u16) -> Result<Proc> {
     let child = Command::new(bin)
         .args(server_args(&p.config_path, (!p.is_single()).then_some(room), port, web_port))
@@ -100,6 +126,7 @@ fn rebuild(p: &Project) -> Result<PathBuf> {
 }
 
 pub fn run(a: &DevArgs) -> Result<()> {
+    let stop = stop_flag();
     let p = Project::discover(&a.dir)?;
     let web_port = a.web_port.unwrap_or_else(|| p.web_port());
     let mut room = rebuild(&p)?;
@@ -112,7 +139,11 @@ pub fn run(a: &DevArgs) -> Result<()> {
     let roots = [p.root.clone()];
     let mut snap = watch::scan(&roots);
     loop {
-        std::thread::sleep(Duration::from_millis(400));
+        if sleep_unless_stopped(&stop, Duration::from_millis(400)) {
+            eprintln!("cyg: signal received, stopping {}", srv.name);
+            srv.stop();
+            return Ok(());
+        }
         if let Some(status) = srv.child.try_wait()? {
             bail!("{} exited ({status})", srv.name);
         }
@@ -126,7 +157,13 @@ pub fn run(a: &DevArgs) -> Result<()> {
         snap = watch::scan(&roots);
         let first = changed[0].strip_prefix(&p.root).unwrap_or(&changed[0]);
         eprintln!("cyg: {} changed ({} file(s)); rebuilding", first.display(), changed.len());
-        match rebuild(&p) {
+        let rebuilt = rebuild(&p);
+        if stop.load(Ordering::Relaxed) {
+            eprintln!("cyg: signal received, stopping {}", srv.name);
+            srv.stop();
+            return Ok(());
+        }
+        match rebuilt {
             Ok(new_room) => {
                 room = new_room;
                 srv.stop();

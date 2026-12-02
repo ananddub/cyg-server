@@ -242,3 +242,40 @@ fn dev_serves_server_and_reloads() {
     assert!(log_text().contains("build failed, keeping the running server"), "{}", log_text());
     assert!(wait_port(13280, Duration::from_secs(5)), "server must survive a failed rebuild");
 }
+
+/// A SIGTERM / SIGINT sent to `cyg` alone (not its process group) must stop its `cyg-server` child too.
+#[cfg(unix)]
+#[test]
+#[ignore = "slow: builds cyg-server, binds fixed ports 18281/13281"]
+fn dev_stops_cyg_server_when_cyg_gets_a_signal() {
+    use std::os::unix::process::CommandExt;
+    for (sig, port) in [("-TERM", 13281u16), ("-INT", 13282u16)] {
+        let t = tempfile::tempdir().unwrap();
+        let p = scaffold(t.path(), "sig", "basic");
+        let log = std::fs::File::create(t.path().join("dev.log")).unwrap();
+        let child = cyg()
+            .process_group(0)
+            .args(["dev", "--port", &(port + 5000).to_string(), "--web-port", &port.to_string(), "--dir"])
+            .arg(&p)
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut guard = Kill(child);
+        let log_text = || std::fs::read_to_string(t.path().join("dev.log")).unwrap_or_default();
+        assert!(wait_port(port, Duration::from_secs(300)), "server never listened:\n{}", log_text());
+        // the signal goes to `cyg` only
+        ok(Command::new("kill").args([sig, &guard.0.id().to_string()]).output().unwrap(), "kill");
+        let end = Instant::now() + Duration::from_secs(10);
+        while guard.0.try_wait().unwrap().is_none() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(guard.0.try_wait().unwrap().is_some(), "cyg did not exit on {sig}:\n{}", log_text());
+        let end = Instant::now() + Duration::from_secs(5);
+        while TcpStream::connect(("localhost", port)).is_ok() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(TcpStream::connect(("localhost", port)).is_err(), "cyg-server still holds port {port} after {sig}:\n{}", log_text());
+    }
+}

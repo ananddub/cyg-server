@@ -27,7 +27,7 @@ Set `VITE_SERVER_URL` only to point the client at a different server.
 
 The game server serves no page of its own (`GET /` is 404; it has `/matchmake`, `/ws` and `/health`): the page is the Vite
 client. `cyg new` and `cyg dev` print the same next steps (`cd client`, `npm install`, `npm run dev`, then open
-http://localhost:5173).
+http://localhost:5173). `cyg dev` stops its `cyg-server` when `cyg` gets SIGINT or SIGTERM, so the ports are free again.
 
 A project is a directory with a `cyg.toml` (the server config plus an optional `[cli]` table) and, by convention,
 `room/` (or one root crate: **one crate, one `game.wasm`**), an optional `predict/` and an optional `client/`.

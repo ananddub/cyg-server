@@ -41,5 +41,8 @@
     "build": "cargo build -p cyg-web --target wasm32-unknown-unknown --release --manifest-path ../../../Cargo.toml && wasm-bindgen --target web --out-dir pkg ../../../target/wasm32-unknown-unknown/release/cyg_web.wasm",
     "test": "node --test --test-force-exit smooth.test.mjs codec.test.mjs",
     "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3"
   }
 }

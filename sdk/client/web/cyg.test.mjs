@@ -257,37 +257,33 @@ test("room.state is always defined, keeps Object.prototype clean, and queues ear
 });
 
 test("cyg.d.ts Room<S> and RoomState<S> enforce typed state and reject invalid fields", async (t) => {
-  const { execFileSync, spawnSync } = await import("node:child_process");
+  const { spawnSync } = await import("node:child_process");
   const { existsSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { fileURLToPath } = await import("node:url");
 
-  const candidates = [
-    "tsc",
-    "/home/das/.local/share/zed/languages/vtsls/node_modules/.bin/tsc",
-  ];
-  const tsc = candidates.find((c) => {
-    try {
-      return c === "tsc"
-        ? spawnSync("which", ["tsc"]).status === 0
-        : existsSync(c);
-    } catch {
-      return false;
-    }
-  });
+  // The project's own TypeScript (`npm install` in sdk/client/web), else a `tsc` on PATH.
+  const local = fileURLToPath(new URL("./node_modules/.bin/tsc", import.meta.url));
+  const tsc = existsSync(local)
+    ? local
+    : spawnSync("tsc", ["--version"]).status === 0
+      ? "tsc"
+      : null;
   if (!tsc) {
-    t.skip("tsc not available");
+    t.skip("tsc not available: run `npm install` in sdk/client/web");
     return;
   }
 
   const dtsPath = fileURLToPath(new URL("./cyg.d.ts", import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), "cyg-dts-check-"));
   try {
+    // node16 resolution: the checked files are ES modules, like the package's `"type": "module"`.
+    writeFileSync(join(dir, "package.json"), '{"type":"module"}');
     const goodFile = join(dir, "good.ts");
     writeFileSync(
       goodFile,
-      `import { Client, MapView, ArrayView } from ${JSON.stringify(dtsPath.replace(/\.d\.ts$/, ""))};
+      `import { Client, MapView, ArrayView } from ${JSON.stringify(dtsPath.replace(/\.d\.ts$/, ".js"))};
 interface Player { hp: number; name: string; }
 interface GameState { players: MapView<Player>; log: ArrayView<string>; turn: number; }
 
@@ -307,14 +303,17 @@ async function testTyped(client: Client) {
 void testTyped;
 `
     );
-    execFileSync(tsc, ["--target", "es2022", "--module", "node16", "--moduleResolution", "node16", "--strict", "--noEmit", goodFile], {
-      stdio: "pipe",
-    });
+    const good = spawnSync(
+      tsc,
+      ["--target", "es2022", "--module", "node16", "--moduleResolution", "node16", "--strict", "--noEmit", goodFile],
+      { encoding: "utf8" }
+    );
+    assert.equal(good.status, 0, `tsc rejected valid typed usage:\n${good.stdout}${good.stderr}`);
 
     const badFile = join(dir, "bad.ts");
     writeFileSync(
       badFile,
-      `import { Client, MapView } from ${JSON.stringify(dtsPath.replace(/\.d\.ts$/, ""))};
+      `import { Client, MapView } from ${JSON.stringify(dtsPath.replace(/\.d\.ts$/, ".js"))};
 interface Player { hp: number; }
 interface GameState { players: MapView<Player>; turn: number; }
 

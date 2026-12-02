@@ -12,6 +12,9 @@ fn scalar_table_is_consistent() {
     assert_eq!(Scalar::U16.size(), 2);
     assert_eq!(Scalar::Bool.ts(), "boolean");
     assert_eq!(Scalar::F64.ts(), "number");
+    // exact beyond 2^53 only as a bigint
+    assert_eq!(Scalar::I64.ts(), "bigint");
+    assert_eq!(Scalar::U64.ts(), "bigint");
 }
 
 #[test]

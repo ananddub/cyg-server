@@ -20,8 +20,11 @@ fn strip_generic_wrapper<'a>(s: &'a str, wrapper: &str) -> Option<&'a str> {
 
 fn rust_state_ty_to_ts_str(compact: &str) -> String {
     match compact {
-        "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "f32" | "f64" | "usize"
-        | "isize" => return "number".to_string(),
+        "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "f32" | "f64" | "usize" | "isize" => {
+            return "number".to_string();
+        }
+        // exact beyond 2^53, as `bigint`
+        "i64" | "u64" => return "bigint".to_string(),
         "bool" => return "boolean".to_string(),
         "String" | "&str" => return "string".to_string(),
         "Vec2" | "glam::Vec2" => return "{ x: number; y: number }".to_string(),
@@ -258,9 +261,8 @@ pub fn expand(input: TokenStream) -> TokenStream {
         // `EntityView` exposes synced values as plain properties (`view.hp`), so the
         // wrapper reads them directly; there are no `getI32`-style methods on it.
         let (ty, default) = match inner {
-            "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "f32" | "f64" => {
-                ("number", "0")
-            }
+            "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "f32" | "f64" => ("number", "0"),
+            "i64" | "u64" => ("bigint", "0n"),
             "bool" => ("boolean", "false"),
             "String" => ("string", "\"\""),
             "Vec2" | "glam::Vec2" => ("{ x: number; y: number }", "{ x: 0, y: 0 }"),
@@ -521,6 +523,9 @@ mod tests {
     #[test]
     fn ts_mapping() {
         assert_eq!(rust_state_ty_to_ts_str("u32"), "number");
+        assert_eq!(rust_state_ty_to_ts_str("u64"), "bigint");
+        assert_eq!(rust_state_ty_to_ts_str("i64"), "bigint");
+        assert_eq!(rust_state_ty_to_ts_str("Option<u64>"), "bigint | undefined");
         assert_eq!(rust_state_ty_to_ts_str("Option<String>"), "string | undefined");
         assert_eq!(rust_state_ty_to_ts_str("Private<f32>"), "number");
         assert_eq!(rust_state_ty_to_ts_str("Vec<bool>"), "ArrayView<boolean>");

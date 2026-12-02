@@ -306,11 +306,22 @@ pub fn render(spec: &Spec, defs: &Defs) -> Result<String> {
 /// `SCHEMA_HASHES` / `SCHEMA_HASH` from the schema JSON of the client / server / input enums. Returns the parts.
 fn render_hashes(spec: &Spec, defs: &Defs, o: &mut String) -> Result<Vec<&'static str>> {
     let mut hashes: Vec<(&'static str, String)> = Vec::new();
+    let mut server_schema: Option<&str> = None;
     for (part, _, path) in schema_paths(spec) {
-        hashes.push((part, fnv1a_hex(def(defs, &schema_key(&path))?)));
+        let json = def(defs, &schema_key(&path))?;
+        if part == "server" {
+            server_schema = Some(json);
+        }
+        hashes.push((part, fnv1a_hex(json)));
     }
     if hashes.is_empty() {
         return Ok(Vec::new());
+    }
+    if let Some(json) = server_schema {
+        o.push_str(&format!(
+            "\n/** The server-message schema this file was generated from. `cyg-web` reads the 64-bit fields (`bigint`) of a JSON event with it: a JS number would round them above 2^53. */\nexport const SERVER_SCHEMA = {};\n",
+            serde_json::to_string(json)?
+        ));
     }
     let all = fnv1a_hex(&hashes.iter().map(|(p, h)| format!("{p}={h}")).collect::<Vec<_>>().join("|"));
     let union = hashes.iter().map(|(p, _)| format!("{p:?}")).collect::<Vec<_>>().join(" | ");
@@ -457,7 +468,7 @@ fn render_room(r: &RoomParts, spec: &Spec, o: &mut String) {
     }
     o.push_str("  constructor(raw: Room) {\n    this.#raw = raw;\n    RAWS.set(this, raw);\n");
     if r.server {
-        o.push_str("    // `onEnum` decodes against the room's server-message schema (sent on join): `{ type, ...fields }`\n    raw.onEnum((m: ServerMsg) => { for (const fn of this.handlers.get(m.type) ?? []) fn(m); });\n    // `ctx.emit` / `ctx.broadcast` send the event as named JSON (`{ type, ...fields }`); the same typed handlers get it\n    raw.onAnyEvent((m: ServerMsg) => { for (const fn of this.handlers.get(m.type) ?? []) fn(m); });\n");
+        o.push_str("    // `onEnum` decodes against the room's server-message schema (sent on join): `{ type, ...fields }`\n    raw.onEnum((m: ServerMsg) => { for (const fn of this.handlers.get(m.type) ?? []) fn(m); });\n    // `ctx.emit` / `ctx.broadcast` send the event as named JSON (`{ type, ...fields }`); the same typed handlers get it\n    raw.onAnyEvent((m: ServerMsg) => { for (const fn of this.handlers.get(m.type) ?? []) fn(m); });\n    raw.setEventSchema(SERVER_SCHEMA);\n");
     }
     o.push_str("  }\n  /** This player's session id. */\n  get sessionId(): string { return this.#raw.sessionId; }\n");
     if r.input {
@@ -777,6 +788,9 @@ mod tests {
         assert!(t.contains("export const SCHEMA_HASH = \""));
         assert!(t.contains("Schema mismatch — run cyg build"));
         assert!(t.contains("throw new SchemaMismatchError(part, SCHEMA_HASHES[part], actual);"));
+        // the server schema is handed to cyg-web, which reads `i64` / `u64` event fields as exact bigints
+        assert!(t.contains("export const SERVER_SCHEMA = "), "{t}");
+        assert!(t.contains("raw.setEventSchema(SERVER_SCHEMA);"), "{t}");
         assert!(t.contains("this.checkSchema();\n      if (Date.now() > deadline)"), "stale clients fail before the schema timeout");
         // another schema → another hash
         let mut d = defs();

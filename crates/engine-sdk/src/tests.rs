@@ -967,8 +967,8 @@ fn sdk_5c_new_sync_fields_array_ops_and_unified_map_schema() {
 
     // Verify ts_definition() and ts_view_class()
     let ts = RichState::ts_definition();
-    assert!(ts.contains("big_i: number;"));
-    assert!(ts.contains("big_u: number;"));
+    assert!(ts.contains("big_i: bigint;"));
+    assert!(ts.contains("big_u: bigint;"));
     assert!(ts.contains("precise: number;"));
     assert!(ts.contains("p2: { x: number; y: number };"));
     assert!(ts.contains("p3: { x: number; y: number; z: number };"));
@@ -976,7 +976,7 @@ fn sdk_5c_new_sync_fields_array_ops_and_unified_map_schema() {
     assert!(ts.contains("str_map: MapView<number>;"));
     assert!(ts.contains("id_map: MapView<Unit>;"));
     let view_ts = RichState::ts_view_class();
-    assert!(view_ts.contains("get big_i(): number"));
+    assert!(view_ts.contains("get big_i(): bigint"));
     assert!(view_ts.contains("get p2(): { x: number; y: number }"));
     assert!(view_ts.contains("get p3(): { x: number; y: number; z: number }"));
 

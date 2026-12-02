@@ -217,7 +217,12 @@ fn scalar_tables_agree() {
     for s in Scalar::ALL {
         assert_eq!(s.is_float(), matches!(s, Scalar::F32 | Scalar::F64));
         assert_eq!(s.int_range().is_none(), s.is_float() || s == Scalar::Bool);
-        assert_eq!(s.ts(), if s == Scalar::Bool { "boolean" } else { "number" });
+        let want = match s {
+            Scalar::Bool => "boolean",
+            Scalar::I64 | Scalar::U64 => "bigint",
+            _ => "number",
+        };
+        assert_eq!(s.ts(), want);
     }
 }
 

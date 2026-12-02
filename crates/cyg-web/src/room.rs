@@ -20,7 +20,7 @@ use web_sys::{BinaryType, CloseEvent, MessageEvent, WebSocket};
 use crate::link::{Link, RtcLink, RtcSetup, TransportMode};
 
 use crate::rules::{opt, parse_rules, rule_for, to_u64, vec3};
-use crate::msg::{EnumVariant, build_input_object, build_msg_object, decode_variant, parse_schema};
+use crate::msg::{EnumVariant, build_input_object, build_msg_object, decode_variant, parse_event_json, parse_schema};
 use crate::state::{EntityView, Prediction, RoomState, StepTarget, WasmStep};
 use crate::{now_ms, now_u64};
 
@@ -47,6 +47,9 @@ pub(crate) struct RoomInner {
     pub msg_schema: Rc<Vec<EnumVariant>>,
     /// The server→client enum (`__server_schema`); `onEnum` decodes with it when present.
     pub server_schema: Rc<Vec<EnumVariant>>,
+    /// The same enum as the generated client knows it (`setEventSchema`): types the JSON events when the
+    /// room does not announce `__server_schema`.
+    pub event_schema: Rc<Vec<EnumVariant>>,
     pub input_schema: Vec<EnumVariant>,
     /// FNV-1a hashes (hex) of the schema texts the server sent: `msg`, `server`, `input` (see `schemaHashes`).
     pub schema_hashes: Vec<(&'static str, String)>,
@@ -629,6 +632,15 @@ impl Room {
         obj.into()
     }
 
+    /// The server-message schema JSON the client was generated from (`SERVER_SCHEMA` in `cyg.gen.ts`): names
+    /// the `i64` / `u64` fields of the JSON events, which are delivered as exact `bigint`s.
+    #[wasm_bindgen(js_name = setEventSchema)]
+    pub fn set_event_schema(&self, schema_json: &str) {
+        if let Some(variants) = parse_schema(schema_json) {
+            self.inner.borrow_mut().event_schema = Rc::new(variants);
+        }
+    }
+
     #[wasm_bindgen(getter, js_name = pendingCommands)]
     pub fn pending_commands(&self) -> js_sys::Array {
         let b = self.inner.borrow();
@@ -842,6 +854,7 @@ impl Room {
             enum_listeners: Rc::new(Vec::new()),
             msg_schema: Rc::new(Vec::new()),
             server_schema: Rc::new(Vec::new()),
+            event_schema: Rc::new(Vec::new()),
             input_schema: Vec::new(),
             schema_hashes: Vec::new(),
             input_obj: None,
@@ -1149,7 +1162,11 @@ impl Room {
                         continue;
                     }
                     let text = String::from_utf8_lossy(&payload);
-                    let decoded = js_sys::JSON::parse(&text)
+                    let schema = {
+                        let b = inner.borrow();
+                        if b.server_schema.is_empty() { Rc::clone(&b.event_schema) } else { Rc::clone(&b.server_schema) }
+                    };
+                    let decoded = parse_event_json(&text, &schema, &kind)
                         .unwrap_or_else(|_| JsValue::from_str(&text));
                     let (cb, any_cbs) = {
                         let b = inner.borrow();
@@ -1527,8 +1544,9 @@ fn read_js_value(r: &mut Reader<'_>) -> Option<JsValue> {
         2 => r.f32().map(|v| JsValue::from_f64(f64::from(v))),
         3 => r.bool().map(JsValue::from),
         4 => r.str_u16().map(JsValue::from_str),
-        6 => r.i64().map(|v| JsValue::from_f64(v as f64)),
-        7 => r.u64().map(|v| JsValue::from_f64(v as f64)),
+        // 64-bit integers are `bigint`s: a JS number is exact only up to 2^53.
+        6 => r.i64().map(JsValue::from),
+        7 => r.u64().map(JsValue::from),
         8 => r.f64().map(JsValue::from_f64),
         9 => Some(xy_obj(&[("x", r.f32()?), ("y", r.f32()?)])),
         10 => Some(xy_obj(&[("x", r.f32()?), ("y", r.f32()?), ("z", r.f32()?)])),

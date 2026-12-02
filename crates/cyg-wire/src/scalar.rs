@@ -68,10 +68,11 @@ impl Scalar {
         }
     }
 
-    /// TypeScript type.
+    /// TypeScript type: 64-bit integers are `bigint` (a JS number is exact only up to 2^53).
     pub const fn ts(self) -> &'static str {
         match self {
             Scalar::Bool => "boolean",
+            Scalar::I64 | Scalar::U64 => "bigint",
             _ => "number",
         }
     }

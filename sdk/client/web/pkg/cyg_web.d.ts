@@ -188,6 +188,11 @@ export class Room {
      */
     sendInput(bytes: Uint8Array | number[], reliable?: boolean | null, tick?: number | null): void;
     send(kind: string, data: any): void;
+    /**
+     * The server-message schema JSON the client was generated from (`SERVER_SCHEMA` in `cyg.gen.ts`): names
+     * the `i64` / `u64` fields of the JSON events, which are delivered as exact `bigint`s.
+     */
+    setEventSchema(schema_json: string): void;
     simAdvance(values: Float32Array | number[]): void;
     /**
      * Bind `(entity, field)` to the composite sim reconciler. `options`: `{ angle, snap }`
@@ -378,6 +383,7 @@ export interface InitOutput {
     readonly room_sendInput: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly room_serverTime: (a: number, b: number) => void;
     readonly room_sessionId: (a: number, b: number) => void;
+    readonly room_setEventSchema: (a: number, b: number, c: number) => void;
     readonly room_simAdvance: (a: number, b: number, c: number) => void;
     readonly room_simBind: (a: number, b: any, c: number, d: number, e: any) => number;
     readonly room_simClear: (a: number) => void;
@@ -495,15 +501,15 @@ export interface InitOutput {
     readonly cyg_client_step_visual: (a: number, b: number, c: number, d: number) => void;
     readonly cyg_client_stop_predicting: (a: number) => void;
     readonly cyg_client_tick_rate: (a: number) => number;
-    readonly __wasm_bindgen_func_elem_678: (a: number, b: number, c: any, d: any, e: any) => any;
-    readonly __wasm_bindgen_func_elem_1894: (a: number, b: number, c: number, d: any) => void;
-    readonly __wasm_bindgen_func_elem_1896: (a: number, b: number, c: any, d: any) => void;
-    readonly __wasm_bindgen_func_elem_676: (a: number, b: number, c: any) => any;
-    readonly __wasm_bindgen_func_elem_677: (a: number, b: number, c: any) => void;
-    readonly __wasm_bindgen_func_elem_677_115: (a: number, b: number, c: any) => void;
-    readonly __wasm_bindgen_func_elem_677_116: (a: number, b: number, c: any) => void;
-    readonly __wasm_bindgen_func_elem_677_117: (a: number, b: number, c: any) => void;
-    readonly __wasm_bindgen_func_elem_675: (a: number, b: number) => void;
+    readonly __wasm_bindgen_func_elem_727: (a: number, b: number, c: any, d: any, e: any) => any;
+    readonly __wasm_bindgen_func_elem_1903: (a: number, b: number, c: number, d: any) => void;
+    readonly __wasm_bindgen_func_elem_1905: (a: number, b: number, c: any, d: any) => void;
+    readonly __wasm_bindgen_func_elem_725: (a: number, b: number, c: any) => any;
+    readonly __wasm_bindgen_func_elem_726: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_726_116: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_726_117: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_726_118: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_724: (a: number, b: number) => void;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_export: (a: number, b: number) => number;
     readonly __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;

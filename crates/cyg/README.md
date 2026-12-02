@@ -70,6 +70,7 @@ The file contains:
 | `Cmd`, `InputApi` (`room.input.Frame(mx, mz, …)` → bytes; `room.sendInput(bytes)` sends them, a prediction's `command(bytes)` sends and predicts) | `ts_input` |
 | `interface PlayerStEntity` (camelCase), `EntityTypes`, `EntityOf<"players">`, `FieldOf<"cars">`, `NumKeys<E>`, `GameState<E>`, `StateHooks<E>` (`onAdd` / `onChange` / `onRemove` / `listen`; `listen` also fires once at once with the current value, so a late joiner starts from the state) | the entities: what the client decodes into, typed per kind (`E` swaps in your own entity types) |
 | `interface TownOptions { name?: string; … }` | `ts_options`: a struct with `#[derive(CygOptions)]` (an `Option<T>` or `#[serde(default)]` field is optional); `connectTownRoom(url, { options })` is typed by it |
+| `SERVER_SCHEMA` | the schema JSON of `ts_server`, handed to `cyg-web` (`raw.setEventSchema`) so the `i64` / `u64` fields of a server event arrive as exact `bigint`s |
 | `SCHEMA_HASHES`, `SCHEMA_HASH`, `SchemaMismatchError` | the schema JSON of `ts_client` / `ts_server` / `ts_input` (FNV-1a 64) |
 | `TownRoom` (`onMessage(tag, handler)`, `input`, `msg`, `sessionId`, `ready()`, `checkSchema()`, `leave()`, `TownRoom.connect/join`), `rawRoom(room)`, `connectTownRoom`, `initCygWeb` | all of the above |
 
@@ -106,3 +107,7 @@ pub struct TownOptions { #[serde(default)] pub name: String, pub look: Option<u3
 A renamed or removed Rust variant is a TypeScript compile error. `[cli] dts_types` / `dts_out` (a loose
 `.d.ts` of chosen types) is optional next to it. A singleton-only room (`ts_singletons` with no `ts_entities`) works too. Definitions are parsed from the macros' fixed output, so only
 the types the derives already support appear (numbers, `string`, `boolean`, arrays, `Vec2` / `Vec3`).
+
+## 64-bit integers are `bigint`
+
+A Rust `u64` / `i64` (a synced field, a `CygMessage` or `CygInput` field, a server event) is `bigint` in the generated TypeScript and at runtime: a JS `number` is exact only up to 2^53 (`9007199254740993` read back as `9007199254740992`). Send a `bigint` (`room.msg.Echo({ v: 9007199254740993n })`); a plain number is accepted too, exact up to 2^53. `usize` / `isize` stay `number`. JSON server events (`ctx.emit` / `ctx.broadcast`) are read exactly through `JSON.parse`'s `context.source` (Chrome 114+, Node 21+, Firefox 135+, Safari 18.4+); an older engine still gets a `bigint`, rounded. `NumKeys<E>` (what `sample()` can read) excludes `bigint` fields, and a 64-bit field inside a `Vec<..>` of a server event is still a JS number.

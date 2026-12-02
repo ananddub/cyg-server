@@ -33,17 +33,19 @@ pub struct CliSection {
     /// Room name joined by default (`town` → `TownRoom`, `connectTownRoom`).
     pub ts_room: Option<String>,
     /// Rust paths of the `CygMessage` enums (server → client / client → server) and the `CygInput` enum.
+    /// Each one left out is discovered from the sources (`ServerMsg`, `ClientMsg`, the `CygInput` enum).
     pub ts_server: Option<String>,
     pub ts_client: Option<String>,
     pub ts_input: Option<String>,
-    /// The join options struct (`#[derive(CygOptions)]`): types `connect<Room>Room(url, { options })`.
+    /// The join options struct (`#[derive(CygOptions)]`): types `connect<Room>Room(url, { options })`
+    /// (discovered when left out).
     pub ts_options: Option<String>,
-    /// `"kind=rust::Path"` per synced entity kind, in id-block order.
-    #[serde(default)]
-    pub ts_entities: Vec<String>,
-    /// `"name=rust::Path"` per singleton entity (ids right after the last block).
-    #[serde(default)]
-    pub ts_singletons: Vec<String>,
+    /// `"kind=rust::Path"` per synced entity kind, in id-block order. Left out: discovered from the room's
+    /// `#[sync]` `MapTracker<T>` / `ArrayTracker<T>` fields ([`crate::discover`]); `[]` means none.
+    pub ts_entities: Option<Vec<String>>,
+    /// `"name=rust::Path"` per singleton entity (ids right after the last block). Left out: discovered from
+    /// the room's `#[sync]` `StateTracker<T>` fields; `[]` means none.
+    pub ts_singletons: Option<Vec<String>>,
 }
 
 /// The optional `[client]` table of `cyg.toml`.
@@ -197,16 +199,32 @@ impl Project {
     /// The typed-client generation (`[cli] ts_out`): where it goes and what it covers.
     pub fn ts_gen(&self) -> Result<Option<(PathBuf, crate::tsgen::Spec)>> {
         let Some(out) = &self.cli.ts_out else { return Ok(None) };
+        // what `cyg.toml` does not say, the room's sources do
+        let found = (self.cli.ts_entities.is_none()
+            || self.cli.ts_singletons.is_none()
+            || self.cli.ts_server.is_none()
+            || self.cli.ts_client.is_none()
+            || self.cli.ts_input.is_none()
+            || self.cli.ts_options.is_none())
+        .then(|| crate::discover::scan(&self.room.dir))
+        .unwrap_or_default();
+        let pairs = |explicit: &Option<Vec<String>>, what: &str, found: &[(String, String)]| match explicit {
+            Some(items) => crate::tsgen::parse_pairs(items, what),
+            None => Ok(found.to_vec()),
+        };
         let spec = crate::tsgen::Spec {
             web: self.cli.ts_web.clone().unwrap_or_else(|| "cyg-web".into()),
             room: self.cli.ts_room.clone(),
-            server: self.cli.ts_server.clone(),
-            client: self.cli.ts_client.clone(),
-            input: self.cli.ts_input.clone(),
-            options: self.cli.ts_options.clone(),
-            entities: crate::tsgen::parse_pairs(&self.cli.ts_entities, "ts_entities")?,
-            singletons: crate::tsgen::parse_pairs(&self.cli.ts_singletons, "ts_singletons")?,
+            server: self.cli.ts_server.clone().or(found.server.clone()),
+            client: self.cli.ts_client.clone().or(found.client.clone()),
+            input: self.cli.ts_input.clone().or(found.input.clone()),
+            options: self.cli.ts_options.clone().or(found.options.clone()),
+            entities: pairs(&self.cli.ts_entities, "ts_entities", &found.entities)?,
+            singletons: pairs(&self.cli.ts_singletons, "ts_singletons", &found.singletons)?,
         };
+        for note in &found.notes {
+            eprintln!("cyg: note: {note}");
+        }
         Ok(Some((self.root.join(out), spec)))
     }
 
@@ -350,5 +368,28 @@ mod tests {
         write(t.path(), "cyg.toml", "[cli]\ndts_types = 3\n");
         krate(t.path(), "room", "r", "");
         assert!(Project::discover(t.path()).unwrap_err().to_string().contains("[cli]"));
+    }
+
+    #[test]
+    fn ts_gen_discovers_what_cyg_toml_leaves_out() {
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "cyg.toml", "[cli]\nts_out = \"c/gen.ts\"\n");
+        krate(t.path(), ".", "solo", "");
+        write(
+            t.path(),
+            "src/lib.rs",
+            "#[derive(StateSync)] pub struct P {}\n#[derive(StateSync)] pub struct W {}\n#[derive(CygMessage)] pub enum ClientMsg { A }\n#[derive(AutoSync)] pub struct R { #[sync] players: MapTracker<P>, #[sync] world: StateTracker<W> }\n",
+        );
+        let (out, spec) = Project::discover(t.path()).unwrap().ts_gen().unwrap().unwrap();
+        assert!(out.ends_with("c/gen.ts"));
+        assert_eq!(spec.entities, [("players".to_string(), "P".to_string())]);
+        assert_eq!(spec.singletons, [("world".to_string(), "W".to_string())]);
+        assert_eq!(spec.client.as_deref(), Some("ClientMsg"));
+        // explicit keys win, `[]` switches a part off
+        write(t.path(), "cyg.toml", "[cli]\nts_out = \"c/gen.ts\"\nts_entities = []\nts_singletons = [\"w=solo::W\"]\nts_client = \"solo::Other\"\n");
+        let (_, spec) = Project::discover(t.path()).unwrap().ts_gen().unwrap().unwrap();
+        assert!(spec.entities.is_empty());
+        assert_eq!(spec.singletons, [("w".to_string(), "solo::W".to_string())]);
+        assert_eq!(spec.client.as_deref(), Some("solo::Other"));
     }
 }

@@ -9,6 +9,7 @@ pub mod builder;
 pub mod cli;
 pub mod config;
 pub mod dev;
+pub mod discover;
 pub mod dts;
 pub mod scaffold;
 pub mod server;

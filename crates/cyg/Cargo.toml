@@ -19,6 +19,7 @@ clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml = "0.8"
+syn = { version = "2", default-features = false, features = ["full", "parsing", "derive", "printing", "proc-macro"] }
 walrus = "0.27"
 
 [dev-dependencies]

@@ -486,6 +486,33 @@ export interface StateHooks<E extends { [K in Kind | Singleton]: unknown } = Ent
   listen<T extends object, F extends Extract<keyof T, string>>(entity: T, field: F, fn: (value: T[F], previous: T[F]) => void): () => void;
 }
 
+// ---- decoding: the wire entities into `room.state` ----
+const SINGLETON_TABLE: Record<string, readonly [id: number, fields: Field[]]> = { round: [ROUND_ID, ROUND_FIELDS], garbage: [GARBAGE_ID, GARBAGE_FIELDS] };
+type StateCb = (value: any, key: string) => void;
+type Watch = (value: any, previous: any) => void;
+/** A wire value as the client's (`b`: boolean). */
+const convertField = (v: unknown, conv: string | undefined): unknown => (conv === "b" ? !!v : v);
+/** An entity with every field at its zero value (`false`, `""`, `0`). */
+function blankEntity(fields: Field[]): Record<string, any> {
+  const o: Record<string, any> = {};
+  for (const f of fields) {
+    const [name, , conv] = typeof f === "string" ? [f, f, undefined] : f;
+    o[name] = conv === "b" ? false : conv === "s" ? "" : 0;
+  }
+  return o;
+}
+function newGameState(): GameState {
+  const st: Record<string, unknown> = {};
+  for (const k of Object.keys(FIELDS)) st[k] = new Map();
+  for (const [name, [, fields]] of Object.entries(SINGLETON_TABLE)) st[name] = blankEntity(fields);
+  return st as unknown as GameState;
+}
+function pushCb<T>(table: Map<string, T[]>, key: string, fn: T) {
+  let l = table.get(key);
+  if (!l) table.set(key, (l = []));
+  l.push(fn);
+}
+
 /** Everything the server tells a client (`trash_panda::room::msg::ServerMsg`). */
 export type ServerMsg = { type: "Feed"; text: string; icon: string } | { type: "Round"; event: number; number: number; winner: number; name: string } | { type: "Out"; s: number; place: number; alive: number } | { type: "Kill"; killer: string; ks: number; victim: string; vs: number; weapon: string; car: number } | { type: "Standings"; ids: number[]; places: number[]; kills: number[] } | { type: "Honk"; id: number } | { type: "Taunt"; s: number; can: number; manhole: number } | { type: "Shot"; s: number; weapon: number; ox: number; oy: number; oz: number; yaw: number; pitch: number } | { type: "Hit"; t: number } | { type: "Punch"; s: number } | { type: "Ko"; x: number; z: number; pts: number } | { type: "Boom"; x: number; y: number; z: number; r: number; car: boolean } | { type: "Splat"; x: number; y: number; z: number; n: number; c: number; t: number; s: number; l: number[] } | { type: "Crash"; x: number; z: number; big: boolean } | { type: "Bin"; c: number; s: number; b: number; x: number; z: number } | { type: "Unhide"; s: number; c: number; y: number } | { type: "Taken"; c: number } | { type: "Knock"; c: number } | { type: "Manhole"; m: number; s: number; e: number } | { type: "Gull"; s: number; x: number; y: number; z: number } | { type: "Poop"; s: number; x: number; y: number; z: number; vx: number; vy: number; vz: number } | { type: "Shoo"; s: number; b: number } | { type: "Pooped"; v: number; b: number; x: number; y: number; z: number; h: boolean } | { type: "Garbage"; e: number };
 export type ServerMsgTag = ServerMsg["type"];
@@ -554,6 +581,117 @@ export class TownRoom {
   get input(): InputApi { return this.#raw.input; }
   /** Typed client messages (available once `ready()` resolved). */
   get msg(): ClientMsgApi { return this.#raw.msg; }
+
+  // ---- the typed state, decoded from the wire on first use ----
+  readonly #st: GameState = newGameState();
+  readonly #live = new Map<number, { obj: Record<string, any>; view: any; kind: Kind; key: string }>();
+  readonly #adds = new Map<string, StateCb[]>();
+  readonly #changes = new Map<string, StateCb[]>();
+  readonly #removes = new Map<string, StateCb[]>();
+  readonly #watch = new WeakMap<object, Map<string, Watch[]>>();
+  #queued: any[] = [];
+  #hooked = false;
+
+  /** What the server synced, decoded and kept live: a `Map` per kind (key = the entity's index inside its id block) and one object per singleton. Updated in place on every state patch. */
+  get state(): GameState {
+    this.#hook();
+    return this.#st;
+  }
+  /** Call `fn(entity, key)` for every entity of `kind` already here, and for each one added later. */
+  onAdd<K extends Kind>(kind: K, fn: (entity: EntityTypes[K], key: string) => void): void {
+    this.#hook();
+    pushCb(this.#adds, kind, fn);
+    for (const [k, v] of [...((this.#st as any)[kind] as Map<string, EntityTypes[K]>)]) fn(v, k);
+  }
+  /** Call `fn(entity, key)` after a state patch changed an entity of `kind`. */
+  onChange<K extends Kind>(kind: K, fn: (entity: EntityTypes[K], key: string) => void): void {
+    this.#hook();
+    pushCb(this.#changes, kind, fn);
+  }
+  /** Call `fn(entity, key)` when an entity of `kind` is removed (the last value it had). */
+  onRemove<K extends Kind>(kind: K, fn: (entity: EntityTypes[K], key: string) => void): void {
+    this.#hook();
+    pushCb(this.#removes, kind, fn);
+  }
+  /** Call `fn(value, previous)` whenever `entity.field` changes; returns the unsubscriber. */
+  listen<T extends object, F extends Extract<keyof T, string>>(entity: T, field: F, fn: (value: T[F], previous: T[F]) => void): () => void {
+    this.#hook();
+    let m = this.#watch.get(entity);
+    if (!m) this.#watch.set(entity, (m = new Map()));
+    let l = m.get(field);
+    if (!l) m.set(field, (l = []));
+    const list = l;
+    list.push(fn as Watch);
+    return () => {
+      const i = list.indexOf(fn as Watch);
+      if (i >= 0) list.splice(i, 1);
+    };
+  }
+
+  #hook(): void {
+    if (this.#hooked) return;
+    this.#hooked = true;
+    const raw = this.#raw;
+    raw.state.onAdd((view: any, id: number) => this.#added(id, view), true);
+    raw.state.onRemove((_v: any, id: number) => this.#removed(id));
+    raw.onStateChange(() => this.#patch());
+  }
+  #added(id: number, view: any): void {
+    const kind = kindOf(id);
+    if (!kind) return;
+    const one = SINGLETON_TABLE[kind];
+    if (one) {
+      this.#fill((this.#st as any)[kind], view, one[1]);
+      return;
+    }
+    const k = kind as Kind;
+    const key = String(indexOf(id));
+    const obj = blankEntity(FIELDS[k]);
+    this.#fill(obj, view, FIELDS[k]);
+    this.#live.set(id, { obj, view, kind: k, key });
+    ((this.#st as any)[k] as Map<string, unknown>).set(key, obj);
+    for (const fn of this.#adds.get(k) ?? []) fn(obj, key);
+  }
+  #removed(id: number): void {
+    const e = this.#live.get(id);
+    if (!e) return;
+    this.#live.delete(id);
+    ((this.#st as any)[e.kind] as Map<string, unknown>).delete(e.key);
+    for (const fn of this.#removes.get(e.kind) ?? []) fn(e.obj, e.key);
+  }
+  /** Read `fields` of `view` into `obj`; returns whether any changed. Listener calls are queued for the end of the patch. */
+  #fill(obj: Record<string, any>, view: any, fields: Field[]): boolean {
+    const watch = this.#watch.get(obj);
+    let changed = false;
+    for (const f of fields) {
+      const [name, wire, conv] = typeof f === "string" ? [f, f, undefined] : f;
+      const raw = view.get(wire);
+      if (raw === undefined) continue;
+      const v = convertField(raw, conv);
+      const prev = obj[name];
+      if (v === prev) continue;
+      obj[name] = v;
+      changed = true;
+      const fns = watch?.get(name);
+      if (fns?.length) this.#queued.push([...fns], v, prev);
+    }
+    return changed;
+  }
+  /** One state patch: refresh every live entity and singleton, then call the `onChange` / `listen` callbacks. */
+  #patch(): void {
+    for (const e of this.#live.values()) {
+      if (!this.#fill(e.obj, e.view, FIELDS[e.kind])) continue;
+      const fns = this.#changes.get(e.kind);
+      if (fns?.length) this.#queued.push([...fns], e.obj, e.key);
+    }
+    for (const [name, [id, fields]] of Object.entries(SINGLETON_TABLE)) {
+      const view = this.#raw.state.entity(id);
+      if (view) this.#fill((this.#st as any)[name], view, fields);
+    }
+    const q = this.#queued;
+    this.#queued = [];
+    for (let i = 0; i < q.length; i += 3) for (const fn of q[i] as Array<(a: any, b: any) => void>) fn(q[i + 1], q[i + 2]);
+  }
   /** Handle a server message by its tag; the handler gets exactly that variant. */
   onMessage<T extends ServerMsgTag>(tag: T, cb: (m: ServerMsgOf<T>) => void): void {
     let l = this.handlers.get(tag);

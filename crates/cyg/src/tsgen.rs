@@ -296,7 +296,7 @@ pub fn render(spec: &Spec, defs: &Defs) -> Result<String> {
     }
     let hashes = render_hashes(spec, defs, &mut o)?;
     render_room(
-        &RoomParts { server: server_tags, client_first: client_tags.as_deref(), input_first: input_first.as_deref(), client: spec.client.is_some(), input: spec.input.is_some(), options: options_ty.as_deref(), options_required, hashes },
+        &RoomParts { server: server_tags, state: !spec.entities.is_empty() || !spec.singletons.is_empty(), client_first: client_tags.as_deref(), input_first: input_first.as_deref(), client: spec.client.is_some(), input: spec.input.is_some(), options: options_ty.as_deref(), options_required, hashes },
         spec,
         &mut o,
     );
@@ -384,12 +384,44 @@ fn render_entities(spec: &Spec, defs: &Defs, o: &mut String) -> Result<()> {
         types.join("\n"),
         if singles.is_empty() { "" } else { ", plus the singletons" },
     ));
+    let table: Vec<String> = singles.iter().map(|s| format!("{s}: [{}_ID, {}_FIELDS]", upper(s), upper(s))).collect();
+    o.push_str(&format!("{STATE_HELPERS_HEAD}const SINGLETON_TABLE: Record<string, readonly [id: number, fields: Field[]]> = {{ {} }};\n{STATE_HELPERS}", table.join(", ")));
     Ok(())
 }
+
+/// Module-level helpers of the decoded state (what `room.state` is built from).
+const STATE_HELPERS_HEAD: &str = "\n// ---- decoding: the wire entities into `room.state` ----\n";
+const STATE_HELPERS: &str = r##"type StateCb = (value: any, key: string) => void;
+type Watch = (value: any, previous: any) => void;
+/** A wire value as the client's (`b`: boolean). */
+const convertField = (v: unknown, conv: string | undefined): unknown => (conv === "b" ? !!v : v);
+/** An entity with every field at its zero value (`false`, `""`, `0`). */
+function blankEntity(fields: Field[]): Record<string, any> {
+  const o: Record<string, any> = {};
+  for (const f of fields) {
+    const [name, , conv] = typeof f === "string" ? [f, f, undefined] : f;
+    o[name] = conv === "b" ? false : conv === "s" ? "" : 0;
+  }
+  return o;
+}
+function newGameState(): GameState {
+  const st: Record<string, unknown> = {};
+  for (const k of Object.keys(FIELDS)) st[k] = new Map();
+  for (const [name, [, fields]] of Object.entries(SINGLETON_TABLE)) st[name] = blankEntity(fields);
+  return st as unknown as GameState;
+}
+function pushCb<T>(table: Map<string, T[]>, key: string, fn: T) {
+  let l = table.get(key);
+  if (!l) table.set(key, (l = []));
+  l.push(fn);
+}
+"##;
 
 /// What `render_room` needs to know about the rest of the file.
 struct RoomParts<'a> {
     server: bool,
+    /// The file has entities / singletons: the room decodes `state`.
+    state: bool,
     client_first: Option<&'a str>,
     input_first: Option<&'a str>,
     client: bool,
@@ -434,6 +466,9 @@ fn render_room(r: &RoomParts, spec: &Spec, o: &mut String) {
     if r.client {
         o.push_str("  /** Typed client messages (available once `ready()` resolved). */\n  get msg(): ClientMsgApi { return this.#raw.msg; }\n");
     }
+    if r.state {
+        o.push_str(STATE_MEMBERS);
+    }
     if r.server {
         o.push_str("  /** Handle a server message by its tag; the handler gets exactly that variant. */\n  onMessage<T extends ServerMsgTag>(tag: T, cb: (m: ServerMsgOf<T>) => void): void {\n    let l = this.handlers.get(tag);\n    if (!l) this.handlers.set(tag, (l = []));\n    l.push(cb);\n  }\n");
     }
@@ -449,6 +484,122 @@ fn render_room(r: &RoomParts, spec: &Spec, o: &mut String) {
         "  /** Resolves once the room's typed schemas arrived (and `also()`, e.g. our own player in the state). Rejects with a `SchemaMismatchError` when a stale `cyg.gen.ts` meets a newer server. */\n  async ready(timeoutMs = 8000, also: () => boolean = () => true): Promise<void> {{\n    const raw = this.#raw;\n    const deadline = Date.now() + timeoutMs;\n    while (!({ready}) || !also()) {{\n      this.checkSchema();\n      if (Date.now() > deadline) throw new Error(\"the room never sent its schemas\");\n      await new Promise((r) => setTimeout(r, 15));\n    }}\n    this.checkSchema();\n  }}\n\n  /** Join (or create) the room: loads cyg-web, connects, and waits for the schemas. */\n  static async connect(baseUrl: string, opts: {join_opts}{opts_default}): Promise<{class}> {{\n    const room = await {class}.join(baseUrl, opts);\n    try {{\n      await room.ready();\n    }} catch (e) {{\n      room.leave(); // do not keep a seat this client cannot use\n      throw e;\n    }}\n    return room;\n  }}\n\n  /** Like `connect`, without waiting for the schemas. */\n  static async join(baseUrl: string, opts: {join_opts}{opts_default}): Promise<{class}> {{\n    await initCygWeb();\n    const client = new Client(baseUrl);\n    // WebRTC data channels when the browser has them and the server answers, else the game WebSocket.\n    client.setTransport(opts.transport ?? \"auto\");\n    if (opts.iceServers?.length) client.setIceServers(opts.iceServers);\n    const room = new {class}(await client.joinOrCreate(opts.room ?? {default_room:?}, JSON.stringify(opts.options ?? {{}})));\n    room.#check = opts.checkSchema ?? true;\n    return room;\n  }}\n}}\n\n/** `{class}.connect`. */\nexport const connect{class} = {class}.connect;\n"
     ));
 }
+
+/// The decoded state inside the generated room class: `room.state`, `onAdd` / `onChange` / `onRemove` / `listen`.
+/// The wire is read lazily (the first `state` / hook call subscribes), so a game that decodes the raw room
+/// itself (`rawRoom`) pays nothing for it.
+const STATE_MEMBERS: &str = r##"
+  // ---- the typed state, decoded from the wire on first use ----
+  readonly #st: GameState = newGameState();
+  readonly #live = new Map<number, { obj: Record<string, any>; view: any; kind: Kind; key: string }>();
+  readonly #adds = new Map<string, StateCb[]>();
+  readonly #changes = new Map<string, StateCb[]>();
+  readonly #removes = new Map<string, StateCb[]>();
+  readonly #watch = new WeakMap<object, Map<string, Watch[]>>();
+  #queued: any[] = [];
+  #hooked = false;
+
+  /** What the server synced, decoded and kept live: a `Map` per kind (key = the entity's index inside its id block) and one object per singleton. Updated in place on every state patch. */
+  get state(): GameState {
+    this.#hook();
+    return this.#st;
+  }
+  /** Call `fn(entity, key)` for every entity of `kind` already here, and for each one added later. */
+  onAdd<K extends Kind>(kind: K, fn: (entity: EntityTypes[K], key: string) => void): void {
+    this.#hook();
+    pushCb(this.#adds, kind, fn);
+    for (const [k, v] of [...((this.#st as any)[kind] as Map<string, EntityTypes[K]>)]) fn(v, k);
+  }
+  /** Call `fn(entity, key)` after a state patch changed an entity of `kind`. */
+  onChange<K extends Kind>(kind: K, fn: (entity: EntityTypes[K], key: string) => void): void {
+    this.#hook();
+    pushCb(this.#changes, kind, fn);
+  }
+  /** Call `fn(entity, key)` when an entity of `kind` is removed (the last value it had). */
+  onRemove<K extends Kind>(kind: K, fn: (entity: EntityTypes[K], key: string) => void): void {
+    this.#hook();
+    pushCb(this.#removes, kind, fn);
+  }
+  /** Call `fn(value, previous)` whenever `entity.field` changes; returns the unsubscriber. */
+  listen<T extends object, F extends Extract<keyof T, string>>(entity: T, field: F, fn: (value: T[F], previous: T[F]) => void): () => void {
+    this.#hook();
+    let m = this.#watch.get(entity);
+    if (!m) this.#watch.set(entity, (m = new Map()));
+    let l = m.get(field);
+    if (!l) m.set(field, (l = []));
+    const list = l;
+    list.push(fn as Watch);
+    return () => {
+      const i = list.indexOf(fn as Watch);
+      if (i >= 0) list.splice(i, 1);
+    };
+  }
+
+  #hook(): void {
+    if (this.#hooked) return;
+    this.#hooked = true;
+    const raw = this.#raw;
+    raw.state.onAdd((view: any, id: number) => this.#added(id, view), true);
+    raw.state.onRemove((_v: any, id: number) => this.#removed(id));
+    raw.onStateChange(() => this.#patch());
+  }
+  #added(id: number, view: any): void {
+    const kind = kindOf(id);
+    if (!kind) return;
+    const one = SINGLETON_TABLE[kind];
+    if (one) {
+      this.#fill((this.#st as any)[kind], view, one[1]);
+      return;
+    }
+    const k = kind as Kind;
+    const key = String(indexOf(id));
+    const obj = blankEntity(FIELDS[k]);
+    this.#fill(obj, view, FIELDS[k]);
+    this.#live.set(id, { obj, view, kind: k, key });
+    ((this.#st as any)[k] as Map<string, unknown>).set(key, obj);
+    for (const fn of this.#adds.get(k) ?? []) fn(obj, key);
+  }
+  #removed(id: number): void {
+    const e = this.#live.get(id);
+    if (!e) return;
+    this.#live.delete(id);
+    ((this.#st as any)[e.kind] as Map<string, unknown>).delete(e.key);
+    for (const fn of this.#removes.get(e.kind) ?? []) fn(e.obj, e.key);
+  }
+  /** Read `fields` of `view` into `obj`; returns whether any changed. Listener calls are queued for the end of the patch. */
+  #fill(obj: Record<string, any>, view: any, fields: Field[]): boolean {
+    const watch = this.#watch.get(obj);
+    let changed = false;
+    for (const f of fields) {
+      const [name, wire, conv] = typeof f === "string" ? [f, f, undefined] : f;
+      const raw = view.get(wire);
+      if (raw === undefined) continue;
+      const v = convertField(raw, conv);
+      const prev = obj[name];
+      if (v === prev) continue;
+      obj[name] = v;
+      changed = true;
+      const fns = watch?.get(name);
+      if (fns?.length) this.#queued.push([...fns], v, prev);
+    }
+    return changed;
+  }
+  /** One state patch: refresh every live entity and singleton, then call the `onChange` / `listen` callbacks. */
+  #patch(): void {
+    for (const e of this.#live.values()) {
+      if (!this.#fill(e.obj, e.view, FIELDS[e.kind])) continue;
+      const fns = this.#changes.get(e.kind);
+      if (fns?.length) this.#queued.push([...fns], e.obj, e.key);
+    }
+    for (const [name, [id, fields]] of Object.entries(SINGLETON_TABLE)) {
+      const view = this.#raw.state.entity(id);
+      if (view) this.#fill((this.#st as any)[name], view, fields);
+    }
+    const q = this.#queued;
+    this.#queued = [];
+    for (let i = 0; i < q.length; i += 3) for (const fn of q[i] as Array<(a: any, b: any) => void>) fn(q[i + 1], q[i + 2]);
+  }
+"##;
 
 /// Parse `kind=rust::Path` entries.
 pub fn parse_pairs(items: &[String], what: &str) -> Result<Vec<(String, String)>> {
@@ -564,6 +715,33 @@ mod tests {
         assert!(t.contains("{ [K in Kind]: Map<string, E[K]> } & { [K in Singleton]: E[K] };"), "{t}");
         assert!(t.contains("onAdd<K extends Kind>(kind: K, fn: (entity: E[K], key: string) => void): void;"));
         assert!(t.contains("onChange<K extends Kind>") && t.contains("onRemove<K extends Kind>") && t.contains("listen<T extends object"));
+    }
+
+    #[test]
+    fn the_room_class_holds_the_decoded_state() {
+        let t = render(&spec(), &defs()).unwrap();
+        assert!(t.contains("const SINGLETON_TABLE: Record<string, readonly [id: number, fields: Field[]]> = { round: [ROUND_ID, ROUND_FIELDS] };"), "{t}");
+        for needle in [
+            "  get state(): GameState {",
+            "  onAdd<K extends Kind>(kind: K, fn: (entity: EntityTypes[K], key: string) => void): void {",
+            "  onChange<K extends Kind>(",
+            "  onRemove<K extends Kind>(",
+            "  listen<T extends object, F extends Extract<keyof T, string>>(entity: T, field: F",
+            "raw.state.onAdd((view: any, id: number) => this.#added(id, view), true);",
+            "raw.onStateChange(() => this.#patch());",
+        ] {
+            assert!(t.contains(needle), "{needle}");
+        }
+        // the members are inside the class, before `leave`
+        let (class, state, leave) = (t.find("export class TownRoom {").unwrap(), t.find("get state(): GameState").unwrap(), t.find("leave(consented").unwrap());
+        assert!(class < state && state < leave);
+        // no entities, no state members
+        let s = Spec { web: "cyg-web".into(), ..Spec::default() };
+        assert!(!render(&s, &vec![]).unwrap().contains("get state()"));
+        // singletons only: still a state
+        let s = Spec { singletons: spec().singletons, ..s };
+        let t = render(&s, &defs()).unwrap();
+        assert!(t.contains("get state(): GameState") && t.contains("SINGLETON_TABLE"));
     }
 
     #[test]

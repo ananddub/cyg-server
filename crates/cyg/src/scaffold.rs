@@ -55,7 +55,6 @@ fn relative(from: &Path, to: &Path) -> PathBuf {
 
 /// Every file of the project as `(relative path, contents)`.
 pub fn files(name: &str, template: Template, sdk: &Sdk) -> Vec<(String, String)> {
-    let ident = name.replace('-', "_");
     let predict = template == Template::Predict;
     let mut v: Vec<(String, String)> = Vec::new();
     let mut add = |p: &str, c: String| v.push((p.to_string(), c));
@@ -75,12 +74,6 @@ pub fn files(name: &str, template: Template, sdk: &Sdk) -> Vec<(String, String)>
         ),
     );
     add(".gitignore", "/target/\nnode_modules/\ndist/\ngame.wasm\ngame.cwasm\ngame.predict.wasm\n".into());
-    let (entities, singletons) = if predict {
-        (format!("ts_entities = [\"players={ident}::PlayerSt\"]\n"), String::new())
-    } else {
-        (String::new(), format!("ts_singletons = [\"world={ident}::World\"]\n"))
-    };
-    let input = if predict { format!("ts_input = \"{ident}::Cmd\"\n") } else { String::new() };
     add(
         "cyg.toml",
         format!(
@@ -88,9 +81,12 @@ pub fn files(name: &str, template: Template, sdk: &Sdk) -> Vec<(String, String)>
              name = \"{name}\"\nwasm_module = \"game.wasm\"\ntick_rate = 30\npatch_rate = 30\nmax_clients = 16\n\n\
              [rooms.main]\nmax_clients = 16\ntick_rate = 30\n\n\
              [client]\n# true: tree-shake the predict exports into a minimal game.predict.wasm for the browser\nslice = {predict}\n\n\
-             [cli]\n# `cyg dev` / `cyg build` regenerate the typed client from your Rust types: state\n\
-             # interfaces, typed input senders and `connectMainRoom(..)`. Nothing in it is written by hand.\n\
-             ts_out = \"client/src/cyg.gen.ts\"\nts_web = \"./vendor/cyg-web/cyg_web.js\"\nts_room = \"main\"\n{input}{entities}{singletons}"
+             [cli]\n# `cyg dev` / `cyg build` regenerate the typed client from your Rust types: `room.state`, `room.onAdd(..)`,\n\
+             # typed input / messages and `connectMainRoom(..)`. Nothing in it is written by hand, and nothing is listed here:\n\
+             # the `#[sync]` fields of your room (`MapTracker<T>` / `StateTracker<T>`), `ClientMsg`, `ServerMsg`, the `CygInput`\n\
+             # enum and the `CygOptions` struct are discovered from src/. (Override with ts_entities, ts_singletons,\n\
+             # ts_client, ts_server, ts_input, ts_options.)\n\
+             ts_out = \"client/src/cyg.gen.ts\"\nts_web = \"./vendor/cyg-web/cyg_web.js\"\nts_room = \"main\"\n"
         ),
     );
     add("src/lib.rs", if predict { PREDICT_RS.to_string() } else { BASIC_RS.to_string() });
@@ -120,7 +116,7 @@ pub fn files(name: &str, template: Template, sdk: &Sdk) -> Vec<(String, String)>
     v
 }
 
-const BASIC_MAIN_TS: &str = r##"import { connectMainRoom, rawRoom, WORLD_ID } from "./cyg.gen";
+const BASIC_MAIN_TS: &str = r##"import { connectMainRoom } from "./cyg.gen";
 
 const out = document.getElementById("out")!;
 const lines: string[] = [];
@@ -131,13 +127,13 @@ function log(line: string) {
 
 const base = import.meta.env.VITE_SERVER_URL || `${location.protocol}//${location.host}`;
 const room = await connectMainRoom(base);
-// (the typed `room` has `input` / `msg` / `onMessage`; the raw cyg-web room is the engine's escape hatch for state reads)
-const raw = rawRoom(room);
-log(`joined room ${raw.roomId} as ${room.sessionId} via ${raw.transport}`);
-raw.onStateChange(() => {
-  const world = raw.state.entity(WORLD_ID);
-  log(`players ${world?.get("players")} · ticks ${world?.get("ticks")}`);
-});
+log(`joined as ${room.sessionId}`);
+
+// `room.state` is everything the server synced (here the `World` of src/lib.rs), kept live; `room.listen` fires on changes.
+// With a `MapTracker<Player>` in the room you also get `room.state.players` and `room.onAdd("players", (player, id) => ..)`.
+const { world } = room.state;
+room.listen(world, "players", (n) => log(`players: ${n}`));
+room.listen(world, "ticks", (n) => n % 30 === 0 && log(`ticks: ${n}`));
 "##;
 
 const PREDICT_MAIN_TS: &str = r##"// A predicted multiplayer starter: your square moves the instant you press a key (the SAME `step` the
@@ -208,6 +204,11 @@ pub struct World {
     pub ticks: i32,
 }
 
+// Every `#[sync]` field is discovered by `cyg build` / `cyg dev`: a `StateTracker<T>` becomes `room.state.<field>`,
+// a `MapTracker<T>` becomes `room.state.<field>` (a Map) + `room.onAdd("<field>", ..)`, and `ClientMsg` / `ServerMsg`
+// (`#[derive(CygMessage)]`) become `room.msg.*` / `room.onMessage(..)`. Nothing to list in cyg.toml.
+// (With a `MapTracker` next to it, give this one `StateTracker::for_entity(65536, World::default())`: singleton ids
+// come after the maps' id blocks; `cyg build` prints the id to use.)
 #[derive(Default, AutoSync)]
 pub struct MainRoom {
     #[sync]
@@ -378,11 +379,16 @@ mod tests {
         assert!(get(&f, "src/lib.rs").contains("#[cyg::room]"));
         assert!(!get(&f, "src/lib.rs").contains("predict_step"));
         assert!(!get(&f, "client/src/main.ts").contains("predict"));
-        assert!(get(&f, "client/src/main.ts").contains("connectMainRoom"));
+        let ts = get(&f, "client/src/main.ts");
+        assert!(ts.contains("connectMainRoom") && ts.contains("room.state") && ts.contains("room.listen(world"), "{ts}");
+        assert!(!ts.contains("rawRoom"));
         assert!(get(&f, ".gitignore").contains("game.wasm"));
         let cfg: toml::Value = toml::from_str(get(&f, "cyg.toml")).unwrap();
         assert_eq!(cfg["cli"]["ts_out"].as_str(), Some("client/src/cyg.gen.ts"));
-        assert_eq!(cfg["cli"]["ts_singletons"][0].as_str(), Some("world=my_game::World"));
+        // nothing to list: the room's schemas are discovered from src/lib.rs
+        for k in ["ts_singletons", "ts_entities", "ts_input", "ts_client", "ts_server", "ts_options"] {
+            assert!(cfg["cli"].get(k).is_none(), "{k} is discovered, not written");
+        }
     }
 
     #[test]
@@ -400,8 +406,7 @@ mod tests {
         assert_eq!(cfg["client"]["slice"].as_bool(), Some(true));
         assert_eq!(cfg["cli"]["ts_out"].as_str(), Some("client/src/cyg.gen.ts"));
         assert_eq!(cfg["cli"]["ts_web"].as_str(), Some("./vendor/cyg-web/cyg_web.js"));
-        assert_eq!(cfg["cli"]["ts_input"].as_str(), Some("my_game::Cmd"));
-        assert_eq!(cfg["cli"]["ts_entities"][0].as_str(), Some("players=my_game::PlayerSt"));
+        assert!(cfg["cli"].get("ts_input").is_none() && cfg["cli"].get("ts_entities").is_none(), "discovered from src/lib.rs");
     }
 
     #[test]

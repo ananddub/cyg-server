@@ -44,10 +44,13 @@ ts_client     = "my_game::msg::ClientMsg"                   # CygMessage enum, c
 ts_input      = "my_game::sim::Cmd"                         # CygInput enum
 ts_options    = "my_game::room::TownOptions"                # the join options struct (`#[derive(CygOptions)]`)
 ts_entities   = ["players=my_game::state::PlayerSt", "cars=my_game::state::CarSt"]   # id blocks, in order
-ts_singletons = ["round=my_game::state::RoundSt"]           # ids right after the last block
+ts_singletons = ["round=my_game::state::RoundSt"]           # ids right after the last block (numbered for you: see below)
 ```
 
-All keys but `ts_out` are optional; paths are rooted at the room crate. The file contains:
+All keys but `ts_out` are optional; paths are rooted at the room crate. On the server, `#[derive(AutoSync)]` numbers the
+`#[sync]` fields to match (n-th `MapTracker` → ids `n * 0x10000 ..`, `StateTracker`s right after the last block), so a
+default `StateTracker` never collides with a map; `StateTracker::for_entity(id, ..)` / `MapTracker::raw_ids()` opt out.
+The file contains:
 
 | generated | from |
 |---|---|

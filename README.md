@@ -53,6 +53,12 @@ impl MainRoom {
 }
 ```
 
+Every `#[sync]` field gets its own place in the entity-id space automatically, in field order: the n-th `MapTracker`
+owns ids `n * 0x10000 ..` (`insert(client.id(), ..)` is the index inside that block, `map.wire_id(id)` is the wire
+id for a `StateView`), and each `StateTracker` takes one id after the last block. Two maps keyed by the same
+`client.id()`, or a default `StateTracker` next to a map, never collide. To pick ids yourself use
+`MapTracker::new().raw_ids()` / `StateTracker::for_entity(id, ..)`.
+
 `cyg dev` / `cyg build` turn the room's Rust types into `client/src/cyg.gen.ts` (entity types, `room.input.*`,
 `room.msg.*`, `room.onMessage`, `connect<Room>Room(url, { options })`), so the browser side is typed end to end:
 

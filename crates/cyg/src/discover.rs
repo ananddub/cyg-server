@@ -65,8 +65,6 @@ struct Crate {
     rooms: Vec<(String, Vec<SyncField>)>,
     /// Self types of `#[..room] impl X`.
     room_impls: Vec<String>,
-    /// Whether any source mentions `for_entity` (the singleton id is then the user's business).
-    mentions_for_entity: bool,
 }
 
 fn derives_of(attrs: &[Attribute]) -> Vec<String> {
@@ -154,7 +152,6 @@ fn collect(items: &[Item], module: &[String], reachable: bool, dir: &Path, out: 
 
 fn read_file(path: &Path, module: &[String], reachable: bool, is_mod_rs: bool, out: &mut Crate) {
     let Ok(text) = std::fs::read_to_string(path) else { return };
-    out.mentions_for_entity |= text.contains("for_entity");
     let file = match syn::parse_file(&text) {
         Ok(f) => f,
         Err(e) => {
@@ -182,7 +179,6 @@ pub fn scan(crate_dir: &Path) -> Found {
 #[cfg(test)]
 fn scan_str(text: &str) -> Found {
     let mut c = Crate::default();
-    c.mentions_for_entity = text.contains("for_entity");
     let file = syn::parse_file(text).expect("valid rust");
     collect(&file.items, &[], true, Path::new("/nonexistent"), &mut c);
     resolve(&c)
@@ -220,15 +216,6 @@ fn resolve(c: &Crate) -> Found {
     let opts: Vec<&Ty> = c.types.iter().filter(|t| !t.is_enum && t.derives("CygOptions")).collect();
     f.options = opts.iter().find(|t| t.name == "Options").or(opts.first()).map(|t| t.path());
 
-    if !f.entities.is_empty() && !f.singletons.is_empty() && !c.mentions_for_entity {
-        let n = f.entities.len();
-        for (i, (name, _)) in f.singletons.iter().enumerate() {
-            f.notes.push(format!(
-                "singleton `{name}` is entity id {n} * SPAN + {i} on the client (`SPAN` = 0x10000): create it with `StateTracker::for_entity({}, ..)`, not `StateTracker::default()` (id 0 is the first entity kind's block)",
-                n * 0x1_0000 + i
-            ));
-        }
-    }
     f
 }
 
@@ -274,7 +261,7 @@ mod tests {
         assert_eq!(f.server.as_deref(), Some("ServerMsg"));
         assert_eq!(f.input.as_deref(), Some("Cmd"));
         assert_eq!(f.options.as_deref(), Some("Options"));
-        assert!(f.notes.iter().any(|n| n.contains("for_entity(65536")), "{:?}", f.notes);
+        assert!(f.notes.is_empty(), "{:?}", f.notes); // ids are numbered by the room, nothing to warn about
     }
 
     #[test]

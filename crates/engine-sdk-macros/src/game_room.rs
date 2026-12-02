@@ -686,8 +686,8 @@ pub fn expand(attr_tokens: TokenStream, item_tokens: TokenStream) -> TokenStream
         quote! {}
     };
 
-    let (auto_sync_helpers, auto_sync_snapshot_expr, auto_sync_tick_expr) = if meta.manual_sync {
-        (quote! {}, quote! {}, quote! {})
+    let (auto_sync_helpers, auto_sync_snapshot_expr, auto_sync_tick_expr, auto_sync_bind_expr) = if meta.manual_sync {
+        (quote! {}, quote! {}, quote! {}, quote! {})
     } else {
         (
             quote! {
@@ -696,6 +696,7 @@ pub fn expand(attr_tokens: TokenStream, item_tokens: TokenStream) -> TokenStream
                 trait __CygAutoSyncSpecialized {
                     fn __cyg_snapshot(&self, ctx: &engine_sdk::RoomContext, client: engine_sdk::Client);
                     fn __cyg_sync(&self, ctx: &engine_sdk::RoomContext);
+                    fn __cyg_bind(&self);
                 }
 
                 impl<T: engine_sdk::AutoSyncRoom + ?Sized> __CygAutoSyncSpecialized for &__CygAutoSyncTag<'_, T> {
@@ -711,6 +712,11 @@ pub fn expand(attr_tokens: TokenStream, item_tokens: TokenStream) -> TokenStream
                             engine_sdk::AutoSyncRoom::__cyg_auto_sync(r, ctx);
                         }
                     }
+                    fn __cyg_bind(&self) {
+                        if let Some(r) = self.0.take() {
+                            engine_sdk::AutoSyncRoom::__cyg_bind_ids(r);
+                        }
+                    }
                 }
 
                 trait __CygAutoSyncFallback {
@@ -718,6 +724,8 @@ pub fn expand(attr_tokens: TokenStream, item_tokens: TokenStream) -> TokenStream
                     fn __cyg_snapshot(&self, _ctx: &engine_sdk::RoomContext, _client: engine_sdk::Client) {}
                     #[inline]
                     fn __cyg_sync(&self, _ctx: &engine_sdk::RoomContext) {}
+                    #[inline]
+                    fn __cyg_bind(&self) {}
                 }
 
                 impl<T: ?Sized> __CygAutoSyncFallback for __CygAutoSyncTag<'_, T> {}
@@ -729,6 +737,10 @@ pub fn expand(attr_tokens: TokenStream, item_tokens: TokenStream) -> TokenStream
             quote! {
                 (&&__CygAutoSyncTag(std::cell::Cell::new(Some(r))))
                     .__cyg_sync(&engine_sdk::RoomContext);
+            },
+            quote! {
+                (&&__CygAutoSyncTag(std::cell::Cell::new(Some(r))))
+                    .__cyg_bind();
             },
         )
     };
@@ -759,7 +771,11 @@ pub fn expand(attr_tokens: TokenStream, item_tokens: TokenStream) -> TokenStream
 
         fn __cyg_with_room<__CygR>(f: impl FnOnce(&mut #ty) -> __CygR) -> __CygR {
             let slot = unsafe { &mut *__CYG_ROOM_CELL.0.get() };
-            f(slot.get_or_insert_with(Default::default))
+            if slot.is_none() {
+                let r = slot.insert(Default::default());
+                #auto_sync_bind_expr
+            }
+            f(slot.as_mut().unwrap())
         }
 
         #[unsafe(no_mangle)]

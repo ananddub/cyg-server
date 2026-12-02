@@ -209,6 +209,15 @@ impl SplitPatch {
 /// Uniform interface for [`StateTracker`], [`MapTracker`], and [`PrivateMap`] so rooms can
 /// flush/snapshot multiple trackers cleanly.
 pub trait Syncable {
+    /// What this field is on the client's entity-id map ([`EntityKind::Map`] = one id block, [`EntityKind::Singleton`] =
+    /// one id after the last block). The default (`None`) takes no part. Used by [`EntityBinder`].
+    #[inline]
+    fn entity_kind(&self) -> EntityKind {
+        EntityKind::None
+    }
+    /// Receive the wire id (singleton) or the first wire id of the block (map) the client expects. See [`EntityBinder`].
+    #[inline]
+    fn bind_entity_id(&mut self, _base: i32) {}
     fn send_snapshot_to(&self, net: &NetCtx, pid: i32);
     fn flush_to(&mut self, net: &NetCtx) -> bool;
     #[inline]
@@ -218,6 +227,62 @@ pub trait Syncable {
     #[inline]
     fn flush_with_view(&mut self, net: &NetCtx, _view: &mut StateView) -> bool {
         self.flush_to(net)
+    }
+}
+
+/// Width of one entity-id block on the wire: the client reads entity `eid` as kind block `eid / ENTITY_SPAN`, index
+/// `eid % ENTITY_SPAN` (`SPAN` in the generated `cyg.gen.ts`).
+pub const ENTITY_SPAN: i32 = 0x1_0000;
+
+/// How a `#[sync]` room field takes part in the client's entity-id map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntityKind {
+    /// Not part of it (e.g. `PrivateMap`).
+    None,
+    /// A `MapTracker`: one block of [`ENTITY_SPAN`] ids, blocks numbered in field order.
+    Map,
+    /// A `StateTracker`: one id, numbered in field order right after the last map block.
+    Singleton,
+}
+
+/// Numbers the `#[sync]` fields of a room (`#[derive(AutoSync)]` drives it, in field order): the n-th map gets the
+/// ids `n * ENTITY_SPAN ..`, the i-th singleton gets `maps * ENTITY_SPAN + i`. That is what the generated client
+/// expects, so two maps (or a map and a default `StateTracker`) can never share a wire id. Static dispatch on
+/// purpose: a `dyn Syncable` vtable would drag every `flush_to` (host imports) into the pure predict wasm.
+#[derive(Debug, Clone, Copy)]
+pub struct EntityBinder {
+    maps: i32,
+    next_map: i32,
+    next_singleton: i32,
+}
+
+impl EntityBinder {
+    /// `1` if `f` is a map block, else `0` (sum these over the fields to get `maps`).
+    #[inline]
+    pub fn is_map<S: Syncable>(f: &S) -> i32 {
+        (f.entity_kind() == EntityKind::Map) as i32
+    }
+
+    /// `maps`: how many `#[sync]` fields are maps.
+    #[inline]
+    pub fn new(maps: i32) -> Self {
+        Self { maps, next_map: 0, next_singleton: 0 }
+    }
+
+    /// Number the next field (call in field order).
+    #[inline]
+    pub fn bind<S: Syncable>(&mut self, f: &mut S) {
+        match f.entity_kind() {
+            EntityKind::Map => {
+                f.bind_entity_id(self.next_map * ENTITY_SPAN);
+                self.next_map += 1;
+            }
+            EntityKind::Singleton => {
+                f.bind_entity_id(self.maps * ENTITY_SPAN + self.next_singleton);
+                self.next_singleton += 1;
+            }
+            EntityKind::None => {}
+        }
     }
 }
 

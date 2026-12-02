@@ -229,8 +229,8 @@ pub struct World {
 // Every `#[sync]` field is discovered by `cyg build` / `cyg dev`: a `StateTracker<T>` becomes `room.state.<field>`,
 // a `MapTracker<T>` becomes `room.state.<field>` (a Map) + `room.onAdd("<field>", ..)`, and `ClientMsg` / `ServerMsg`
 // (`#[derive(CygMessage)]`) become `room.msg.*` / `room.onMessage(..)`. Nothing to list in cyg.toml.
-// (With a `MapTracker` next to it, give this one `StateTracker::for_entity(65536, World::default())`: singleton ids
-// come after the maps' id blocks; `cyg build` prints the id to use.)
+// Entity ids are numbered for you in field order (each `MapTracker` gets its own block, a `StateTracker` an id after
+// the last block), so a default `StateTracker` and any number of maps never collide.
 #[derive(Default, AutoSync)]
 pub struct MainRoom {
     #[sync]

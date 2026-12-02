@@ -18,6 +18,10 @@ const guestManifest = join(root, "crates/engine-wasm/tests/fixtures/rust_guest/C
 const guestTarget = join(tmpdir(), "cyg_rust_guest_target");
 const guestWasm = join(guestTarget, "wasm32-unknown-unknown/release/rust_guest.wasm");
 
+// `secrets` is the guest's second `#[sync]` map, so its key 9001 is wire id 1 * ENTITY_SPAN + 9001.
+const ENTITY_SPAN = 0x1_0000;
+const SECRET = ENTITY_SPAN + 9001;
+
 const missing = !existsSync(binary) ? "build the server first: cargo build -p cyg-server" : false;
 
 const tryListen = (port) =>
@@ -149,50 +153,50 @@ max_clients = 4
     const aRemoves = [];
     const bAdds = [];
     roomA.state.entities.onAdd((_e, id) => {
-      if (id === 9001) aAdds.push(id);
+      if (id === SECRET) aAdds.push(id);
     });
     roomA.state.entities.onRemove((_e, id) => {
-      if (id === 9001) aRemoves.push(id);
+      if (id === SECRET) aRemoves.push(id);
     });
     roomB.state.entities.onAdd((_e, id) => {
-      if (id === 9001) bAdds.push(id);
+      if (id === SECRET) bAdds.push(id);
     });
 
-    // A spawns secret entity 9001 (visible to A only)
+    // A spawns secret entity SECRET (visible to A only)
     roomA.send("secret_spawn", "");
-    await until("entity 9001 visible on A", () => roomA.state.entities.get(9001)?.card_val === 777);
-    assert.equal(roomA.state.entities.get(9001)?.card_x, 123.5);
-    assert.equal(roomA.state.entities.get(9001)?.card_hand, 99);
-    assert.deepEqual(aAdds, [9001]);
+    await until("entity SECRET visible on A", () => roomA.state.entities.get(SECRET)?.card_val === 777);
+    assert.equal(roomA.state.entities.get(SECRET)?.card_x, 123.5);
+    assert.equal(roomA.state.entities.get(SECRET)?.card_hand, 99);
+    assert.deepEqual(aAdds, [SECRET]);
 
     // Give B a couple of ticks to ensure nothing leaked
     await new Promise((r) => setTimeout(r, 120));
     assert.ok(bFrames.length > 0, "frame capture on B must be live, else the leak scan is vacuous");
-    assert.equal(roomB.state.entities.get(9001), undefined);
+    assert.equal(roomB.state.entities.get(SECRET), undefined);
     assert.deepEqual(bAdds, []);
 
-    const idBytes = new Uint8Array(new Int32Array([9001]).buffer);
+    const idBytes = new Uint8Array(new Int32Array([SECRET]).buffer);
     const xBytes = new Uint8Array(new Float32Array([123.5]).buffer);
     for (const frame of bFrames) {
       assert.equal(bytesContain(frame, idBytes), false, "secret entity id leaked to unauthorized client B");
       assert.equal(bytesContain(frame, xBytes), false, "secret entity coord leaked to unauthorized client B");
     }
 
-    // Hide 9001 from A -> onRemove fires once, entities.get(9001) undefined
+    // Hide SECRET from A -> onRemove fires once, entities.get(SECRET) undefined
     roomA.send("secret_hide", "");
-    await until("entity 9001 removed on A", () => roomA.state.entities.get(9001) === undefined);
-    assert.deepEqual(aRemoves, [9001]);
+    await until("entity SECRET removed on A", () => roomA.state.entities.get(SECRET) === undefined);
+    assert.deepEqual(aRemoves, [SECRET]);
 
     // Mutate while hidden from both A and B
     roomA.send("secret_move", "");
     await new Promise((r) => setTimeout(r, 120));
-    assert.equal(roomA.state.entities.get(9001), undefined);
-    assert.equal(roomB.state.entities.get(9001), undefined);
+    assert.equal(roomA.state.entities.get(SECRET), undefined);
+    assert.equal(roomB.state.entities.get(SECRET), undefined);
 
     // Re-show to A -> onAdd fires again with current mutated values (888, 456.25)
     roomA.send("secret_show", "");
-    await until("entity 9001 re-added on A", () => roomA.state.entities.get(9001)?.card_val === 888);
-    assert.equal(roomA.state.entities.get(9001)?.card_x, 456.25);
-    assert.deepEqual(aAdds, [9001, 9001]);
+    await until("entity SECRET re-added on A", () => roomA.state.entities.get(SECRET)?.card_val === 888);
+    assert.equal(roomA.state.entities.get(SECRET)?.card_x, 456.25);
+    assert.deepEqual(aAdds, [SECRET, SECRET]);
   });
 });

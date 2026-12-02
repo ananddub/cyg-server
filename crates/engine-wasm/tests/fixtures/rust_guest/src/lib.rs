@@ -169,16 +169,16 @@ impl GameRoom for Room {
                         card_hand: 99,
                     },
                 );
-                self.view.show(client, id);
-                self.view.allow(client, id);
+                // A `StateView` is keyed by wire id (`block * ENTITY_SPAN + id`), not by map key.
+                let wire = self.secrets.wire_id(id);
+                self.view.show(client, wire);
+                self.view.allow(client, wire);
             }
             "secret_hide" => {
-                let id = 9001;
-                self.view.hide(client, id);
+                self.view.hide(client, self.secrets.wire_id(9001));
             }
             "secret_show" => {
-                let id = 9001;
-                self.view.show(client, id);
+                self.view.show(client, self.secrets.wire_id(9001));
             }
             "secret_move" => {
                 if let Some(c) = self.secrets.get_mut(9001) {

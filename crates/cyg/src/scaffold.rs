@@ -274,9 +274,9 @@ impl MainRoom {
 "##;
 
 const PREDICT_RS: &str = r##"//! A predicted multiplayer starter in one crate: `cyg build` compiles it to `game.wasm` (the room) and
-//! tree-shakes the `step` below into `game.predict.wasm`, so the browser runs the very code the server runs.
+//! tree-shakes the `#[predict]` step below into `game.predict.wasm`, so the browser runs the very code the server runs.
 
-use cyg_shared_engine::{PredictInput, PredictState, predict_step};
+use cyg_shared_engine::{PredictInput, PredictState};
 use engine_sdk::{self as cyg, AutoSync, Client, CygInput, JoinOptions, MapTracker, StateSync};
 
 /// Metres per second at full stick, and the server's fixed step.
@@ -298,16 +298,6 @@ pub enum Cmd {
     Move { dx: i8, dz: i8 },
 }
 
-/// The shared step: the server applies it to every player's input, the browser applies it ahead of the
-/// server to your own. Keep it pure (no host calls): `cyg build` verifies that.
-#[predict_step]
-pub fn step(player: &mut PlayerSt, cmd: &Cmd) {
-    let Cmd::Move { dx, dz } = *cmd;
-    let stick = |v: i8| f32::from(v.clamp(-100, 100)) / 100.0;
-    player.x += stick(dx) * SPEED * DT;
-    player.z += stick(dz) * SPEED * DT;
-}
-
 #[derive(Default, AutoSync)]
 pub struct MainRoom {
     #[sync]
@@ -326,11 +316,21 @@ impl MainRoom {
         self.players.remove(client.id());
     }
 
+    /// The shared step: the server applies it to every player's input, the browser applies it ahead of
+    /// the server to your own (`game.predict.wasm`). Must be pure (no host calls): `cyg build` verifies that.
+    #[predict]
+    fn step(player: &mut PlayerSt, cmd: &Cmd) {
+        let Cmd::Move { dx, dz } = *cmd;
+        let stick = |v: i8| f32::from(v.clamp(-100, 100)) / 100.0;
+        player.x += stick(dx) * SPEED * DT;
+        player.z += stick(dz) * SPEED * DT;
+    }
+
     /// A typed input frame (decoded through `CygInput`), numbered by the client for reconciliation.
     #[on_step]
     fn input(&mut self, client: Client, _number: u32, cmd: &Cmd) {
         if let Some(player) = self.players.get_mut(client.id()) {
-            step(player, cmd);
+            Self::step(player, cmd);
         }
     }
 }
@@ -416,7 +416,7 @@ mod tests {
         }
         assert!(f.iter().all(|(n, _)| !n.starts_with("room/") && !n.starts_with("predict/") && n != "client/src/cyg.d.ts"));
         assert!(get(&f, "src/lib.rs").contains("#[cyg::room]"));
-        assert!(!get(&f, "src/lib.rs").contains("predict_step"));
+        assert!(!get(&f, "src/lib.rs").contains("predict"));
         assert!(!get(&f, "client/src/main.ts").contains("predict"));
         let ts = get(&f, "client/src/main.ts");
         assert!(ts.contains("connectMainRoom") && ts.contains("room.state") && ts.contains("room.listen(world"), "{ts}");
@@ -435,10 +435,10 @@ mod tests {
         let f = files("my-game", Template::Predict, &path_sdk());
         let lib = get(&f, "src/lib.rs");
         // one struct is both the synced and the predicted state, one `step` is both the server's and the browser's
-        for needle in ["#[derive(Debug, Clone, PartialEq, Default, StateSync, PredictState)]", "#[sync(default = \"unreliable\")]", "#[predict_step]", "#[on_step]", "#[cyg::room(max_clients = 16)]", "PredictInput, CygInput"] {
+        for needle in ["#[derive(Debug, Clone, PartialEq, Default, StateSync, PredictState)]", "#[sync(default = \"unreliable\")]", "#[predict]", "#[on_step]", "#[cyg::room(max_clients = 16)]", "PredictInput, CygInput"] {
             assert!(lib.contains(needle), "{needle}");
         }
-        assert!(lib.contains("player.x += stick(dx)") && lib.contains("step(player, cmd)"), "a real step, run by the server too: {lib}");
+        assert!(lib.contains("player.x += stick(dx)") && lib.contains("Self::step(player, cmd)") && !lib.contains("predict_step"), "a real step, run by the server too: {lib}");
         let ts = get(&f, "client/src/main.ts");
         assert!(ts.contains(".predictWasm(me, wasm)") && ts.contains("game.predict.wasm") && ts.contains("room.input.Move("));
         // the "unacked" counter reports real unacknowledged inputs, not `pendingWorlds` (always 0 without a world)

@@ -11,6 +11,7 @@ pub mod config;
 pub mod dev;
 pub mod discover;
 pub mod dts;
+pub mod ports;
 pub mod scaffold;
 pub mod server;
 pub mod tsgen;

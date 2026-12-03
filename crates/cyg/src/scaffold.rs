@@ -73,7 +73,7 @@ pub fn files(name: &str, template: Template, sdk: &Sdk) -> Vec<(String, String)>
             if predict { " + cyg_predict_*" } else { "" },
         ),
     );
-    add(".gitignore", "/target/\nnode_modules/\ndist/\ngame.wasm\ngame.cwasm\ngame.predict.wasm\n".into());
+    add(".gitignore", "/target/\nnode_modules/\ndist/\n.cyg/\ngame.wasm\ngame.cwasm\ngame.predict.wasm\n".into());
     add(
         "cyg.toml",
         format!(
@@ -127,6 +127,12 @@ import { defineConfig } from "vite";
 // Proxy the server's routes so the page's same-origin calls (/matchmake, /ws) reach it: no env var needed.
 // Set VITE_SERVER_URL to talk to a server elsewhere instead (the client then skips the proxy).
 function webPort(): number {
+  try {
+    // `cyg dev` writes the port it really uses (it moves off a busy default) while it runs
+    const dev = JSON.parse(readFileSync(new URL("../.cyg/dev.json", import.meta.url), "utf8"));
+    process.kill(dev.pid, 0); // throws when that `cyg dev` is gone (stale file)
+    if (Number.isInteger(dev.web_port)) return dev.web_port;
+  } catch {}
   try {
     const m = /^\s*web_port\s*=\s*(\d+)/m.exec(readFileSync(new URL("../cyg.toml", import.meta.url), "utf8"));
     if (m) return Number(m[1]);

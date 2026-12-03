@@ -193,7 +193,12 @@ impl Project {
 
     /// `web_port` from `cyg.toml` (the server default is 3000).
     pub fn web_port(&self) -> u16 {
-        self.config.get("web_port").and_then(|v| v.as_integer()).map(|p| p as u16).unwrap_or(3000)
+        self.config_port("web_port").unwrap_or(crate::ports::DEFAULT_WEB_PORT)
+    }
+
+    /// A port the user wrote in `cyg.toml` (`port` or `web_port`); `None` when the key is absent.
+    pub fn config_port(&self, key: &str) -> Option<u16> {
+        self.config.get(key).and_then(|v| v.as_integer()).map(|p| p as u16)
     }
 
     /// The typed-client generation (`[cli] ts_out`): where it goes and what it covers.

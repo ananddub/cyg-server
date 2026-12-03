@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::cli::DevArgs;
 use crate::config::Project;
-use crate::{dts, server, watch};
+use crate::{dts, ports, server, watch};
 
 /// A child process that is killed when dropped.
 struct Proc {
@@ -125,14 +125,50 @@ fn rebuild(p: &Project) -> Result<PathBuf> {
     Ok(room)
 }
 
+/// The ports `cyg dev` runs the server on. A port set with a flag or in `cyg.toml` is used as is (busy: an error naming
+/// the holder); a default that is busy is replaced by the next free port, and the change is printed.
+fn resolve_ports(a: &DevArgs, p: &Project) -> Result<(ports::Chosen, ports::Chosen)> {
+    let udp = (a.port.or(p.config_port("port")).unwrap_or(ports::DEFAULT_UDP_PORT), a.port.is_some() || p.config_port("port").is_some());
+    let web = (a.web_port.unwrap_or_else(|| p.web_port()), a.web_port.is_some() || p.config_port("web_port").is_some());
+    let (udp, web) = ports::resolve(udp, web)?;
+    if let Some(n) = ports::moved_notice(true, &web) {
+        eprintln!("{n}");
+    }
+    if let Some(n) = ports::moved_notice(false, &udp) {
+        eprintln!("{n}");
+    }
+    Ok((udp, web))
+}
+
+/// `<project>/.cyg/dev.json`: the web port and pid of the running `cyg dev`, so the Vite client's proxy follows a
+/// port `cyg dev` had to move. Removed when `cyg dev` exits.
+struct DevFile(PathBuf);
+
+impl DevFile {
+    fn write(root: &Path, web_port: u16) -> Option<Self> {
+        let path = root.join(".cyg/dev.json");
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        std::fs::write(&path, format!("{{\"web_port\":{web_port},\"pid\":{}}}\n", std::process::id())).ok()?;
+        Some(Self(path))
+    }
+}
+
+impl Drop for DevFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 pub fn run(a: &DevArgs) -> Result<()> {
     let stop = stop_flag();
     let p = Project::discover(&a.dir)?;
-    let web_port = a.web_port.unwrap_or_else(|| p.web_port());
+    let (udp, web) = resolve_ports(a, &p)?;
+    let (port, web_port) = (Some(udp.port), web.port);
+    let _dev_file = DevFile::write(&p.root, web_port);
     let mut room = rebuild(&p)?;
     let bin = server::locate()?;
     eprintln!("cyg: using {}", server::describe(&bin));
-    let mut srv = spawn_server(&bin, &p, &room, a.port, web_port)?;
+    let mut srv = spawn_server(&bin, &p, &room, port, web_port)?;
 
     print!("{}", dev_banner(&p.name, web_port, p.client.as_deref()));
     println!("\n  watching {} for changes, Ctrl-C to quit\n", p.root.display());
@@ -168,7 +204,7 @@ pub fn run(a: &DevArgs) -> Result<()> {
             Ok(new_room) => {
                 room = new_room;
                 srv.stop();
-                srv = spawn_server(&bin, &p, &room, a.port, web_port)?;
+                srv = spawn_server(&bin, &p, &room, port, web_port)?;
                 eprintln!("cyg: reloaded");
             }
             Err(e) => eprintln!("cyg: build failed, keeping the running server: {e:#}"),

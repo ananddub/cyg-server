@@ -29,6 +29,14 @@ The game server serves no page of its own (`GET /` is 404; it has `/matchmake`, 
 client. `cyg new` and `cyg dev` print the same next steps (`cd client`, `npm install`, `npm run dev`, then open
 http://localhost:5173). `cyg dev` stops its `cyg-server` when `cyg` gets SIGINT or SIGTERM, so the ports are free again.
 
+**Ports.** `cyg dev` runs the server on three sockets: UDP `port` (default 8080), TCP `port + 1` (the WebSocket game
+port) and TCP `web_port` (default 3000). A port you did not choose (no `--port` / `--web-port`, no `port` / `web_port` in
+`cyg.toml`) that is busy is replaced by the next free one and `cyg dev` prints it (`cyg: web port 3000 (TCP) is busy,
+using free port 3001 instead`); the Vite proxy follows, because `cyg dev` writes the port it uses to
+`.cyg/dev.json` (git-ignored, removed on exit). A port you did choose is never changed: if it is busy `cyg dev` stops
+with the PID and command line of the process holding it (read from `/proc` on Linux, `lsof` elsewhere), the `kill`
+command, and a free port to use instead.
+
 `cyg dev` runs the `cyg-server` next to `cyg`; a `cyg` built inside the source checkout without one builds it from that
 checkout (never a stale copy left on `PATH` by an old `cargo install`), and only otherwise falls back to `PATH`. It prints
 which binary it uses and warns when that file is older than `cyg` itself. The scaffold ships `client/public/favicon.svg`

@@ -537,6 +537,9 @@ export interface InputApi {
 /** Join options (`trash_panda::room::TownOptions`): `connect…Room(url, { options })`. */
 export interface TownOptions { name?: string; look?: number; }
 
+/** The server-message schema this file was generated from. `cyg-web` reads the 64-bit fields (`bigint`) of a JSON event with it: a JS number would round them above 2^53. */
+export const SERVER_SCHEMA = "[[\"Feed\",[[\"text\",\"string\"],[\"icon\",\"string\"]]],[\"Round\",[[\"event\",\"u8\"],[\"number\",\"u16\"],[\"winner\",\"i32\"],[\"name\",\"string\"]]],[\"Out\",[[\"s\",\"i32\"],[\"place\",\"u8\"],[\"alive\",\"u8\"]]],[\"Kill\",[[\"killer\",\"string\"],[\"ks\",\"i32\"],[\"victim\",\"string\"],[\"vs\",\"i32\"],[\"weapon\",\"string\"],[\"car\",\"i32\"]]],[\"Standings\",[[\"ids\",\"vec:i32\"],[\"places\",\"vec:u8\"],[\"kills\",\"vec:u8\"]]],[\"Honk\",[[\"id\",\"i32\"]]],[\"Taunt\",[[\"s\",\"i32\"],[\"can\",\"i32\"],[\"manhole\",\"i32\"]]],[\"Shot\",[[\"s\",\"i32\"],[\"weapon\",\"u8\"],[\"ox\",\"i32\"],[\"oy\",\"i32\"],[\"oz\",\"i32\"],[\"yaw\",\"i32\"],[\"pitch\",\"i32\"]]],[\"Hit\",[[\"t\",\"u32\"]]],[\"Punch\",[[\"s\",\"i32\"]]],[\"Ko\",[[\"x\",\"f32\"],[\"z\",\"f32\"],[\"pts\",\"i32\"]]],[\"Boom\",[[\"x\",\"f32\"],[\"y\",\"f32\"],[\"z\",\"f32\"],[\"r\",\"f32\"],[\"car\",\"bool\"]]],[\"Splat\",[[\"x\",\"f32\"],[\"y\",\"f32\"],[\"z\",\"f32\"],[\"n\",\"i32\"],[\"c\",\"i32\"],[\"t\",\"f64\"],[\"s\",\"i32\"],[\"l\",\"vec:f32\"]]],[\"Crash\",[[\"x\",\"f32\"],[\"z\",\"f32\"],[\"big\",\"bool\"]]],[\"Bin\",[[\"c\",\"i32\"],[\"s\",\"i32\"],[\"b\",\"i32\"],[\"x\",\"f32\"],[\"z\",\"f32\"]]],[\"Unhide\",[[\"s\",\"i32\"],[\"c\",\"i32\"],[\"y\",\"f32\"]]],[\"Taken\",[[\"c\",\"i32\"]]],[\"Knock\",[[\"c\",\"i32\"]]],[\"Manhole\",[[\"m\",\"i32\"],[\"s\",\"i32\"],[\"e\",\"u8\"]]],[\"Gull\",[[\"s\",\"i32\"],[\"x\",\"f32\"],[\"y\",\"f32\"],[\"z\",\"f32\"]]],[\"Poop\",[[\"s\",\"i32\"],[\"x\",\"i32\"],[\"y\",\"i32\"],[\"z\",\"i32\"],[\"vx\",\"i32\"],[\"vy\",\"i32\"],[\"vz\",\"i32\"]]],[\"Shoo\",[[\"s\",\"i32\"],[\"b\",\"i32\"]]],[\"Pooped\",[[\"v\",\"i32\"],[\"b\",\"i32\"],[\"x\",\"f32\"],[\"y\",\"f32\"],[\"z\",\"f32\"],[\"h\",\"bool\"]]],[\"Garbage\",[[\"e\",\"u8\"]]]]";
+
 // ---- schema handshake: the schemas this file was generated from ----
 /** Schema parts hashed (`cyg-web` hashes the schema JSON the server sends on join the same way). */
 export type SchemaPart = "msg" | "server" | "input";
@@ -555,6 +558,16 @@ export class SchemaMismatchError extends Error {
     this.expected = expected;
     this.actual = actual;
   }
+}
+
+/** The predicted local player (`room.predict`): the same Rust step the server runs, in the browser. */
+export interface RoomPredict {
+  /** The raw `cyg-web` prediction (`view()`, `fields`, …). */
+  readonly raw: Awaited<ReturnType<Room["predictWasm"]>>;
+  /** Send command bytes (from `room.input.<Variant>(…)`) to the server and step the local prediction with them. */
+  command(bytes: Uint8Array, world?: unknown): number | undefined;
+  /** One `Move(dx, dy)` frame: sent to the server and stepped locally, the builder runs once. Throws when the input enum has no `Move`. */
+  move(dx: number, dy: number): void;
 }
 
 // ---- the room ----
@@ -576,6 +589,7 @@ export class TownRoom {
     raw.onEnum((m: ServerMsg) => { for (const fn of this.handlers.get(m.type) ?? []) fn(m); });
     // `ctx.emit` / `ctx.broadcast` send the event as named JSON (`{ type, ...fields }`); the same typed handlers get it
     raw.onAnyEvent((m: ServerMsg) => { for (const fn of this.handlers.get(m.type) ?? []) fn(m); });
+    raw.setEventSchema(SERVER_SCHEMA);
   }
   /** This player's session id. */
   get sessionId(): string { return this.#raw.sessionId; }
@@ -583,6 +597,26 @@ export class TownRoom {
   get input(): InputApi { return this.#raw.input; }
   /** Send a command built by `room.input.<Variant>(…)` to the server (`reliable` defaults to false). A predicted game hands the bytes to its prediction's `command(...)` instead, which sends them too. */
   sendInput(command: Uint8Array, reliable = false): void { this.#raw.sendInput(command, reliable); }
+  /** `room.move(dx, dy)` needs a `Move` variant in the input enum; this room has none, so calling it throws. */
+  move(_dx: number, _dy: number): void { throw new Error("room.move(dx, dy) needs a `Move` variant in the room's input enum (`ts_input`); use room.sendInput(room.input.<Variant>(...)) instead"); }
+  #pred?: RoomPredict;
+  /** The predicted local player: only after `{ predict: true }` (or `startPredict()`). `room.predict.move(dx, dy)` sends one Move frame and steps the local prediction. */
+  get predict(): RoomPredict {
+    if (!this.#pred) throw new Error("prediction is off: join with { predict: true } (or await room.startPredict())");
+    return this.#pred;
+  }
+  /** Load the prediction module the server announced when it seated us (`predict_wasm_url` in cyg.toml) and predict our own `players` entity with it. `connect(url, { predict: true })` calls this. */
+  async startPredict(): Promise<RoomPredict> {
+    if (this.#pred) return this.#pred;
+    const raw = this.#raw;
+    const me = eidOf("players", Number(raw.sessionId));
+    await this.ready(8000, () => raw.state.entity(me) !== undefined);
+    const url = raw.predictWasmUrl;
+    if (!url) throw new Error("the server announced no prediction wasm: set `predict_wasm_url` in cyg.toml (e.g. \"/game.predict.wasm\")");
+    const pred = await raw.predictWasm(me, url);
+    this.#pred = { raw: pred, command: (bytes, world) => pred.command(bytes, world), move: () => { throw new Error("room.predict.move(dx, dy) needs a `Move` variant in the room's input enum (`ts_input`); use room.predict.command(room.input.<Variant>(...)) instead"); }, };
+    return this.#pred;
+  }
   /** Typed client messages (available once `ready()` resolved). */
   get msg(): ClientMsgApi { return this.#raw.msg; }
 
@@ -730,7 +764,7 @@ export class TownRoom {
   }
 
   /** Join (or create) the room: loads cyg-web, connects, and waits for the schemas. */
-  static async connect(baseUrl: string, opts: { options?: TownOptions; room?: string; transport?: Transport; iceServers?: string[]; checkSchema?: boolean } = {}): Promise<TownRoom> {
+  static async connect(baseUrl: string, opts: { options?: TownOptions; room?: string; transport?: Transport; iceServers?: string[]; checkSchema?: boolean; predict?: boolean } = {}): Promise<TownRoom> {
     const room = await TownRoom.join(baseUrl, opts);
     try {
       await room.ready();
@@ -738,11 +772,19 @@ export class TownRoom {
       room.leave(); // do not keep a seat this client cannot use
       throw e;
     }
+    if (opts.predict) {
+      try {
+        await room.startPredict();
+      } catch (e) {
+        room.leave();
+        throw e;
+      }
+    }
     return room;
   }
 
   /** Like `connect`, without waiting for the schemas. */
-  static async join(baseUrl: string, opts: { options?: TownOptions; room?: string; transport?: Transport; iceServers?: string[]; checkSchema?: boolean } = {}): Promise<TownRoom> {
+  static async join(baseUrl: string, opts: { options?: TownOptions; room?: string; transport?: Transport; iceServers?: string[]; checkSchema?: boolean; predict?: boolean } = {}): Promise<TownRoom> {
     await initCygWeb();
     const client = new Client(baseUrl);
     // WebRTC data channels when the browser has them and the server answers, else the game WebSocket.

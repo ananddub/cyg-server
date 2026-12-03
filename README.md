@@ -74,6 +74,12 @@ import { connectMainRoom } from "./cyg.gen";   // `connect<Room>Room`, named aft
 const room = await connectMainRoom("http://localhost:3000", { options: { name: "Rocky" } });
 room.move(100, 0);   // sugar for `room.sendInput(room.input.Move(100, 0))`: one input frame (needs a `Move(dx, dy)` input variant, else it throws)
 room.sendInput(room.input.Move(100, 0));   // the low-level form: `room.input.<Variant>(..)` builds the typed `CygInput` bytes, `sendInput` sends them
+
+// prediction without wiring: set `predict_wasm_url = "/game.predict.wasm"` in cyg.toml (the matchmake response carries it
+// as `predictWasm`), then join with `predict: true`; `room.predict.move(dx, dy)` sends one Move frame AND steps the local prediction
+const me = await connectMainRoom("http://localhost:3000", { predict: true });
+me.predict.move(100, 0);   // sends room.input.Move(100, 0) and steps the prediction with it; the builder runs once
+me.predict.raw;            // the `cyg-web` Prediction (view(), fields, …); raw.predictWasm / pred.command keep working underneath
 ```
 
 The runtime that `cyg.gen.ts` wraps ships as `@cyg/client` (`sdk/client/web`; join, state sync, prediction,

@@ -37,6 +37,8 @@ struct SeatReservation {
     port: u16,
     path: String,
     seat_token: String,
+    /// URL of the prediction wasm the server announced (`predictWasm`), if any.
+    predict_wasm: Option<String>,
 }
 
 impl SeatReservation {
@@ -64,6 +66,7 @@ impl SeatReservation {
             port,
             path: get_str("wsPath"),
             seat_token: get_str("seatToken"),
+            predict_wasm: Some(get_str("predictWasm")).filter(|s| !s.is_empty()),
         })
     }
 }
@@ -158,7 +161,9 @@ impl Client {
         let ws_url = seat_url(&self.ws_base(), res.port, &res.path, &res.seat_token)
             .ok_or_else(|| JsValue::from_str("could not build seat WebSocket URL"))?;
         let rtc = self.rtc_setup(&res.seat_token);
-        Room::connect(res.room_id, ws_url, rtc).await
+        let room = Room::connect(res.room_id, ws_url, rtc).await?;
+        room.inner.borrow_mut().predict_wasm = res.predict_wasm;
+        Ok(room)
     }
 
     #[wasm_bindgen(js_name = getAvailableRooms)]
@@ -184,7 +189,7 @@ impl Client {
         let name = room_name
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "lobby".to_owned());
-        let (room_id, ws_url, _) = self.reserve_seat("joinOrCreate", &name, options_json).await?;
+        let (room_id, ws_url, _, _) = self.reserve_seat("joinOrCreate", &name, options_json).await?;
         Lobby::connect(room_id, ws_url).await
     }
 
@@ -263,7 +268,7 @@ impl Client {
         method: &str,
         name: &str,
         options_json: Option<String>,
-    ) -> Result<(String, String, String), JsValue> {
+    ) -> Result<(String, String, String, Option<String>), JsValue> {
         let path = matchmake_path(method, name)
             .ok_or_else(|| JsValue::from_str("invalid room name"))?;
         let url = format!("{}{}", self.base_url, path);
@@ -273,7 +278,7 @@ impl Client {
         let res = SeatReservation::parse(&text)?;
         let ws_url = seat_url(&self.ws_base(), res.port, &res.path, &res.seat_token)
             .ok_or_else(|| JsValue::from_str("could not build seat WebSocket URL"))?;
-        Ok((res.room_id, ws_url, res.seat_token))
+        Ok((res.room_id, ws_url, res.seat_token, res.predict_wasm))
     }
 
     async fn matchmake(
@@ -282,8 +287,10 @@ impl Client {
         name: &str,
         options_json: Option<String>,
     ) -> Result<Room, JsValue> {
-        let (room_id, ws_url, token) = self.reserve_seat(method, name, options_json).await?;
+        let (room_id, ws_url, token, predict_wasm) = self.reserve_seat(method, name, options_json).await?;
         let rtc = self.rtc_setup(&token);
-        Room::connect(room_id, ws_url, rtc).await
+        let room = Room::connect(room_id, ws_url, rtc).await?;
+        room.inner.borrow_mut().predict_wasm = predict_wasm;
+        Ok(room)
     }
 }

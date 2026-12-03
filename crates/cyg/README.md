@@ -128,7 +128,7 @@ The file contains:
 | `interface TownOptions { name?: string; … }` | `ts_options`: a struct with `#[derive(CygOptions)]` (an `Option<T>` or `#[serde(default)]` field is optional); `connectTownRoom(url, { options })` is typed by it |
 | `SERVER_SCHEMA` | the schema JSON of `ts_server`, handed to `cyg-web` (`raw.setEventSchema`) so the `i64` / `u64` fields of a server event arrive as exact `bigint`s |
 | `SCHEMA_HASHES`, `SCHEMA_HASH`, `SchemaMismatchError` | the schema JSON of `ts_client` / `ts_server` / `ts_input` (FNV-1a 64) |
-| `TownRoom` (`onMessage(tag, handler)`, `input`, `sendInput`, `move`, `msg`, `sessionId`, `ready()`, `checkSchema()`, `leave()`, `TownRoom.connect/join`), `rawRoom(room)`, `connectTownRoom`, `initCygWeb` | all of the above |
+| `TownRoom` (`onMessage(tag, handler)`, `input`, `sendInput`, `move`, `predict` / `startPredict()` (with `{ predict: true }`), `msg`, `sessionId`, `ready()`, `checkSchema()`, `leave()`, `TownRoom.connect/join`), `rawRoom(room)`, `connectTownRoom`, `initCygWeb` | all of the above |
 
 ```ts
 import { connectTownRoom } from "./net/cyg.gen.ts";
@@ -141,6 +141,15 @@ room.msg.Spectate({ target: -1 });
 const bytes = room.input.Frame(0, 100, 0, 0, 1.5, 0, 0, 1);
 room.sendInput(bytes);   // low-level: send any built command
 room.move(100, 0);       // one frame, same as room.sendInput(room.input.Move(100, 0)); needs a `Move(dx, dy)` variant
+
+// prediction: `predict_wasm_url = "/game.predict.wasm"` in cyg.toml is announced to every client on join (`predictWasm`
+// in the matchmake response, `room.predictWasmUrl` on the raw room); `{ predict: true }` fetches it and predicts our own entity
+// (first `ts_entities` kind, id `eidOf(kind, sessionId)`) with it. `cyg new --template predict` is set up this way.
+const predicted = await connectTownRoom("http://localhost:3000", { predict: true });
+predicted.predict.move(100, 0);   // sends the Move frame and steps the prediction; the input builder runs once
+predicted.predict.command(predicted.input.Frame(0, 100, 0, 0, 1.5, 0, 0, 1));   // any other command, same two effects
+predicted.predict.raw.view(0.016, 8);   // the raw prediction; `rawRoom(room).predictWasm` / `pred.command` stay available
+// without `predict: true`: `await room.startPredict()` does the same later; room.predict throws until then
 ```
 
 **Typed state.** `GameState` is a `Map` per kind plus the singletons; `StateHooks` types the callbacks per kind, and

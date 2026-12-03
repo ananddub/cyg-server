@@ -114,6 +114,8 @@ pub struct MatchmakeState {
     /// `0` if the server did not say.
     pub udp_port: u16,
     udp_secret: Option<UdpSecret>,
+    /// Where the browser fetches the prediction module (`predictWasm` in the seat reservation).
+    predict_wasm: Option<Arc<str>>,
     lobby_tx: broadcast::Sender<(u64, RoomEvent)>,
     lobby_log: Arc<Mutex<LobbyLog>>,
     create_limit: Arc<Mutex<CreateLimiter>>,
@@ -160,6 +162,7 @@ impl MatchmakeState {
                 DEFAULT_CREATE_BURST,
             ))),
             address_limit: Arc::default(),
+            predict_wasm: None,
             telemetry: None,
             room_types: Arc::default(),
             auth: Arc::default(),
@@ -171,6 +174,12 @@ impl MatchmakeState {
     /// Per-type settings (`[rooms.<type>]`): capacity, filters, order, defaults.
     pub fn with_room_types(mut self, types: BTreeMap<String, RoomVariantDef>) -> Self {
         self.room_types = Arc::new(types);
+        self
+    }
+
+    /// URL of the prediction module, handed to every client in its seat reservation.
+    pub fn with_predict_wasm(mut self, url: Option<String>) -> Self {
+        self.predict_wasm = url.map(Arc::from);
         self
     }
 
@@ -241,6 +250,9 @@ struct SeatReservation {
     /// For encrypted UDP; only worth anything if it travelled over HTTPS.
     #[serde(skip_serializing_if = "Option::is_none")]
     udp_credential: Option<String>,
+    /// URL of the prediction wasm, when the server was configured with one (`predict_wasm_url`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    predict_wasm: Option<String>,
     expires_ms: u64,
 }
 
@@ -425,6 +437,7 @@ impl MatchmakeState {
             reserved: true,
             seat_token: ticket.token.to_string(),
             udp_credential: self.udp_secret.and_then(|s| s.issue(&ticket.token)),
+            predict_wasm: self.predict_wasm.as_deref().map(str::to_owned),
             expires_ms: ticket.expires_ms,
         })
     }

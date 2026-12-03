@@ -312,3 +312,18 @@ async fn a_reservation_names_the_udp_port() {
     assert_eq!(seat["wsPort"], 8081);
     assert_eq!(seat["udpPort"], 8080);
 }
+
+#[tokio::test]
+async fn a_reservation_carries_the_predict_wasm_url_only_when_configured() {
+    let rooms = Arc::new(RoomRegistry::new(4));
+    let addr = serve(MatchmakeState::new(rooms.clone(), 4, 8081)).await;
+    let (_, body) = post(addr, "/matchmake/joinOrCreate/arena", "", "").await;
+    let seat: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(seat.get("predictWasm").is_none(), "{body}");
+
+    let addr = serve(MatchmakeState::new(rooms, 4, 8081).with_predict_wasm(Some("/game.predict.wasm".into()))).await;
+    let (status, body) = post(addr, "/matchmake/joinOrCreate/arena", "", "").await;
+    assert_eq!(status, 200, "{body}");
+    let seat: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(seat["predictWasm"], "/game.predict.wasm");
+}

@@ -303,7 +303,7 @@ pub fn render(spec: &Spec, defs: &Defs) -> Result<String> {
     }
     let hashes = render_hashes(spec, defs, &mut o)?;
     render_room(
-        &RoomParts { server: server_tags, state: !spec.entities.is_empty() || !spec.singletons.is_empty(), client_first: client_tags.as_deref(), input_first: input_first.as_deref(), input_move: input_move.is_some(), client: spec.client.is_some(), input: spec.input.is_some(), options: options_ty.as_deref(), options_required, hashes },
+        &RoomParts { server: server_tags, state: !spec.entities.is_empty() || !spec.singletons.is_empty(), client_first: client_tags.as_deref(), input_first: input_first.as_deref(), input_move: input_move.is_some(), predict_kind: if spec.input.is_some() { spec.entities.first().map(|(k, _)| k.as_str()) } else { None }, client: spec.client.is_some(), input: spec.input.is_some(), options: options_ty.as_deref(), options_required, hashes },
         spec,
         &mut o,
     );
@@ -444,6 +444,8 @@ struct RoomParts<'a> {
     input_first: Option<&'a str>,
     /// The input enum has a `Move(dx, dy)` variant: `room.move(dx, dy)` sends it.
     input_move: bool,
+    /// Entity kind of the local player (the first `ts_entities` kind) when `room.predict` is generated.
+    predict_kind: Option<&'a str>,
     client: bool,
     input: bool,
     /// Name of the join options interface.
@@ -463,12 +465,21 @@ fn render_room(r: &RoomParts, spec: &Spec, o: &mut String) {
     if let Some(v) = r.client_first {
         ready.push_str(&format!(" && !!raw.msg?.{v}"));
     }
+    let start_predict = if r.predict_kind.is_some() {
+        "    if (opts.predict) {\n      try {\n        await room.startPredict();\n      } catch (e) {\n        room.leave();\n        throw e;\n      }\n    }\n"
+    } else {
+        ""
+    };
     let (opt_ty, opt_mark, opts_default) = match (r.options, r.options_required) {
         (Some(n), true) => (n.to_string(), "", ""),
         (Some(n), false) => (n.to_string(), "?", " = {}"),
         (None, _) => ("unknown".to_string(), "?", " = {}"),
     };
-    let join_opts = format!("{{ options{opt_mark}: {opt_ty}; room?: string; transport?: Transport; iceServers?: string[]; checkSchema?: boolean }}");
+    let predict_opt = if r.predict_kind.is_some() { "; predict?: boolean" } else { "" };
+    let join_opts = format!("{{ options{opt_mark}: {opt_ty}; room?: string; transport?: Transport; iceServers?: string[]; checkSchema?: boolean{predict_opt} }}");
+    if r.predict_kind.is_some() {
+        o.push_str("\n/** The predicted local player (`room.predict`): the same Rust step the server runs, in the browser. */\nexport interface RoomPredict {\n  /** The raw `cyg-web` prediction (`view()`, `fields`, …). */\n  readonly raw: Awaited<ReturnType<Room[\"predictWasm\"]>>;\n  /** Send command bytes (from `room.input.<Variant>(…)`) to the server and step the local prediction with them. */\n  command(bytes: Uint8Array, world?: unknown): number | undefined;\n  /** One `Move(dx, dy)` frame: sent to the server and stepped locally, the builder runs once. Throws when the input enum has no `Move`. */\n  move(dx: number, dy: number): void;\n}\n");
+    }
     o.push_str(&format!(
         "\n// ---- the room ----\n/** The wrapped `cyg-web` room, for the engine's own netcode layer (interpolation, prediction, state decoding). Game code uses the typed `{class}` instead. @internal */\nexport function rawRoom(room: {class}): Room {{\n  return RAWS.get(room)!;\n}}\nconst RAWS = new WeakMap<object, Room>();\n\n/** A joined `{default_room}` room with the schemas of its Rust types: typed input, messages and server messages. The raw `cyg-web` room stays inside (see `rawRoom`). */\nexport class {class} {{\n  readonly #raw: Room;\n  #check = true;\n"
     ));
@@ -488,6 +499,14 @@ fn render_room(r: &RoomParts, spec: &Spec, o: &mut String) {
             o.push_str("  /** `room.move(dx, dy)` needs a `Move` variant in the input enum; this room has none, so calling it throws. */\n  move(_dx: number, _dy: number): void { throw new Error(\"room.move(dx, dy) needs a `Move` variant in the room's input enum (`ts_input`); use room.sendInput(room.input.<Variant>(...)) instead\"); }\n");
         }
     }
+    if let Some(kind) = r.predict_kind {
+        let mv = if r.input_move {
+            "move: (dx, dy) => { pred.command(raw.input.Move(dx, dy), undefined); },"
+        } else {
+            "move: () => { throw new Error(\"room.predict.move(dx, dy) needs a `Move` variant in the room's input enum (`ts_input`); use room.predict.command(room.input.<Variant>(...)) instead\"); },"
+        };
+        o.push_str(&format!("  #pred?: RoomPredict;\n  /** The predicted local player: only after `{{ predict: true }}` (or `startPredict()`). `room.predict.move(dx, dy)` sends one Move frame and steps the local prediction. */\n  get predict(): RoomPredict {{\n    if (!this.#pred) throw new Error(\"prediction is off: join with {{ predict: true }} (or await room.startPredict())\");\n    return this.#pred;\n  }}\n  /** Load the prediction module the server announced when it seated us (`predict_wasm_url` in cyg.toml) and predict our own `{kind}` entity with it. `connect(url, {{ predict: true }})` calls this. */\n  async startPredict(): Promise<RoomPredict> {{\n    if (this.#pred) return this.#pred;\n    const raw = this.#raw;\n    const me = eidOf({kind:?}, Number(raw.sessionId));\n    await this.ready(8000, () => raw.state.entity(me) !== undefined);\n    const url = raw.predictWasmUrl;\n    if (!url) throw new Error(\"the server announced no prediction wasm: set `predict_wasm_url` in cyg.toml (e.g. \\\"/game.predict.wasm\\\")\");\n    const pred = await raw.predictWasm(me, url);\n    this.#pred = {{ raw: pred, command: (bytes, world) => pred.command(bytes, world), {mv} }};\n    return this.#pred;\n  }}\n"));
+    }
     if r.client {
         o.push_str("  /** Typed client messages (available once `ready()` resolved). */\n  get msg(): ClientMsgApi { return this.#raw.msg; }\n");
     }
@@ -506,7 +525,7 @@ fn render_room(r: &RoomParts, spec: &Spec, o: &mut String) {
         );
     }
     o.push_str(&format!(
-        "  /** Resolves once the room's typed schemas arrived (and `also()`, e.g. our own player in the state). Rejects with a `SchemaMismatchError` when a stale `cyg.gen.ts` meets a newer server. */\n  async ready(timeoutMs = 8000, also: () => boolean = () => true): Promise<void> {{\n    const raw = this.#raw;\n    const deadline = Date.now() + timeoutMs;\n    while (!({ready}) || !also()) {{\n      this.checkSchema();\n      if (Date.now() > deadline) throw new Error(\"the room never sent its schemas\");\n      await new Promise((r) => setTimeout(r, 15));\n    }}\n    this.checkSchema();\n  }}\n\n  /** Join (or create) the room: loads cyg-web, connects, and waits for the schemas. */\n  static async connect(baseUrl: string, opts: {join_opts}{opts_default}): Promise<{class}> {{\n    const room = await {class}.join(baseUrl, opts);\n    try {{\n      await room.ready();\n    }} catch (e) {{\n      room.leave(); // do not keep a seat this client cannot use\n      throw e;\n    }}\n    return room;\n  }}\n\n  /** Like `connect`, without waiting for the schemas. */\n  static async join(baseUrl: string, opts: {join_opts}{opts_default}): Promise<{class}> {{\n    await initCygWeb();\n    const client = new Client(baseUrl);\n    // WebRTC data channels when the browser has them and the server answers, else the game WebSocket.\n    client.setTransport(opts.transport ?? \"auto\");\n    if (opts.iceServers?.length) client.setIceServers(opts.iceServers);\n    const room = new {class}(await client.joinOrCreate(opts.room ?? {default_room:?}, JSON.stringify(opts.options ?? {{}})));\n    room.#check = opts.checkSchema ?? true;\n    return room;\n  }}\n}}\n\n/** `{class}.connect`. */\nexport const connect{class} = {class}.connect;\n"
+        "  /** Resolves once the room's typed schemas arrived (and `also()`, e.g. our own player in the state). Rejects with a `SchemaMismatchError` when a stale `cyg.gen.ts` meets a newer server. */\n  async ready(timeoutMs = 8000, also: () => boolean = () => true): Promise<void> {{\n    const raw = this.#raw;\n    const deadline = Date.now() + timeoutMs;\n    while (!({ready}) || !also()) {{\n      this.checkSchema();\n      if (Date.now() > deadline) throw new Error(\"the room never sent its schemas\");\n      await new Promise((r) => setTimeout(r, 15));\n    }}\n    this.checkSchema();\n  }}\n\n  /** Join (or create) the room: loads cyg-web, connects, and waits for the schemas. */\n  static async connect(baseUrl: string, opts: {join_opts}{opts_default}): Promise<{class}> {{\n    const room = await {class}.join(baseUrl, opts);\n    try {{\n      await room.ready();\n    }} catch (e) {{\n      room.leave(); // do not keep a seat this client cannot use\n      throw e;\n    }}\n{start_predict}    return room;\n  }}\n\n  /** Like `connect`, without waiting for the schemas. */\n  static async join(baseUrl: string, opts: {join_opts}{opts_default}): Promise<{class}> {{\n    await initCygWeb();\n    const client = new Client(baseUrl);\n    // WebRTC data channels when the browser has them and the server answers, else the game WebSocket.\n    client.setTransport(opts.transport ?? \"auto\");\n    if (opts.iceServers?.length) client.setIceServers(opts.iceServers);\n    const room = new {class}(await client.joinOrCreate(opts.room ?? {default_room:?}, JSON.stringify(opts.options ?? {{}})));\n    room.#check = opts.checkSchema ?? true;\n    return room;\n  }}\n}}\n\n/** `{class}.connect`. */\nexport const connect{class} = {class}.connect;\n"
     ));
 }
 
@@ -730,6 +749,12 @@ mod tests {
         assert!(t.contains("!!raw.input?.Frame && !!raw.msg?.Honk"));
         assert!(t.contains("sendInput(command: Uint8Array, reliable = false): void { this.#raw.sendInput(command, reliable); }"), "room.sendInput sends what room.input.X builds");
         assert!(t.contains("move(_dx: number, _dy: number): void { throw new Error("), "no Move variant: room.move fails loudly, never a silent no-op");
+        assert!(t.contains("export interface RoomPredict {"), "{t}");
+        assert!(t.contains("predict?: boolean }"), "join option");
+        assert!(t.contains("if (opts.predict) {\n      try {\n        await room.startPredict();"), "predict: true wires it on connect");
+        assert!(t.contains("raw.predictWasmUrl"), "the wasm url comes from the join response");
+        assert!(t.contains("eidOf(\"players\", Number(raw.sessionId))"), "our own entity");
+        assert!(t.contains("move: () => { throw new Error(\"room.predict.move(dx, dy) needs a `Move` variant"), "no Move: predict.move fails loudly");
         assert!(t.contains("if (this.#filled.has(entity)) fn(entity[field], entity[field]);"), "listen reports the current value on subscribe");
         assert!(t.contains("onMessage<T extends ServerMsgTag>"));
         assert!(t.contains("raw.onAnyEvent((m: ServerMsg)"), "ctx.emit / ctx.broadcast JSON events reach the typed handlers");
@@ -751,6 +776,8 @@ mod tests {
         assert!(t.contains("move(dx: number, dy: number): void { this.sendInput(this.#raw.input.Move(dx, dy)); }"), "{t}");
         assert_eq!(t.matches("this.#raw.input.Move(").count(), 1, "one builder call per move");
         assert!(!t.contains("move(_dx"));
+        assert!(t.contains("move: (dx, dy) => { pred.command(raw.input.Move(dx, dy), undefined); },"), "predict.move: send and step in one call");
+        assert_eq!(t.matches("raw.input.Move(").count(), 2, "one builder call each in room.move and room.predict.move");
         // a Move with the wrong arity is a generation error
         set(&mut d, "g::Cmd", r#"export type Cmd = { type: "Move"; dx: number };"#);
         assert!(render(&spec(), &d).is_err());

@@ -111,6 +111,9 @@ pub struct GameConfig {
     /// Path to compiled WASM game module.
     #[default(PathBuf::from("game.wasm"))]
     pub wasm_module: PathBuf,
+    /// URL the browser fetches the prediction module from (e.g. `"/game.predict.wasm"`). The matchmake
+    /// response carries it as `predictWasm`, so the client needs no hard-coded path.
+    pub predict_wasm_url: Option<String>,
     /// Use Wasmtime pooling allocator for bounded memory reuse.
     #[default = true]
     pub wasm_pooling: bool,

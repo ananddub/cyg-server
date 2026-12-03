@@ -32,6 +32,8 @@ pub(crate) struct RoomInner {
     pub send_scratch: Vec<u8>,
     pub room_id: String,
     pub session_id: String,
+    /// Where the server said the prediction wasm lives (the seat reservation's `predictWasm`).
+    pub predict_wasm: Option<String>,
     pub target_ws_url: String,
     pub core: ClientState,
     pub ws: Option<Link>,
@@ -121,7 +123,7 @@ fn stub_imports(module: &js_sys::WebAssembly::Module) -> js_sys::Object {
 
 #[wasm_bindgen]
 pub struct Room {
-    inner: Rc<RefCell<RoomInner>>,
+    pub(crate) inner: Rc<RefCell<RoomInner>>,
 }
 
 /// FNV-1a 64 of `bytes` as 16 lowercase hex digits (the `cyg` CLI hashes the same schema texts).
@@ -144,6 +146,12 @@ impl Room {
     #[wasm_bindgen(getter, js_name = roomId)]
     pub fn room_id(&self) -> String {
         self.inner.borrow().room_id.clone()
+    }
+
+    /// URL of the prediction wasm the server announced when it seated us, if it announced one.
+    #[wasm_bindgen(getter, js_name = predictWasmUrl)]
+    pub fn predict_wasm_url(&self) -> Option<String> {
+        self.inner.borrow().predict_wasm.clone()
     }
 
     #[wasm_bindgen(getter, js_name = sessionId)]
@@ -843,6 +851,7 @@ impl Room {
             send_scratch: Vec::new(),
             room_id,
             session_id: String::new(),
+            predict_wasm: None,
             target_ws_url: ws_url,
             core,
             ws: None,

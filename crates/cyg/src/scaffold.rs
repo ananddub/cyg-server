@@ -56,6 +56,8 @@ fn relative(from: &Path, to: &Path) -> PathBuf {
 /// Every file of the project as `(relative path, contents)`.
 pub fn files(name: &str, template: Template, sdk: &Sdk) -> Vec<(String, String)> {
     let predict = template == Template::Predict;
+    // the matchmake response carries it (`predictWasm`) so `connect…Room(url, { predict: true })` needs no path
+    let predict_url = if predict { "# where the browser fetches the prediction module from (announced to clients on join)\npredict_wasm_url = \"/game.predict.wasm\"\n" } else { "" };
     let mut v: Vec<(String, String)> = Vec::new();
     let mut add = |p: &str, c: String| v.push((p.to_string(), c));
 
@@ -78,7 +80,7 @@ pub fn files(name: &str, template: Template, sdk: &Sdk) -> Vec<(String, String)>
         "cyg.toml",
         format!(
             "# Server config for `cyg dev` / `cyg build`; cyg-server reads this file by default.\n\
-             name = \"{name}\"\nwasm_module = \"game.wasm\"\ntick_rate = 30\npatch_rate = 30\nmax_clients = 16\n\n\
+             name = \"{name}\"\nwasm_module = \"game.wasm\"\n{predict_url}tick_rate = 30\npatch_rate = 30\nmax_clients = 16\n\n\
              [rooms.main]\nmax_clients = 16\ntick_rate = 30\n\n\
              [client]\n# true: tree-shake the predict exports into a minimal game.predict.wasm for the browser\nslice = {predict}\n\n\
              [cli]\n# `cyg dev` / `cyg build` regenerate the typed client from your Rust types: `room.state`, `room.onAdd(..)`,\n\
@@ -184,7 +186,9 @@ const SCALE = 20; // px per metre
 const STEP_MS = 1000 / 30; // the server's tick
 
 const base = import.meta.env.VITE_SERVER_URL || `${location.protocol}//${location.host}`;
-const room = await connectMainRoom(base);
+// `predict: true`: the server announced game.predict.wasm (`predict_wasm_url` in cyg.toml); the SDK loads it and
+// predicts our own player with it, nothing to wire by hand
+const room = await connectMainRoom(base, { predict: true });
 const raw = rawRoom(room);
 const me = eidOf("players", Number(room.sessionId));
 await room.ready(8000, () => raw.state.entity(me) !== undefined);
@@ -192,8 +196,7 @@ await room.ready(8000, () => raw.state.entity(me) !== undefined);
 // Other players are drawn a little in the past, between the server's patches.
 raw.interpolate({ x: true, z: true }, { delay: 100 });
 // The wasm names its own fields (`x`, `z`) and facings: nothing to list here.
-const wasm = new Uint8Array(await (await fetch(`${import.meta.env.BASE_URL}game.predict.wasm`)).arrayBuffer());
-const prediction = await raw.predictWasm(me, wasm);
+const prediction = room.predict.raw;
 
 const keys = new Set<string>();
 addEventListener("keydown", (e) => keys.add(e.key.toLowerCase()));
@@ -220,7 +223,7 @@ function frame(now: number) {
   for (; acc >= STEP_MS; acc -= STEP_MS) {
     const dx = axis(["a", "arrowleft"], ["d", "arrowright"]);
     const dz = axis(["w", "arrowup"], ["s", "arrowdown"]);
-    if (dx || dz) prediction.command(room.input.Move(dx, dz), undefined);
+    if (dx || dz) room.predict.move(dx, dz);
   }
   g.fillStyle = "#111";
   g.fillRect(0, 0, canvas.width, canvas.height);
@@ -456,11 +459,12 @@ mod tests {
         }
         assert!(lib.contains("player.x += stick(dx)") && lib.contains("Self::step(player, cmd)") && !lib.contains("predict_step"), "a real step, run by the server too: {lib}");
         let ts = get(&f, "client/src/main.ts");
-        assert!(ts.contains(".predictWasm(me, wasm)") && ts.contains("game.predict.wasm") && ts.contains("room.input.Move("));
+        assert!(ts.contains("{ predict: true }") && ts.contains("room.predict.move(dx, dz)") && ts.contains("game.predict.wasm") && !ts.contains("predictWasm(me"));
         // the "unacked" counter reports real unacknowledged inputs, not `pendingWorlds` (always 0 without a world)
         assert!(ts.contains("raw.pendingCommands") && ts.contains("raw.lastCommandAck") && !ts.contains("prediction.pendingWorlds"), "{ts}");
         let cfg: toml::Value = toml::from_str(get(&f, "cyg.toml")).unwrap();
         assert_eq!(cfg["client"]["slice"].as_bool(), Some(true));
+        assert_eq!(cfg["predict_wasm_url"].as_str(), Some("/game.predict.wasm"), "announced to clients on join");
         assert_eq!(cfg["cli"]["ts_out"].as_str(), Some("client/src/cyg.gen.ts"));
         assert_eq!(cfg["cli"]["ts_web"].as_str(), Some("./vendor/cyg-web/cyg_web.js"));
         assert!(cfg["cli"].get("ts_input").is_none() && cfg["cli"].get("ts_entities").is_none(), "discovered from src/lib.rs");

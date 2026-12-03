@@ -243,6 +243,7 @@ impl GameHost {
             )
             .with_address_limits(cfg.limits)
             .with_udp_secret(self.udp_secret)
+            .with_predict_wasm(cfg.predict_wasm_url.clone())
             .with_telemetry(self.telemetry.clone())
             .with_room_types(room_types)
             .with_auth(cfg.auth.clone())

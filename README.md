@@ -22,6 +22,7 @@ cd client && npm install && npm run dev
 `npm run dev` proxies `/matchmake` and `/ws` to the server `cyg dev` prints (`web_port` in `cyg.toml`, default 3000),
 so no env var is needed. Set `VITE_SERVER_URL` only to point the client at a different server.
 If `web_port` (3000) or the UDP `port` (8080) is busy, `cyg dev` picks the next free port and prints it; a port you set with a flag or in `cyg.toml` that is busy fails with the PID and command holding it.
+The Rust blocks in this file and in `crates/cyg/README.md` are compiled by `cargo test --doc -p engine-sdk`, so they cannot drift from the API.
 `scripts/check-templates.sh` (`just check-templates`, run in CI) scaffolds every `cyg new` template into a temp dir and `cyg build`s it, failing when one breaks.
 `cyg doctor` prints which `cyg` and `cyg-server` run (path, version, whether they match), the Rust toolchain, Node, the ports `cyg dev` would use and stale generated files, and exits non-zero on a real problem.
 `cyg dev` / `cyg build` warn when `cyg.gen.ts` or `game.predict.wasm` is older than the Rust sources they come from.
@@ -391,13 +392,17 @@ Write authoritative Core WASM rooms (`wasm32-unknown-unknown`) with Colyseus-sty
 
 ```rust
 use engine_sdk::{
-    self as cyg, AutoSync, Client, CygInput, CygMessage, JoinOptions, Private,
-    RoomContext, StateSync, StateView,
+    self as cyg, AutoSync, Client, CygInput, CygMessage, CygOptions, Deserialize, MapTracker,
+    Private, RoomContext, StateSync, StateView,
 };
+
+#[derive(Default, Deserialize, CygOptions)]
+#[serde(crate = "engine_sdk::serde")]
+struct JoinOpts { #[serde(default)] name: String }
 
 // `default = "unreliable"` makes every field unreliable unless marked `#[sync(reliable)]`
 // (omit it and fields are reliable unless marked `#[sync(unreliable)]`): mark the minority.
-#[derive(StateSync, Default)]
+#[derive(StateSync, Default, Clone, PartialEq)]
 #[sync(default = "unreliable")]
 struct Player {
     x: f32,
@@ -430,7 +435,7 @@ enum ClientMsg {
 #[derive(AutoSync, Default)]
 struct ArenaRoom {
     #[sync]
-    players: std::collections::HashMap<i32, Player>,
+    players: MapTracker<Player>,
     #[view]
     view: StateView,
 }
@@ -447,9 +452,9 @@ impl ArenaRoom {
     }
 
     #[on_join]
-    fn joined(&mut self, client: Client, options: JoinOptions) {
-        let mut p = Player { hp: 100, name: options.get("name").unwrap_or_default(), ..Default::default() };
-        p.secret_hand.set(client.id(), 7);
+    fn joined(&mut self, client: Client, options: JoinOpts) {
+        let mut p = Player { hp: 100, name: options.name, ..Default::default() };
+        p.secret_hand = Private::new(client, 7);
         self.view.allow(client, client.id());
         self.players.insert(client.id(), p);
     }
@@ -469,7 +474,7 @@ impl ArenaRoom {
     #[on_step]
     fn step(&mut self, ctx: &RoomContext, client: Client, seq: u32, input: &PlayerInput) {
         let PlayerInput::Move { dx, .. } = *input else { return };
-        if let Some(p) = self.players.get_mut(&client.id()) {
+        if let Some(p) = self.players.get_mut(client.id()) {
             p.x += dx;
             ctx.emit(&ServerEvent::Moved { id: client.id(), x: p.x });
         }
@@ -855,6 +860,12 @@ Also: `create`, `join`, `joinById`, `getAvailableRooms`, `consumeSeatReservation
 - **Shared Rust Simulation (`cyg-shared-engine`):** Write `SimStep` / `Body2D` / `Body3D` / `FixedTimestep` / `reconcile` once in Rust for both `engine-sdk` servers and native/WASM clients, and optionally export a browser-ready prediction step. Typed form (recommended):
 
   ```rust
+  use cyg_shared_engine::{PredictInput, PredictState};
+  use engine_sdk::{self as cyg, AutoSync, Client, CygInput};
+
+  #[derive(Default, AutoSync)]
+  struct MainRoom {}
+
   #[derive(Default, PredictState)]          // scalars: f32, f64, ints, bool (each rides one f32 slot)
   struct Hero { x: f32, y: f32, #[predict(angle)] yaw: f32 }
   // The module exports its own field names (`cyg_fields`) and facings (`cyg_angles`), so JS needs no list:
@@ -881,14 +892,27 @@ Also: `create`, `join`, `joinById`, `getAvailableRooms`, `consumeSeatReservation
 - **World-aware prediction.** A step may take a third parameter, a read-only `&World` the client freezes with each input (server time, a start gate, cars, pickups). It is never sent; every rollback replays the command with the same bytes:
 
   ```rust
+  use cyg_shared_engine::{PredictInput, PredictState, PredictWorld};
+  use engine_sdk::{self as cyg, AutoSync, Client, CygInput};
+
+  #[derive(Default, PredictState)]
+  struct Hero { x: f32 }
+  #[derive(PredictInput, CygInput)]
+  enum Input { Move { dx: f32 } }
+  #[derive(Default, AutoSync)]
+  struct MainRoom {}
+
   #[derive(Default, PredictWorld)]
   struct World { server_time: f64, go_at: f64, #[predict_world(max = 16)] cars: Vec<Car> } // Vec<T>: u16 count + elements
   #[derive(Default, PredictWorld)]
   struct Car { id: u32, x: f32, vx: f32 }
 
-  // inside the room impl, next to the two-argument form:
-  #[predict]
-  fn step(hero: &mut Hero, input: &Input, world: &World) { /* two-argument steps are unchanged */ }
+  // inside the room impl (a room has ONE `#[predict]`; this three-argument form replaces the two-argument one):
+  #[cyg::room(max_clients = 16)]
+  impl MainRoom {
+      #[predict]
+      fn step(hero: &mut Hero, input: &Input, world: &World) { /* two-argument steps are unchanged */ }
+  }
   ```
 
   ```js

@@ -85,6 +85,11 @@ i.e. within noise: about 0.7 s of the trash-panda rebuild is the generator, the 
 any broken step names the template and exits 1. `NO_CLIENT=1` skips the client bundle (no Node or network needed),
 `CYG=<path>` uses that binary, `TEMPLATES="predict"` limits the list.
 
+**The Rust examples are tested.** Every ```` ```rust ```` block in the repository `README.md` and in this file is compiled
+(and run) against the current API as a doctest of `engine-sdk` (`crates/engine-sdk/src/lib.rs`, `#[cfg(doctest)]`):
+`cargo test --doc -p engine-sdk`. Write a block that is complete (its `use` lines included); a block that no longer
+compiles fails the test. Use another fence (`text`, `toml`, `ts`) for anything that is not meant to compile.
+
 A project is a directory with a `cyg.toml` (the server config plus an optional `[cli]` table) and, by convention,
 `room/` (or one root crate: **one crate, one `game.wasm`**), an optional `predict/` and an optional `client/`.
 
@@ -151,7 +156,10 @@ a `SchemaMismatchError` ("Schema mismatch — run cyg build …") instead of sil
 `predictWasm` use `rawRoom(room)`.
 
 ```rust
+use engine_sdk::{CygOptions, Deserialize};
+
 #[derive(Default, Deserialize, CygOptions)]
+#[serde(crate = "engine_sdk::serde")]
 pub struct TownOptions { #[serde(default)] pub name: String, pub look: Option<u32> }   // → { name?: string; look?: number }
 ```
 

@@ -71,3 +71,13 @@ mod wire_migration_tests;
 /// (`on_input`); room code never sees it.
 #[doc(hidden)]
 pub const UNNUMBERED: u32 = u32::MAX;
+
+/// The Rust examples in the READMEs, compiled (and run as doctests) against the current API: `cargo test --doc -p engine-sdk`.
+/// A README example that no longer compiles fails here.
+#[cfg(doctest)]
+mod readme_examples {
+    #[doc = include_str!("../../../README.md")]
+    struct RootReadme;
+    #[doc = include_str!("../../cyg/README.md")]
+    struct CygReadme;
+}

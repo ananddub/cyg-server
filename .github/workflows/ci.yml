@@ -35,3 +35,17 @@ jobs:
         run: cargo machete
       - name: cargo deny
         run: cargo deny check bans
+
+  templates:
+    # every `cyg new` template must scaffold and `cyg build` (scripts/check-templates.sh)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show
+      - name: Install clang + mold (linker from .cargo/config.toml)
+        run: sudo apt-get update && sudo apt-get install -y clang mold
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: cyg new + cyg build for every template
+        run: scripts/check-templates.sh

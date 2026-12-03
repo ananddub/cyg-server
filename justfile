@@ -19,6 +19,10 @@ test-bugs:
 check:
     cargo check --workspace --all-targets
 
+# Scaffold every `cyg new` template into a temp dir and `cyg build` it (NO_CLIENT=1 skips the client bundle)
+check-templates:
+    scripts/check-templates.sh
+
 # Run clippy lints
 clippy:
     cargo clippy --workspace --all-targets

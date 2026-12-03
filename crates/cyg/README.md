@@ -79,6 +79,12 @@ after adding one item to `src/lib.rs`): `cyg new` basic 0.5 s, predict 0.6 s, `e
 i.e. within noise: about 0.7 s of the trash-panda rebuild is the generator, the other ~4.9 s is the release wasm build
 (`cargo build --release --target wasm32-unknown-unknown`), which `cyg` leaves at the release profile on purpose.
 
+**Templates stay buildable.** `scripts/check-templates.sh` (`just check-templates`, and the `templates` job in CI) builds
+`cyg`, runs `cyg new` for `basic` and `predict` into a temp dir, runs `cyg build` in each and checks the outputs
+(`dist/game.wasm`, `dist/cyg.toml`, `client/src/cyg.gen.ts`, `dist/game.predict.wasm` for predict, `dist/client/index.html`);
+any broken step names the template and exits 1. `NO_CLIENT=1` skips the client bundle (no Node or network needed),
+`CYG=<path>` uses that binary, `TEMPLATES="predict"` limits the list.
+
 A project is a directory with a `cyg.toml` (the server config plus an optional `[cli]` table) and, by convention,
 `room/` (or one root crate: **one crate, one `game.wasm`**), an optional `predict/` and an optional `client/`.
 

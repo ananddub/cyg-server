@@ -38,12 +38,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    fn proto(self) -> Proto {
-        match self {
-            Kind::Web => Proto::Tcp,
-            Kind::Udp => Proto::Udp,
-        }
-    }
     fn label(self) -> &'static str {
         match self {
             Kind::Web => "web port (HTTP/WebSocket matchmaking)",

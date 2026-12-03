@@ -5812,24 +5812,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "trash-panda"
-version = "0.1.0"
-dependencies = [
- "bolero",
- "cyg-client",
- "cyg-shared-engine",
- "dhat",
- "engine-config",
- "engine-sdk",
- "engine-wasm",
- "proptest",
- "serde",
- "serde_json",
- "smallvec",
- "smol_str 0.3.7",
-]
-
-[[package]]
 name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

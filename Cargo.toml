@@ -28,7 +28,6 @@ members = [
     "crates/cyg-macro-support",
     "crates/cyg-loadtest",
     "crates/cyg-bench",
-    "examples/trash-panda",
 ]
 
 [workspace.package]

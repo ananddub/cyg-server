@@ -14,6 +14,7 @@ pub mod dts;
 pub mod ports;
 pub mod scaffold;
 pub mod server;
+pub mod stale;
 pub mod tsgen;
 pub mod wasm;
 pub mod watch;

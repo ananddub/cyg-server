@@ -165,7 +165,15 @@ pub fn run(a: &DevArgs) -> Result<()> {
     let (udp, web) = resolve_ports(a, &p)?;
     let (port, web_port) = (Some(udp.port), web.port);
     let _dev_file = DevFile::write(&p.root, web_port);
-    let mut room = rebuild(&p)?;
+    crate::stale::warn(&p, true);
+    let mut room = match rebuild(&p) {
+        Ok(r) => r,
+        Err(e) => {
+            crate::stale::warn(&p, false);
+            return Err(e);
+        }
+    };
+    crate::stale::warn(&p, false);
     let bin = server::locate()?;
     eprintln!("cyg: using {}", server::describe(&bin));
     let mut srv = spawn_server(&bin, &p, &room, port, web_port)?;
@@ -207,7 +215,10 @@ pub fn run(a: &DevArgs) -> Result<()> {
                 srv = spawn_server(&bin, &p, &room, port, web_port)?;
                 eprintln!("cyg: reloaded");
             }
-            Err(e) => eprintln!("cyg: build failed, keeping the running server: {e:#}"),
+            Err(e) => {
+                eprintln!("cyg: build failed, keeping the running server: {e:#}");
+                crate::stale::warn(&p, false);
+            }
         }
     }
 }

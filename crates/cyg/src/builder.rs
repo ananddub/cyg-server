@@ -259,11 +259,13 @@ pub fn build_project(a: &BuildArgs) -> Result<PathBuf> {
         Some(o) => std::env::current_dir()?.join(o),
         None => p.root.join("dist"),
     };
+    crate::stale::warn(&p, true);
     let (room, predict) = build_wasms(&p)?;
     if let Some(pw) = &predict {
         publish_predict(&p, pw)?;
     }
     crate::dts::generate(&p)?;
+    crate::stale::warn(&p, false);
     let dist = match (&p.client, a.no_client) {
         (Some(c), false) => Some(build_client(c)?),
         _ => None,

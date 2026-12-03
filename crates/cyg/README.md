@@ -48,6 +48,15 @@ no `cyg.toml` (`Run `cyg new <name>` ... or point at one with `--dir <project>``
 `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`), a room that does not compile, a missing
 `cyg-server`, and a client opened before `cyg build` (`client/src/cyg.gen.ts not found. Run `cyg build` (or start `cyg dev`) first.`).
 
+**Stale generated files.** `client/src/cyg.gen.ts` (from the room crate) and `client/public/game.predict.wasm` (from the
+predict crate, or the room crate in the single-crate layout) are built from Rust sources. When one is older than the
+newest `src/**/*.rs`, `build.rs` or `Cargo.toml` of its crate, `cyg dev` and `cyg build` print
+`cyg: warning: client/src/cyg.gen.ts is older than the Rust source src/lib.rs; regenerating it now` before they rebuild,
+and the same warning with `Run `cyg build` to regenerate it.` when the file is still stale afterwards (type generation
+failed, or the build failed and `cyg dev` kept the running server). A generated file is only rewritten by the
+rebuild itself, never by the check; an unchanged `cyg.gen.ts` is not rewritten (that would reload open pages), so
+`.cyg/gen.stamp` records when it was last checked against the sources.
+
 A project is a directory with a `cyg.toml` (the server config plus an optional `[cli]` table) and, by convention,
 `room/` (or one root crate: **one crate, one `game.wasm`**), an optional `predict/` and an optional `client/`.
 

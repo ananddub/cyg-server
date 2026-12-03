@@ -155,6 +155,7 @@ pub fn generate(p: &Project) -> Result<Option<PathBuf>> {
             .collect();
         let spec = qualified(spec, &ident);
         write_if_changed(&out, &crate::tsgen::render(&spec, &defs)?)?;
+        crate::stale::touch_stamp(&p.root);
     }
     Ok(dts_out)
 }

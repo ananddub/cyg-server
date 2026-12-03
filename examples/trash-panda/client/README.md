@@ -5,18 +5,20 @@ The PixiJS 3D client of [trash-panda-royale](https://github.com/pixijs/open-game
 cyg-server). Rendering, views, HUD, audio and controls are the original's; **no Colyseus** package is used.
 
 ```sh
-cargo run -p cyg -- build --dir examples/trash-panda --no-client
-cargo build -p cyg-server
-./target/debug/cyg-server --config examples/trash-panda/cyg.toml --web-port 2567 \
-    --wasm examples/trash-panda/game.wasm   # the binary loads a room only from --wasm
+# terminal 1: the game server (builds game.wasm, runs cyg-server on http://localhost:3000, regenerates the typed client on save)
+cyg dev
 
+# terminal 2: the browser client on http://localhost:5173
 cd examples/trash-panda/client
 npm install                         # (bun install works too)
-VITE_SERVER_URL=http://localhost:2567 npm run dev
+npm run dev                         # proxies /matchmake and /ws to cyg dev's web_port (3000); no env var needed
 npm run build:wasm                  # cyg build: rebuild public/game.predict.wasm from the single game crate
 npm run build                       # tsc --noEmit + vite build → dist/
 npm test                            # real-server E2E (below)
 ```
+
+`cyg dev` is run from `examples/trash-panda` (or pass `--dir`). `npm run dev` reads `web_port` from `../cyg.toml`
+(default 3000); set `VITE_SERVER_URL=http://host:port` only to point the client at a different server.
 
 ## Layout
 

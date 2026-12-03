@@ -15,6 +15,7 @@ pub enum DirOpt {
 
 /// The optional `[cli]` table of `cyg.toml` (every key has a convention-based default).
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CliSection {
     pub room: Option<String>,
     pub predict: Option<DirOpt>,
@@ -50,6 +51,7 @@ pub struct CliSection {
 
 /// The optional `[client]` table of `cyg.toml`.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ClientSection {
     /// Tree-shake the predict exports out of `game.wasm` into `game.predict.wasm`.
     #[serde(default)]
@@ -70,7 +72,7 @@ impl CrateInfo {
     pub fn load(dir: &Path) -> Result<Self> {
         let manifest = dir.join("Cargo.toml");
         let text = std::fs::read_to_string(&manifest)
-            .with_context(|| format!("reading {}", manifest.display()))?;
+            .with_context(|| format!("reading {} (a crate directory named in cyg.toml must hold a Cargo.toml)", manifest.display()))?;
         let v: toml::Value = toml::from_str(&text)
             .with_context(|| format!("parsing {}", manifest.display()))?;
         let package = v
@@ -108,6 +110,16 @@ pub struct Project {
     pub client: Option<PathBuf>,
 }
 
+/// The error for a `[table]` of `cyg.toml` that does not parse (an unknown key is the usual cause: serde names the valid ones).
+fn bad_table(table: &str, config: &Path, e: toml::de::Error) -> anyhow::Error {
+    anyhow::anyhow!(
+        "[{table}] in {} is invalid: {}. Fix or remove that key in {} (the keys are listed in crates/cyg/README.md).",
+        config.display(),
+        e.message(),
+        config.display()
+    )
+}
+
 /// Walk up from `start` to the nearest directory containing `cyg.toml`.
 pub fn find_config(start: &Path) -> Result<PathBuf> {
     let start = start
@@ -119,7 +131,10 @@ pub fn find_config(start: &Path) -> Result<PathBuf> {
             return Ok(candidate);
         }
     }
-    bail!("no cyg.toml found in {} or any parent (run `cyg new <name>` first)", start.display())
+    bail!(
+        "no cyg.toml found in {} or any parent. Run `cyg new <name>` to create a project, or point at one with `--dir <project>`.",
+        start.display()
+    )
 }
 
 fn resolve(root: &Path, opt: &Option<DirOpt>, default: &str, marker: &str) -> Option<PathBuf> {
@@ -143,11 +158,11 @@ impl Project {
         let config: toml::Value =
             toml::from_str(&text).with_context(|| format!("parsing {}", config_path.display()))?;
         let cli: CliSection = match config.get("cli") {
-            Some(v) => v.clone().try_into().context("invalid [cli] table in cyg.toml")?,
+            Some(v) => v.clone().try_into().map_err(|e| bad_table("cli", &config_path, e))?,
             None => CliSection::default(),
         };
         let client_cfg: ClientSection = match config.get("client") {
-            Some(v) => v.clone().try_into().context("invalid [client] table in cyg.toml")?,
+            Some(v) => v.clone().try_into().map_err(|e| bad_table("client", &config_path, e))?,
             None => ClientSection::default(),
         };
         let name = config
@@ -162,10 +177,17 @@ impl Project {
             None if root.join("room/Cargo.toml").is_file() => root.join("room"),
             None if root.join("Cargo.toml").is_file() => root.clone(),
             None => bail!(
-                "no room crate found: expected {}/room/Cargo.toml (or set `room = \"dir\"` under [cli])",
+                "no room crate found: expected {0}/room/Cargo.toml or {0}/Cargo.toml. Create one (`cyg new <name>` makes a project), or set `room = \"<dir>\"` under [cli] in {0}/cyg.toml",
                 root.display()
             ),
         };
+        for key in ["port", "web_port"] {
+            if let Some(v) = config.get(key) {
+                if !v.as_integer().is_some_and(|p| (1..=65535).contains(&p)) {
+                    bail!("`{key} = {v}` in {} is not a port. Set it to a number from 1 to 65535, e.g. `{key} = {}`.", config_path.display(), if key == "port" { 8080 } else { 3000 });
+                }
+            }
+        }
         let room = CrateInfo::load(&room_dir)?;
         let predict = resolve(&root, &cli.predict, "predict", "Cargo.toml")
             .map(|d| CrateInfo::load(&d))
@@ -270,7 +292,7 @@ mod tests {
     fn missing_cyg_toml_is_a_clear_error() {
         let t = tempfile::tempdir().unwrap();
         let err = find_config(t.path()).unwrap_err().to_string();
-        assert!(err.contains("no cyg.toml found") && err.contains("cyg new"), "{err}");
+        assert!(err.contains("no cyg.toml found") && err.contains("Run `cyg new <name>`") && err.contains("--dir"), "{err}");
         assert!(find_config(&t.path().join("nope")).is_err());
     }
 
@@ -324,6 +346,32 @@ mod tests {
         assert!(!p.client_cfg.slice && p.wasm_module_path().ends_with("out/x.wasm"));
         write(t.path(), "cyg.toml", "[client]\nslice = 3\n");
         assert!(Project::discover(t.path()).unwrap_err().to_string().contains("[client]"));
+    }
+
+    #[test]
+    fn a_wrong_config_key_names_the_key_the_valid_ones_and_the_fix() {
+        let t = tempfile::tempdir().unwrap();
+        krate(t.path(), "room", "r", "");
+        write(t.path(), "cyg.toml", "[cli]\nts_ou = \"x.ts\"\n");
+        let e = Project::discover(t.path()).unwrap_err().to_string();
+        assert!(e.contains("[cli]") && e.contains("ts_ou") && e.contains("ts_out") && e.contains("Fix or remove that key"), "{e}");
+        write(t.path(), "cyg.toml", "[client]\nslices = true\n");
+        let e = Project::discover(t.path()).unwrap_err().to_string();
+        assert!(e.contains("[client]") && e.contains("slices") && e.contains("slice"), "{e}");
+    }
+
+    #[test]
+    fn a_port_that_is_not_a_port_is_rejected_with_an_example() {
+        let t = tempfile::tempdir().unwrap();
+        krate(t.path(), "room", "r", "");
+        for bad in ["web_port = 70000", "web_port = \"3000\"", "port = 0"] {
+            write(t.path(), "cyg.toml", &format!("{bad}\n"));
+            let e = Project::discover(t.path()).unwrap_err().to_string();
+            assert!(e.contains("is not a port") && e.contains("1 to 65535") && e.contains("e.g. `"), "{bad}: {e}");
+        }
+        write(t.path(), "cyg.toml", "web_port = 4100\nport = 9000\n");
+        let p = Project::discover(t.path()).unwrap();
+        assert_eq!((p.web_port(), p.config_port("port")), (4100, Some(9000)));
     }
 
     #[test]

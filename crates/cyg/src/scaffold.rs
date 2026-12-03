@@ -120,12 +120,17 @@ pub fn files(name: &str, template: Template, sdk: &Sdk) -> Vec<(String, String)>
 /// The page icon (`<link rel="icon">` in `client/index.html`), so the browser never asks for a missing /favicon.ico.
 const FAVICON_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect width=\"32\" height=\"32\" rx=\"6\" fill=\"#111\"/><rect x=\"8\" y=\"8\" width=\"16\" height=\"16\" fill=\"#fc4\"/></svg>\n";
 
-const VITE_CONFIG_TS: &str = r##"import { readFileSync } from "node:fs";
+const VITE_CONFIG_TS: &str = r##"import { existsSync, readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 
 // `npm run dev` serves the page on :5173 while `cyg dev` serves the game server on `web_port` (cyg.toml, default 3000).
 // Proxy the server's routes so the page's same-origin calls (/matchmake, /ws) reach it: no env var needed.
 // Set VITE_SERVER_URL to talk to a server elsewhere instead (the client then skips the proxy).
+// A page without its generated client is a blank error in the browser: say what to run instead.
+if (!existsSync(new URL("./src/cyg.gen.ts", import.meta.url))) {
+  throw new Error("client/src/cyg.gen.ts not found. Run `cyg build` (or start `cyg dev`) first.");
+}
+
 function webPort(): number {
   try {
     // `cyg dev` writes the port it really uses (it moves off a busy default) while it runs
@@ -395,6 +400,11 @@ pub fn create(a: &NewArgs) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vite_config_names_the_command_when_the_generated_client_is_missing() {
+        assert!(VITE_CONFIG_TS.contains("client/src/cyg.gen.ts not found. Run `cyg build`"));
+    }
 
     fn get<'a>(f: &'a [(String, String)], p: &str) -> &'a str {
         &f.iter().find(|(n, _)| n == p).unwrap_or_else(|| panic!("{p} missing")).1

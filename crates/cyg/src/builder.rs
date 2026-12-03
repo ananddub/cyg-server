@@ -10,14 +10,37 @@ use crate::config::{CrateInfo, Project};
 
 pub const WASM_TARGET: &str = "wasm32-unknown-unknown";
 
-/// Run `cmd` with inherited stdio; a failure names the command.
-pub fn run_checked(cmd: &mut Command) -> Result<()> {
-    let desc = format!("{cmd:?}");
-    let status = cmd.status().with_context(|| format!("failed to spawn {desc}"))?;
+/// `program arg arg`, for messages.
+pub fn cmd_line(cmd: &Command) -> String {
+    std::iter::once(cmd.get_program()).chain(cmd.get_args()).map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
+}
+
+/// Why `cmd` could not start, with `fix` (what to run) when the program is missing.
+fn spawn_error(cmd: &Command, e: &std::io::Error, fix: &str) -> anyhow::Error {
+    let prog = cmd.get_program().to_string_lossy().into_owned();
+    if e.kind() == std::io::ErrorKind::NotFound {
+        anyhow::anyhow!("`{prog}` was not found on PATH. {}", if prog == "cargo" || prog == "rustc" { "Install Rust from https://rustup.rs, then rerun this command." } else { fix })
+    } else {
+        anyhow::anyhow!("could not start `{}`: {e}. {fix}", cmd_line(cmd))
+    }
+}
+
+/// Run `cmd` with inherited stdio; a failure names the command and `fix`, what to do about it.
+pub fn run_checked(cmd: &mut Command, fix: &str) -> Result<()> {
+    let status = cmd.status().map_err(|e| spawn_error(cmd, &e, fix))?;
     if !status.success() {
-        bail!("{desc} exited with {status}");
+        bail!("`{}` failed ({status}). {fix}", cmd_line(cmd));
     }
     Ok(())
+}
+
+/// Is the `wasm32-unknown-unknown` standard library installed for the toolchain that builds in `dir`?
+/// `None` when that cannot be told (no `rustc`): cargo then reports its own error.
+pub fn wasm_target_installed(dir: &Path) -> Option<bool> {
+    let out = Command::new("rustc").args(["--print", "sysroot"]).current_dir(dir).output().ok()?;
+    out.status.success().then_some(())?;
+    let sysroot = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    Some(sysroot.join("lib/rustlib").join(WASM_TARGET).join("lib").is_dir())
 }
 
 /// What to print of a cargo `--message-format=json…` line: the compiler's own rendering of an
@@ -47,15 +70,12 @@ fn package_id_names(id: &str, name: &str) -> bool {
 /// Run a `cargo build`-like `cmd` and print its progress and every error, but warnings only from the crate `own`:
 /// the dependency crates (the SDK, the wire crates) are not the user's to fix and buried the real output.
 /// Returns the executables cargo built (`compiler-artifact` records), or an error naming the command when cargo fails.
-pub fn run_cargo_quiet_deps(cmd: &mut Command, own: Option<&str>) -> Result<Vec<PathBuf>> {
+pub fn run_cargo_quiet_deps(cmd: &mut Command, own: Option<&str>, fix: &str) -> Result<Vec<PathBuf>> {
     use std::io::{BufRead as _, BufReader, IsTerminal as _};
     use std::process::Stdio;
-    let desc = format!("{cmd:?}");
-    let mut child = cmd
-        .arg(if std::io::stderr().is_terminal() { "--message-format=json-diagnostic-rendered-ansi" } else { "--message-format=json" })
-        .stdout(Stdio::piped())
-        .spawn()
-        .with_context(|| format!("failed to spawn {desc}"))?;
+    let desc = cmd_line(cmd);
+    cmd.arg(if std::io::stderr().is_terminal() { "--message-format=json-diagnostic-rendered-ansi" } else { "--message-format=json" }).stdout(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| spawn_error(cmd, &e, fix))?;
     let stdout = child.stdout.take().context("cargo stdout")?;
     let mut exes = Vec::new();
     for line in BufReader::new(stdout).lines().map_while(|l| l.ok()) {
@@ -67,7 +87,7 @@ pub fn run_cargo_quiet_deps(cmd: &mut Command, own: Option<&str>) -> Result<Vec<
     }
     let status = child.wait()?;
     if !status.success() {
-        bail!("{desc} exited with {status}");
+        bail!("`{desc}` failed ({status}); the compiler's messages are above. {fix}");
     }
     Ok(exes)
 }
@@ -97,12 +117,16 @@ pub fn target_dir(manifest: &Path) -> Result<PathBuf> {
 
 /// Release-build `krate` for `wasm32-unknown-unknown`; returns the `.wasm` path.
 pub fn build_wasm(krate: &CrateInfo) -> Result<PathBuf> {
+    if wasm_target_installed(&krate.dir) == Some(false) {
+        bail!("the Rust target {WASM_TARGET} is not installed, so {} cannot be built. Run `rustup target add {WASM_TARGET}`.", krate.package);
+    }
     eprintln!("cyg: building {} ({WASM_TARGET}, release)", krate.package);
     run_cargo_quiet_deps(
         Command::new("cargo")
             .args(["build", "--release", "--target", WASM_TARGET, "--manifest-path"])
             .arg(&krate.manifest),
         Some(&krate.package),
+        &format!("Fix the errors in {} (`cargo build --release --target {WASM_TARGET}` shows them again), then rerun.", krate.dir.display()),
     )
     .map(drop)?;
     let wasm = target_dir(&krate.manifest)?
@@ -111,7 +135,7 @@ pub fn build_wasm(krate: &CrateInfo) -> Result<PathBuf> {
         .join(krate.wasm_file_name());
     if !wasm.is_file() {
         bail!(
-            "{} was not produced; is `crate-type = [\"cdylib\"]` set in {}?",
+            "{} was not produced. Add `[lib]` with `crate-type = [\"cdylib\"]` to {} and rerun.",
             wasm.display(),
             krate.manifest.display()
         );
@@ -184,17 +208,20 @@ pub fn ensure_client_deps(client: &Path) -> Result<()> {
     }
     let sub = if client.join("package-lock.json").is_file() { "ci" } else { "install" };
     eprintln!("cyg: npm {sub} in {}", client.display());
-    run_checked(Command::new("npm").arg(sub).current_dir(client))
+    run_checked(Command::new("npm").arg(sub).current_dir(client), &format!("Install Node.js (https://nodejs.org) and run `npm {sub}` in {}, or build without the client: `cyg build --no-client`.", client.display()))
 }
 
 /// Build the client for production; returns its output directory (`dist`).
 pub fn build_client(client: &Path) -> Result<PathBuf> {
     ensure_client_deps(client)?;
     eprintln!("cyg: building client in {}", client.display());
-    run_checked(Command::new("npm").args(["run", "build"]).current_dir(client))?;
+    run_checked(
+        Command::new("npm").args(["run", "build"]).current_dir(client),
+        &format!("Fix the errors above (`cd {} && npm run build` shows them again; a missing `cyg.gen` means `cyg build` has not generated it), or build without the client: `cyg build --no-client`.", client.display()),
+    )?;
     let dist = client.join("dist");
     if !dist.is_dir() {
-        bail!("client build produced no {}", dist.display());
+        bail!("client build produced no {}. Check `build.outDir` in {}/vite.config.ts (it must be `dist`) and rerun `cyg build`.", dist.display(), client.display());
     }
     Ok(dist)
 }
@@ -281,6 +308,16 @@ mod tests {
         assert_eq!(diagnostic_to_show(&msg("warning", own), None), None, "no own crate: every warning is dropped");
         assert_eq!(diagnostic_to_show(r#"{"reason":"compiler-artifact"}"#, Some("duel")), None);
         assert_eq!(diagnostic_to_show("not json", Some("duel")), None);
+    }
+
+    #[test]
+    fn failed_and_missing_commands_say_what_to_run() {
+        let e = run_checked(Command::new("false").arg("x"), "Do the thing.").unwrap_err().to_string();
+        assert!(e.contains("`false x` failed") && e.ends_with("Do the thing."), "{e}");
+        let e = run_checked(&mut Command::new("cyg-no-such-program"), "Install it with `apt install x`.").unwrap_err().to_string();
+        assert!(e.contains("`cyg-no-such-program` was not found on PATH") && e.contains("apt install x"), "{e}");
+        let e = run_checked(&mut Command::new("cargo-no-such"), "f").unwrap_err().to_string();
+        assert!(e.contains("not found"), "{e}");
     }
 
     #[test]

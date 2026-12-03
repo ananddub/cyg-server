@@ -77,14 +77,31 @@ pub fn locate() -> Result<PathBuf> {
         return Ok(p);
     }
     let Some(repo) = repo else {
-        bail!("cyg-server not found next to `cyg` or on PATH (install it with `cargo install --path <cyg-server>`)");
+        bail!("{}", not_found_message());
     };
     build_from(&repo)
 }
 
+/// What to say when no `cyg-server` can be found or built.
+pub fn not_found_message() -> String {
+    let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.display().to_string())).unwrap_or_default();
+    format!(
+        "cyg-server was not found next to `cyg` ({dir}) or on PATH, and the source checkout `cyg` was built from is gone. Install it from a cyg-server checkout: `cargo install --path <checkout>` (then `cyg dev` finds it on PATH), or put a cyg-server binary in {dir}."
+    )
+}
+
 fn build_from(repo: &Path) -> Result<PathBuf> {
     eprintln!("cyg: building cyg-server from {}", repo.display());
-    crate::builder::run_cargo_quiet_deps(Command::new("cargo").args(["build", "-p", "cyg-server", "--manifest-path"]).arg(repo.join("Cargo.toml")), None).map(drop)?;
+    crate::builder::run_cargo_quiet_deps(Command::new("cargo").args(["build", "-p", "cyg-server", "--manifest-path"]).arg(repo.join("Cargo.toml")), None, "Build it yourself with `cargo build -p cyg-server` in that checkout, or install it: `cargo install --path <checkout>`.").map(drop)?;
     let target = crate::builder::target_dir(&repo.join("Cargo.toml"))?;
     Ok(target.join("debug").join(exe_name()))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn not_found_message_names_where_it_looked_and_the_install_command() {
+        let m = super::not_found_message();
+        assert!(m.contains("cyg-server was not found next to `cyg`") && m.contains("on PATH") && m.contains("cargo install --path <checkout>"), "{m}");
+    }
 }

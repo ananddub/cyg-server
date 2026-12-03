@@ -120,7 +120,7 @@ fn rebuild(p: &Project) -> Result<PathBuf> {
         crate::builder::publish_predict(p, pw)?;
     }
     if let Err(e) = dts::generate(p) {
-        eprintln!("cyg: warning: type generation failed: {e:#}");
+        eprintln!("cyg: warning: type generation failed, the generated client is out of date: {e:#}");
     }
     Ok(room)
 }

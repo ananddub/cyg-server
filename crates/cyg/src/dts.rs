@@ -10,6 +10,8 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use crate::builder::run_checked;
+
+const GEN_FIX: &str = "Fix the errors in the room crate (it must compile natively, `cargo check` in the room directory shows them), then run `cyg build`.";
 use crate::config::Project;
 
 struct Meta {
@@ -128,6 +130,7 @@ pub fn generate(p: &Project) -> Result<Option<PathBuf>> {
     let exes = crate::builder::run_cargo_quiet_deps(
         Command::new("cargo").args(["build", "--quiet", "--manifest-path"]).arg(dir.join("Cargo.toml")).env("CARGO_TARGET_DIR", &meta.target_dir),
         None,
+        GEN_FIX,
     )?;
     let exe = exes.last().context("cargo built no type generator binary")?;
     let mut cmd = Command::new(exe);
@@ -135,7 +138,7 @@ pub fn generate(p: &Project) -> Result<Option<PathBuf>> {
     if !extra.is_empty() || !schemas.is_empty() {
         cmd.arg(&defs_tmp);
     }
-    run_checked(&mut cmd)?;
+    run_checked(&mut cmd, GEN_FIX)?;
     if let Some(out) = &dts_out {
         write_if_changed(out, &std::fs::read_to_string(&tmp)?)?;
     }

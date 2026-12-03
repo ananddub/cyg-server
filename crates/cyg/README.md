@@ -42,6 +42,12 @@ checkout (never a stale copy left on `PATH` by an old `cargo install`), and only
 which binary it uses and warns when that file is older than `cyg` itself. The scaffold ships `client/public/favicon.svg`
 (no `/favicon.ico` 404), and the predict starter forgets held keys when the window loses focus.
 
+**Errors say what to run.** Every common mistake prints what went wrong and the exact command that fixes it:
+no `cyg.toml` (`Run `cyg new <name>` ... or point at one with `--dir <project>``), an unknown key in `[cli]` /
+`[client]` (the valid keys are listed), a `port` / `web_port` that is not 1-65535, a missing `cargo`, `npm` or
+`wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`), a room that does not compile, a missing
+`cyg-server`, and a client opened before `cyg build` (`client/src/cyg.gen.ts not found. Run `cyg build` (or start `cyg dev`) first.`).
+
 A project is a directory with a `cyg.toml` (the server config plus an optional `[cli]` table) and, by convention,
 `room/` (or one root crate: **one crate, one `game.wasm`**), an optional `predict/` and an optional `client/`.
 

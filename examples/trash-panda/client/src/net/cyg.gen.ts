@@ -537,6 +537,9 @@ export interface InputApi {
 /** Join options (`trash_panda::room::TownOptions`): `connect…Room(url, { options })`. */
 export interface TownOptions { name?: string; look?: number; }
 
+/** The server-message schema this file was generated from. `cyg-web` reads the 64-bit fields (`bigint`) of a JSON event with it: a JS number would round them above 2^53. */
+export const SERVER_SCHEMA = "[[\"Feed\",[[\"text\",\"string\"],[\"icon\",\"string\"]]],[\"Round\",[[\"event\",\"u8\"],[\"number\",\"u16\"],[\"winner\",\"i32\"],[\"name\",\"string\"]]],[\"Out\",[[\"s\",\"i32\"],[\"place\",\"u8\"],[\"alive\",\"u8\"]]],[\"Kill\",[[\"killer\",\"string\"],[\"ks\",\"i32\"],[\"victim\",\"string\"],[\"vs\",\"i32\"],[\"weapon\",\"string\"],[\"car\",\"i32\"]]],[\"Standings\",[[\"ids\",\"vec:i32\"],[\"places\",\"vec:u8\"],[\"kills\",\"vec:u8\"]]],[\"Honk\",[[\"id\",\"i32\"]]],[\"Taunt\",[[\"s\",\"i32\"],[\"can\",\"i32\"],[\"manhole\",\"i32\"]]],[\"Shot\",[[\"s\",\"i32\"],[\"weapon\",\"u8\"],[\"ox\",\"i32\"],[\"oy\",\"i32\"],[\"oz\",\"i32\"],[\"yaw\",\"i32\"],[\"pitch\",\"i32\"]]],[\"Hit\",[[\"t\",\"u32\"]]],[\"Punch\",[[\"s\",\"i32\"]]],[\"Ko\",[[\"x\",\"f32\"],[\"z\",\"f32\"],[\"pts\",\"i32\"]]],[\"Boom\",[[\"x\",\"f32\"],[\"y\",\"f32\"],[\"z\",\"f32\"],[\"r\",\"f32\"],[\"car\",\"bool\"]]],[\"Splat\",[[\"x\",\"f32\"],[\"y\",\"f32\"],[\"z\",\"f32\"],[\"n\",\"i32\"],[\"c\",\"i32\"],[\"t\",\"f64\"],[\"s\",\"i32\"],[\"l\",\"vec:f32\"]]],[\"Crash\",[[\"x\",\"f32\"],[\"z\",\"f32\"],[\"big\",\"bool\"]]],[\"Bin\",[[\"c\",\"i32\"],[\"s\",\"i32\"],[\"b\",\"i32\"],[\"x\",\"f32\"],[\"z\",\"f32\"]]],[\"Unhide\",[[\"s\",\"i32\"],[\"c\",\"i32\"],[\"y\",\"f32\"]]],[\"Taken\",[[\"c\",\"i32\"]]],[\"Knock\",[[\"c\",\"i32\"]]],[\"Manhole\",[[\"m\",\"i32\"],[\"s\",\"i32\"],[\"e\",\"u8\"]]],[\"Gull\",[[\"s\",\"i32\"],[\"x\",\"f32\"],[\"y\",\"f32\"],[\"z\",\"f32\"]]],[\"Poop\",[[\"s\",\"i32\"],[\"x\",\"i32\"],[\"y\",\"i32\"],[\"z\",\"i32\"],[\"vx\",\"i32\"],[\"vy\",\"i32\"],[\"vz\",\"i32\"]]],[\"Shoo\",[[\"s\",\"i32\"],[\"b\",\"i32\"]]],[\"Pooped\",[[\"v\",\"i32\"],[\"b\",\"i32\"],[\"x\",\"f32\"],[\"y\",\"f32\"],[\"z\",\"f32\"],[\"h\",\"bool\"]]],[\"Garbage\",[[\"e\",\"u8\"]]]]";
+
 // ---- schema handshake: the schemas this file was generated from ----
 /** Schema parts hashed (`cyg-web` hashes the schema JSON the server sends on join the same way). */
 export type SchemaPart = "msg" | "server" | "input";
@@ -576,6 +579,7 @@ export class TownRoom {
     raw.onEnum((m: ServerMsg) => { for (const fn of this.handlers.get(m.type) ?? []) fn(m); });
     // `ctx.emit` / `ctx.broadcast` send the event as named JSON (`{ type, ...fields }`); the same typed handlers get it
     raw.onAnyEvent((m: ServerMsg) => { for (const fn of this.handlers.get(m.type) ?? []) fn(m); });
+    raw.setEventSchema(SERVER_SCHEMA);
   }
   /** This player's session id. */
   get sessionId(): string { return this.#raw.sessionId; }

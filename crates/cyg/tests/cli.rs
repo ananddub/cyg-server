@@ -283,3 +283,51 @@ fn dev_stops_cyg_server_when_cyg_gets_a_signal() {
         assert!(TcpStream::connect(("localhost", port)).is_err(), "cyg-server still holds port {port} after {sig}:\n{}", log_text());
     }
 }
+
+/// `cyg doctor` with a PATH that has no Rust toolchain fails and says what to install.
+#[test]
+fn doctor_with_a_wrong_path_fails_and_names_the_fix() {
+    let t = tempfile::tempdir().unwrap();
+    let out = cyg().arg("doctor").current_dir(t.path()).env("PATH", t.path()).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success(), "{text}");
+    assert!(text.contains("FAIL  rust") && text.contains("rustc and cargo not found on PATH") && text.contains("https://rustup.rs"), "{text}");
+    assert!(text.contains(env!("CARGO_BIN_EXE_cyg")) && text.contains("version 0.1.0"), "{text}");
+}
+
+/// A `cyg-server` on PATH that is older than `cyg` (or reports another version) is a problem; a fresh matching one is not.
+#[cfg(unix)]
+#[test]
+fn doctor_flags_a_stale_or_mismatched_cyg_server() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    // `cyg` outside the checkout's target dir, so the server is looked up on PATH
+    let bin = t.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_cyg"), bin.join("cyg")).unwrap();
+    let srv = t.path().join("srv");
+    std::fs::create_dir_all(&srv).unwrap();
+    let fake = |version: &str| {
+        std::fs::write(srv.join("cyg-server"), format!("#!/bin/sh\necho 'cyg-server {version}'\n")).unwrap();
+        std::fs::set_permissions(srv.join("cyg-server"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let doctor = || {
+        let out = Command::new(bin.join("cyg")).arg("doctor").current_dir(t.path()).env("PATH", format!("{}:/usr/bin:/bin", srv.display())).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let version = env!("CARGO_PKG_VERSION");
+    // another version
+    fake("9.9.9");
+    let (okay, text) = doctor();
+    assert!(!okay && text.contains("does NOT match cyg") && text.contains("cargo install --path"), "{text}");
+    // the right version but built long before cyg
+    fake(version);
+    let old = std::time::SystemTime::now() - Duration::from_secs(86_400 * 30);
+    std::fs::File::options().write(true).open(srv.join("cyg-server")).unwrap().set_modified(old).unwrap();
+    let (okay, text) = doctor();
+    assert!(!okay && text.contains("is older than this `cyg`"), "{text}");
+    // fresh and matching
+    std::fs::File::options().write(true).open(srv.join("cyg-server")).unwrap().set_modified(std::time::SystemTime::now()).unwrap();
+    let (_, text) = doctor();
+    assert!(text.contains(&format!("matches cyg {version}")), "{text}");
+}

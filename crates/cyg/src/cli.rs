@@ -20,6 +20,8 @@ pub enum Command {
     Dev(DevArgs),
     /// Release-build room.wasm and predict.wasm (plus the client bundle unless `--no-client`) into one folder.
     Build(BuildArgs),
+    /// Check this machine: which `cyg` and `cyg-server` run, Rust / Node, the ports `cyg dev` would use and stale generated files. Exits non-zero on a real problem.
+    Doctor(DoctorArgs),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -59,6 +61,13 @@ pub struct DevArgs {
     /// Game server HTTP/WebSocket (matchmaking) port.
     #[arg(long)]
     pub web_port: Option<u16>,
+}
+
+#[derive(Debug, Args)]
+pub struct DoctorArgs {
+    /// Project directory (or any directory below it); defaults to the current one. Outside a project the default ports are checked.
+    #[arg(long, default_value = ".")]
+    pub dir: PathBuf,
 }
 
 #[derive(Debug, Args)]

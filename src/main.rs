@@ -10,7 +10,7 @@ use tracing_subscriber::EnvFilter;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[derive(Debug, Parser)]
-#[command(name = "cyg-server", about = "CYG high-frequency game server")]
+#[command(name = "cyg-server", version, about = "CYG high-frequency game server")]
 struct Cli {
     /// Path to config.toml
     #[arg(short, long)]

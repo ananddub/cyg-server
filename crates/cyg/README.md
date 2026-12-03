@@ -1,6 +1,6 @@
 # cyg
 
-Zero-config CLI for CYG games: `cyg new <name>` (alias of `cyg init`), `cyg dev`, `cyg build`.
+Zero-config CLI for CYG games: `cyg new <name>` (alias of `cyg init`), `cyg dev`, `cyg build`, `cyg doctor`.
 
 ## `cyg new`
 
@@ -56,6 +56,22 @@ and the same warning with `Run `cyg build` to regenerate it.` when the file is s
 failed, or the build failed and `cyg dev` kept the running server). A generated file is only rewritten by the
 rebuild itself, never by the check; an unchanged `cyg.gen.ts` is not rewritten (that would reload open pages), so
 `.cyg/gen.stamp` records when it was last checked against the sources.
+
+## `cyg doctor`
+
+```sh
+cyg doctor [--dir <project>]
+```
+
+Prints, and changes nothing: the `cyg` binary (path, version); the `cyg-server` it will run (the one next to `cyg`, else
+one built from the checkout `cyg` runs from, else the one on `PATH`) with its path, its `--version` and whether it
+matches `cyg`; `rustc` / `cargo` and the `wasm32-unknown-unknown` target; Node and npm; the ports `cyg dev` would use
+(a busy default is reported as the one it would move to; a busy `port` / `web_port` you set is a problem naming the
+holder); and any stale generated file. Each `FAIL` line carries the command that fixes it, and the exit status is 1 when
+there is a `FAIL`. A `cyg-server` that reports another version, is too old to report one (`--version` is new), or was
+built before this `cyg` without being its sibling counts as a `FAIL`, because it runs old code. A missing Node is only a
+`FAIL` for a project with a `client/`. Stale generated files and a busy default port are `warn`ings and do not fail it.
+Outside a project it checks the default ports (8080 / 3000) and the toolchain only.
 
 A project is a directory with a `cyg.toml` (the server config plus an optional `[cli]` table) and, by convention,
 `room/` (or one root crate: **one crate, one `game.wasm`**), an optional `predict/` and an optional `client/`.

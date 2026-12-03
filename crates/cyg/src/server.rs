@@ -55,7 +55,7 @@ pub fn describe(bin: &Path) -> String {
     }
     if let (Ok(me), Ok(b)) = (std::env::current_exe().and_then(std::fs::metadata), std::fs::metadata(bin)) {
         if let (Ok(m), Ok(t)) = (me.modified(), b.modified()) {
-            if t < m && sibling().as_deref() != Some(bin) {
+            if older_than_cyg_times(t, m) && sibling().as_deref() != Some(bin) {
                 out.push_str("; WARNING: older than this `cyg`, run `cargo build -p cyg-server` or `cargo install --path .`");
             }
         }
@@ -80,6 +80,42 @@ pub fn locate() -> Result<PathBuf> {
         bail!("{}", not_found_message());
     };
     build_from(&repo)
+}
+
+fn older_than_cyg_times(server: std::time::SystemTime, cyg: std::time::SystemTime) -> bool {
+    server < cyg
+}
+
+/// Was `bin` built before the running `cyg`, without being its sibling (an installed pair is built together)?
+pub fn older_than_cyg(bin: &Path) -> bool {
+    let (Ok(me), Ok(b)) = (std::env::current_exe().and_then(std::fs::metadata), std::fs::metadata(bin)) else { return false };
+    let (Ok(m), Ok(t)) = (me.modified(), b.modified()) else { return false };
+    older_than_cyg_times(t, m) && sibling().as_deref() != Some(bin)
+}
+
+/// What `locate` would do, without building or starting anything (for `cyg doctor`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Plan {
+    /// The `cyg-server` next to `cyg`.
+    Sibling(PathBuf),
+    /// `cyg` runs from the checkout's `target/`: `cyg dev` builds `cyg-server` from there; `built` is the existing result.
+    Build { repo: PathBuf, built: Option<PathBuf> },
+    /// The `cyg-server` found on `PATH`.
+    OnPath(PathBuf),
+    /// None of the above.
+    Missing,
+}
+
+pub fn plan() -> Plan {
+    if let Some(p) = sibling() {
+        return Plan::Sibling(p);
+    }
+    let repo = source_repo();
+    if let Some(repo) = repo.filter(|r| running_from_repo_target(r)) {
+        let built = crate::builder::target_dir(&repo.join("Cargo.toml")).ok().map(|t| t.join("debug").join(exe_name())).filter(|p| p.is_file());
+        return Plan::Build { repo, built };
+    }
+    on_path().map_or(Plan::Missing, Plan::OnPath)
 }
 
 /// What to say when no `cyg-server` can be found or built.

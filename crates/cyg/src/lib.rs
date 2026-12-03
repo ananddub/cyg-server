@@ -10,6 +10,7 @@ pub mod cli;
 pub mod config;
 pub mod dev;
 pub mod discover;
+pub mod doctor;
 pub mod dts;
 pub mod ports;
 pub mod scaffold;
@@ -41,6 +42,7 @@ where
             Ok(())
         }
         Command::Dev(a) => dev::run(&a),
+        Command::Doctor(a) => doctor::run(&a),
         Command::Build(a) => {
             let out = builder::build_project(&a)?;
             println!("\nbuilt -> {}", out.display());

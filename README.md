@@ -22,6 +22,7 @@ cd client && npm install && npm run dev
 `npm run dev` proxies `/matchmake` and `/ws` to the server `cyg dev` prints (`web_port` in `cyg.toml`, default 3000),
 so no env var is needed. Set `VITE_SERVER_URL` only to point the client at a different server.
 If `web_port` (3000) or the UDP `port` (8080) is busy, `cyg dev` picks the next free port and prints it; a port you set with a flag or in `cyg.toml` that is busy fails with the PID and command holding it.
+`cyg doctor` prints which `cyg` and `cyg-server` run (path, version, whether they match), the Rust toolchain, Node, the ports `cyg dev` would use and stale generated files, and exits non-zero on a real problem.
 `cyg dev` / `cyg build` warn when `cyg.gen.ts` or `game.predict.wasm` is older than the Rust sources they come from.
 Every common error (no `cyg.toml`, a typo in `cyg.toml`, missing `cargo` / `npm` / the wasm target, a client opened before `cyg build`) prints what went wrong and the command that fixes it.
 

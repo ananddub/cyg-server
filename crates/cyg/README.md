@@ -123,12 +123,12 @@ The file contains:
 | `interface PlayerSt {…}`, `PLAYERS_FIELDS`, `FIELDS`, `SINGLETON_FIELDS`, `WIRE_NAME` | each `StateSync` struct: a field is the plain string `"x"` when its client and wire names match and it is a number, else `[clientName (camelCase), wireName, conv?]` (`conv` `"b"` / `"s"` for booleans / strings); `PlayerStEntity` is an alias of `PlayerSt` when every wire name is already camelCase |
 | `ServerMsg`, `ServerMsgTag`, `ServerMsgOf<"Shot">`, `SERVER_MSG_TAGS` | `ts_server` |
 | `ClientMsgApi` (`room.msg.Honk()`, `room.msg.Spectate({ target })`) | `ts_client` |
-| `Cmd`, `InputApi` (`room.input.Frame(mx, mz, …)` → bytes; `room.sendInput(bytes)` sends them, a prediction's `command(bytes)` sends and predicts) | `ts_input` |
+| `Cmd`, `InputApi` (`room.input.Frame(mx, mz, …)` → bytes; `room.sendInput(bytes)` sends them; `room.move(dx, dy)` is sugar for `room.sendInput(room.input.Move(dx, dy))` and throws if the input enum has no `Move(dx, dy)` variant; a prediction's `command(bytes)` sends and predicts) | `ts_input` |
 | `interface PlayerStEntity` (camelCase), `EntityTypes`, `EntityOf<"players">`, `FieldOf<"cars">`, `NumKeys<E>`, `GameState<E>`, `StateHooks<E>` (`onAdd` / `onChange` / `onRemove` / `listen`; `listen` also fires once at once with the current value, so a late joiner starts from the state) | the entities: what the client decodes into, typed per kind (`E` swaps in your own entity types) |
 | `interface TownOptions { name?: string; … }` | `ts_options`: a struct with `#[derive(CygOptions)]` (an `Option<T>` or `#[serde(default)]` field is optional); `connectTownRoom(url, { options })` is typed by it |
 | `SERVER_SCHEMA` | the schema JSON of `ts_server`, handed to `cyg-web` (`raw.setEventSchema`) so the `i64` / `u64` fields of a server event arrive as exact `bigint`s |
 | `SCHEMA_HASHES`, `SCHEMA_HASH`, `SchemaMismatchError` | the schema JSON of `ts_client` / `ts_server` / `ts_input` (FNV-1a 64) |
-| `TownRoom` (`onMessage(tag, handler)`, `input`, `msg`, `sessionId`, `ready()`, `checkSchema()`, `leave()`, `TownRoom.connect/join`), `rawRoom(room)`, `connectTownRoom`, `initCygWeb` | all of the above |
+| `TownRoom` (`onMessage(tag, handler)`, `input`, `sendInput`, `move`, `msg`, `sessionId`, `ready()`, `checkSchema()`, `leave()`, `TownRoom.connect/join`), `rawRoom(room)`, `connectTownRoom`, `initCygWeb` | all of the above |
 
 ```ts
 import { connectTownRoom } from "./net/cyg.gen.ts";
@@ -139,6 +139,8 @@ room.onMessage("Shot", (m) => console.log(m.s, m.yaw));   // m: { type: "Shot"; 
 // fires for every way the server sends it: `ctx.emit` / `ctx.broadcast` (JSON by name) and `send_bin` / `broadcast_bin` (binary)
 room.msg.Spectate({ target: -1 });
 const bytes = room.input.Frame(0, 100, 0, 0, 1.5, 0, 0, 1);
+room.sendInput(bytes);   // low-level: send any built command
+room.move(100, 0);       // one frame, same as room.sendInput(room.input.Move(100, 0)); needs a `Move(dx, dy)` variant
 ```
 
 **Typed state.** `GameState` is a `Map` per kind plus the singletons; `StateHooks` types the callbacks per kind, and

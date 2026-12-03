@@ -178,7 +178,8 @@ room.onRemove("players", (_, id) => sprites.kill(id));
 // one typed input frame per server tick: stepped here at once, and sent
 setInterval(() => prediction.command(room.input.Move(stick.x, stick.y), undefined), 1000 / 30);
 
-// without prediction: build the bytes, then send them
+// without prediction: room.move(dx, dy) sends one Move frame (= room.sendInput(room.input.Move(dx, dy)))
+// and any other command is built, then sent
 addEventListener("pointerdown", () => room.sendInput(room.input.Dash(stick.x, stick.y)));`;
   /* walkthrough steps: tab + 1-based inclusive line ranges to spotlight */
   const STEPS = [

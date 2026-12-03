@@ -251,6 +251,7 @@ pub fn render(spec: &Spec, defs: &Defs) -> Result<String> {
     let mut server_tags = false;
     let mut client_tags = None;
     let mut input_first = None;
+    let mut input_move = None;
     if let Some(p) = &spec.server {
         let (name, text, vs) = union_of(defs, p)?;
         o.push_str(&format!("\n/** Everything the server tells a client (`{p}`). */\n{text}\n"));
@@ -283,6 +284,12 @@ pub fn render(spec: &Spec, defs: &Defs) -> Result<String> {
         }
         o.push_str("}\n");
         input_first = vs.first().map(|v| v.tag.clone());
+        if let Some(m) = vs.iter().find(|v| v.tag == "Move") {
+            if m.fields.len() != 2 {
+                bail!("`{p}::Move` must take exactly two fields (dx, dy) for `room.move(dx, dy)`, found {}", m.fields.len());
+            }
+            input_move = Some(());
+        }
     }
 
     let mut options_ty = None;
@@ -296,7 +303,7 @@ pub fn render(spec: &Spec, defs: &Defs) -> Result<String> {
     }
     let hashes = render_hashes(spec, defs, &mut o)?;
     render_room(
-        &RoomParts { server: server_tags, state: !spec.entities.is_empty() || !spec.singletons.is_empty(), client_first: client_tags.as_deref(), input_first: input_first.as_deref(), client: spec.client.is_some(), input: spec.input.is_some(), options: options_ty.as_deref(), options_required, hashes },
+        &RoomParts { server: server_tags, state: !spec.entities.is_empty() || !spec.singletons.is_empty(), client_first: client_tags.as_deref(), input_first: input_first.as_deref(), input_move: input_move.is_some(), client: spec.client.is_some(), input: spec.input.is_some(), options: options_ty.as_deref(), options_required, hashes },
         spec,
         &mut o,
     );
@@ -435,6 +442,8 @@ struct RoomParts<'a> {
     state: bool,
     client_first: Option<&'a str>,
     input_first: Option<&'a str>,
+    /// The input enum has a `Move(dx, dy)` variant: `room.move(dx, dy)` sends it.
+    input_move: bool,
     client: bool,
     input: bool,
     /// Name of the join options interface.
@@ -473,6 +482,11 @@ fn render_room(r: &RoomParts, spec: &Spec, o: &mut String) {
     o.push_str("  }\n  /** This player's session id. */\n  get sessionId(): string { return this.#raw.sessionId; }\n");
     if r.input {
         o.push_str("  /** Typed input senders (available once `ready()` resolved). */\n  get input(): InputApi { return this.#raw.input; }\n  /** Send a command built by `room.input.<Variant>(…)` to the server (`reliable` defaults to false). A predicted game hands the bytes to its prediction's `command(...)` instead, which sends them too. */\n  sendInput(command: Uint8Array, reliable = false): void { this.#raw.sendInput(command, reliable); }\n");
+        if r.input_move {
+            o.push_str("  /** Send one input frame: `room.sendInput(room.input.Move(dx, dy))`. */\n  move(dx: number, dy: number): void { this.sendInput(this.#raw.input.Move(dx, dy)); }\n");
+        } else {
+            o.push_str("  /** `room.move(dx, dy)` needs a `Move` variant in the input enum; this room has none, so calling it throws. */\n  move(_dx: number, _dy: number): void { throw new Error(\"room.move(dx, dy) needs a `Move` variant in the room's input enum (`ts_input`); use room.sendInput(room.input.<Variant>(...)) instead\"); }\n");
+        }
     }
     if r.client {
         o.push_str("  /** Typed client messages (available once `ready()` resolved). */\n  get msg(): ClientMsgApi { return this.#raw.msg; }\n");
@@ -715,11 +729,31 @@ mod tests {
         assert!(t.contains("export class TownRoom {"));
         assert!(t.contains("!!raw.input?.Frame && !!raw.msg?.Honk"));
         assert!(t.contains("sendInput(command: Uint8Array, reliable = false): void { this.#raw.sendInput(command, reliable); }"), "room.sendInput sends what room.input.X builds");
+        assert!(t.contains("move(_dx: number, _dy: number): void { throw new Error("), "no Move variant: room.move fails loudly, never a silent no-op");
         assert!(t.contains("if (this.#filled.has(entity)) fn(entity[field], entity[field]);"), "listen reports the current value on subscribe");
         assert!(t.contains("onMessage<T extends ServerMsgTag>"));
         assert!(t.contains("raw.onAnyEvent((m: ServerMsg)"), "ctx.emit / ctx.broadcast JSON events reach the typed handlers");
         assert!(t.contains("export const connectTownRoom = TownRoom.connect;"));
         assert!(t.contains("opts.room ?? \"town\""));
+    }
+
+    fn set(d: &mut Defs, k: &str, v: &str) {
+        d.retain(|(a, _)| a != k);
+        d.push((k.into(), v.into()));
+    }
+
+    #[test]
+    fn room_move_sends_one_move_input_frame() {
+        let mut d = defs();
+        set(&mut d, "g::Cmd", r#"export type Cmd = { type: "Move"; dx: number; dy: number };"#);
+        set(&mut d, "schema:g::Cmd", r#"[["Move",[["dx","i8"],["dy","i8"]]]]"#);
+        let t = render(&spec(), &d).unwrap();
+        assert!(t.contains("move(dx: number, dy: number): void { this.sendInput(this.#raw.input.Move(dx, dy)); }"), "{t}");
+        assert_eq!(t.matches("this.#raw.input.Move(").count(), 1, "one builder call per move");
+        assert!(!t.contains("move(_dx"));
+        // a Move with the wrong arity is a generation error
+        set(&mut d, "g::Cmd", r#"export type Cmd = { type: "Move"; dx: number };"#);
+        assert!(render(&spec(), &d).is_err());
     }
 
     #[test]

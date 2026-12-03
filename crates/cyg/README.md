@@ -73,6 +73,12 @@ built before this `cyg` without being its sibling counts as a `FAIL`, because it
 `FAIL` for a project with a `client/`. Stale generated files and a busy default port are `warn`ings and do not fail it.
 Outside a project it checks the default ports (8080 / 3000) and the toolchain only.
 
+The generator is built with the *dev* profile (`debug = 0` in its manifest: nothing to compile, link or store for
+a binary nobody debugs; its `target` directory is about 18% smaller). Measured on this machine (`cyg build --no-client`
+after adding one item to `src/lib.rs`): `cyg new` basic 0.5 s, predict 0.6 s, `examples/trash-panda` 5.6 s -> 5.5 s,
+i.e. within noise: about 0.7 s of the trash-panda rebuild is the generator, the other ~4.9 s is the release wasm build
+(`cargo build --release --target wasm32-unknown-unknown`), which `cyg` leaves at the release profile on purpose.
+
 A project is a directory with a `cyg.toml` (the server config plus an optional `[cli]` table) and, by convention,
 `room/` (or one root crate: **one crate, one `game.wasm`**), an optional `predict/` and an optional `client/`.
 

@@ -87,7 +87,7 @@ pub fn gen_main_rs(types: &[String], extra: &[String], schemas: &[(bool, String)
 /// The generator's `Cargo.toml` (pure; unit-tested).
 pub fn gen_manifest(room_ident: &str, room_pkg: &str, room_dir: &Path, engine_sdk_dep: &str) -> String {
     format!(
-        "[package]\nname = \"cyg-gen\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n[workspace]\n\n[dependencies]\nengine-sdk = {engine_sdk_dep}\n{room_ident} = {{ package = {room_pkg:?}, path = {:?} }}\n",
+        "[package]\nname = \"cyg-gen\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n[workspace]\n\n[dependencies]\nengine-sdk = {engine_sdk_dep}\n{room_ident} = {{ package = {room_pkg:?}, path = {:?} }}\n\n# the generator only prints the room's types and is never debugged: no debuginfo to compile, link and store\n[profile.dev]\ndebug = 0\n",
         room_dir.display().to_string()
     )
 }
@@ -211,6 +211,9 @@ mod tests {
         assert_eq!(dep["package"].as_str(), Some("my-room"));
         assert_eq!(dep["path"].as_str(), Some("/p/room"));
         assert_eq!(v["dependencies"]["engine-sdk"]["path"].as_str(), Some("/sdk"));
+        // dev profile only: the generator is never debugged; release is untouched (the generator is not built with it)
+        assert_eq!(v["profile"]["dev"]["debug"].as_integer(), Some(0));
+        assert!(v["profile"].get("release").is_none());
     }
 
     #[test]

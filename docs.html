@@ -1,0 +1,1175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CYG Docs - From zero to a running game server</title>
+<meta name="description" content="Install CYG, scaffold a project, write a Rust room, connect a typed browser client and ship a game.wasm. Every example on this page was built and run.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<div class="ambient-glow"></div>
+
+<nav class="top">
+  <div class="wrap">
+    <a class="logo" href="index.html">
+      <span class="logo-mark" role="img" aria-label="CYG logo"></span>
+      <span class="logo-name">CYG</span>
+    </a>
+    <div class="links">
+      <a href="index.html#transports">Transports</a>
+      <a href="index.html#features">Features</a>
+      <a href="index.html#code">Code</a>
+      <a href="index.html#compare">Benchmarks</a>
+      <a class="on" href="docs.html" aria-current="page">Docs</a>
+    </div>
+    <div class="spacer"></div>
+    <div class="nav-actions">
+      <button class="toc-open" id="tocOpen" type="button" aria-expanded="false" aria-controls="toc">Contents</button>
+      <button class="btn ghost theme-btn" id="themeBtn" type="button" aria-label="Switch between dark and light theme" title="Switch theme"><span class="theme-ico" aria-hidden="true"></span></button>
+      <a class="btn ghost" href="https://github.com/ananddub/cyg-server" rel="noopener">GitHub</a>
+      <a class="btn primary" href="#install">Get started</a>
+    </div>
+  </div>
+</nav>
+
+<div class="docs">
+  <aside class="toc" id="toc" aria-label="Table of contents">
+    <div class="toc-head"><b>On this page</b><button class="toc-close" id="tocClose" type="button" aria-label="Close contents">×</button></div>
+    <ol id="tocList">
+      <li><a href="#what">What CYG is</a>
+        <ol>
+          <li><a href="#what-is">What it is</a></li>
+          <li><a href="#what-not">What it is not</a></li>
+          <li><a href="#what-flow">How the pieces fit</a></li>
+        </ol>
+      </li>
+      <li><a href="#install">Install</a>
+        <ol>
+          <li><a href="#install-req">What you need</a></li>
+          <li><a href="#install-cmds">Install</a></li>
+        </ol>
+      </li>
+      <li><a href="#new">Create a project</a>
+        <ol>
+          <li><a href="#new-run">Create and enter it</a></li>
+          <li><a href="#new-files">What each file is</a></li>
+        </ol>
+      </li>
+      <li><a href="#room">The room</a>
+        <ol>
+          <li><a href="#room-hooks">Hooks</a></li>
+          <li><a href="#room-min">A minimal room</a></li>
+          <li><a href="#room-full">A fuller room</a></li>
+          <li><a href="#room-trackers">StateTracker vs MapTracker</a></li>
+        </ol>
+      </li>
+      <li><a href="#state">State</a>
+        <ol>
+          <li><a href="#state-channels">Reliable and unreliable fields</a></li>
+          <li><a href="#state-view">Per-client visibility: #[sync(view)] and Private&lt;T&gt;</a></li>
+          <li><a href="#state-bigint">64-bit integers</a></li>
+        </ol>
+      </li>
+      <li><a href="#messages">Messages</a>
+        <ol>
+          <li><a href="#msg-define">Define them</a></li>
+          <li><a href="#msg-send">Send from the room</a></li>
+          <li><a href="#msg-receive">Receive in the browser</a></li>
+        </ol>
+      </li>
+      <li><a href="#input">Input</a>
+        <ol>
+          <li><a href="#input-define">Define it</a></li>
+          <li><a href="#input-send">Send it from the client</a></li>
+          <li><a href="#input-recv">Receive it in the room</a></li>
+        </ol>
+      </li>
+      <li><a href="#client">The client</a>
+        <ol>
+          <li><a href="#client-gen">The generated file</a></li>
+          <li><a href="#client-main">Use it from a page</a></li>
+          <li><a href="#client-api">The API</a></li>
+        </ol>
+      </li>
+      <li><a href="#predict">Prediction (client-side prediction)</a>
+        <ol>
+          <li><a href="#predict-solves">What it solves</a></li>
+          <li><a href="#predict-when">When to use it</a></li>
+          <li><a href="#predict-flow">The flow you get out of the box</a></li>
+          <li><a href="#predict-gen">What the generated code does for you</a></li>
+          <li><a href="#predict-write">What you write</a></li>
+          <li><a href="#predict-check">Check that it works</a></li>
+          <li><a href="#predict-more">Going further</a></li>
+        </ol>
+      </li>
+      <li><a href="#run">Running it</a>
+        <ol>
+          <li><a href="#run-two">Two terminals</a></li>
+          <li><a href="#run-ports">What each port is</a></li>
+          <li><a href="#run-order">Order matters</a></li>
+        </ol>
+      </li>
+      <li><a href="#prod">Building for production</a>
+        <ol>
+          <li><a href="#prod-build">Build</a></li>
+          <li><a href="#prod-out">What comes out</a></li>
+          <li><a href="#prod-deploy">What you deploy</a></li>
+        </ol>
+      </li>
+      <li><a href="#config">Configuration</a>
+        <ol>
+          <li><a href="#cfg-file">The file</a></li>
+          <li><a href="#cfg-keys">Every key the template uses</a></li>
+          <li><a href="#cfg-reload">Change a value</a></li>
+          <li><a href="#cfg-more">Other keys</a></li>
+        </ol>
+      </li>
+      <li><a href="#trouble">Troubleshooting</a>
+        <ol>
+          <li><a href="#tr-quick">Quick checks</a></li>
+          <li><a href="#tr-gen">"Cannot find module './cyg.gen'"</a></li>
+          <li><a href="#tr-types">room.input, room.msg or onAdd("players") do not type-check</a></li>
+          <li><a href="#tr-404">404 on /matchmake</a></li>
+          <li><a href="#tr-ghost">A ghost player stays after a crash</a></li>
+          <li><a href="#tr-port">Port already in use</a></li>
+        </ol>
+      </li>
+      <li><a href="#limits">Limits and what is not covered yet</a>
+        <ol>
+          <li><a href="#lim-list">Limits</a></li>
+          <li><a href="#lim-ws">Forcing a transport</a></li>
+        </ol>
+      </li>
+    </ol>
+  </aside>
+  <div class="toc-backdrop" id="tocBackdrop"></div>
+
+  <main class="doc">
+    <p class="crumb"><a href="index.html">CYG</a> / Docs</p>
+    <h1>From zero to a running game server</h1>
+    <p class="lead">Install the CLI, scaffold a project, write a Rust room, and watch a typed browser client join it. Every command and example below was built with <code>cyg build</code> and run with <code>cyg dev</code> against the <code>feat/netcode-and-sdk</code> branch; <a class="link" href="#verified">what was and was not checked</a> is listed at the end.</p>
+
+    <section id="what">
+      <h2><span class="n">01</span>What CYG is</h2>
+      <div class="get"><b>What you get</b><ul>
+        <li>A room written in plain Rust: what happens on join, leave, every tick, every input and every message.</li>
+        <li>One <code>game.wasm</code>, run by the <code>cyg-server</code> binary. The server decides what is true.</li>
+        <li>A typed browser client generated from your Rust types, so state, messages and input are written once.</li>
+        <li>Only the state that changed goes over the wire (WebRTC or WebSocket in the browser; UDP and QUIC for native clients).</li>
+      </ul></div>
+      <h3 id="what-is">What it is</h3>
+      <p><strong>CYG is a server-authoritative multiplayer engine for Rust.</strong> You write one room as a Rust <code>impl</code> block (what happens when a player joins, leaves, sends input, or a tick passes). <code>cyg build</code> compiles it to a single <code>game.wasm</code>; the <code>cyg-server</code> binary runs that module inside Wasmtime, owns the truth about the game, and streams only the state that changed to every client. The browser client is generated from your Rust types, so the state, messages and input you use in TypeScript are typed from the Rust definitions and never written twice.</p>
+      <h3 id="what-not">What it is not</h3>
+      <p>It is not a renderer, an asset pipeline or a game framework: CYG moves state and input between a server room and clients, and you draw it with whatever you like (the templates use a plain <code>&lt;canvas&gt;</code> and a <code>&lt;pre&gt;</code>). It is not a hosted service or a peer-to-peer library: you run <code>cyg-server</code> yourself, and the server, not any client, decides what is true. It is not a batteries-included lobby product; matchmaking is a small HTTP endpoint (<code>/matchmake</code>) that seats a player in a room by name.</p>
+      <h3 id="what-flow">How the pieces fit</h3>
+<pre data-lang="text"><code>src/lib.rs  --cyg build-->  game.wasm  --loaded by-->  cyg-server  &lt;-- WebSocket / WebRTC -->  browser
+    |                                                                                          ^
+    +--cyg build / cyg dev-->  client/src/cyg.gen.ts  (typed client, imported by main.ts) ------+</code></pre>
+      <p class="eg-l">Minimal example</p>
+      <p>This is the whole server of a working game, exactly as <code>cyg new</code> writes it: it counts players and ticks, and every client sees both numbers live.</p>
+<pre data-lang="rust" data-gen="basic-lib.rs" data-f="src/lib.rs"><code>//! The whole game in one crate: `cyg build` compiles it to a single `game.wasm`.
+
+use engine_sdk::{self as cyg, AutoSync, Client, JoinOptions, StateSync, StateTracker};
+
+/// Synced to every client; `#[derive(StateSync)]` also feeds the generated `client/src/cyg.gen.ts`.
+#[derive(Debug, Clone, PartialEq, Default, StateSync)]
+pub struct World {
+    pub players: i32,
+    pub ticks: i32,
+}
+
+// Every `#[sync]` field is discovered by `cyg build` / `cyg dev`: a `StateTracker&lt;T&gt;` becomes `room.state.&lt;field&gt;`,
+// a `MapTracker&lt;T&gt;` becomes `room.state.&lt;field&gt;` (a Map) + `room.onAdd("&lt;field&gt;", ..)`, and `ClientMsg` / `ServerMsg`
+// (`#[derive(CygMessage)]`) become `room.msg.*` / `room.onMessage(..)`. Nothing to list in cyg.toml.
+// Entity ids are numbered for you in field order (each `MapTracker` gets its own block, a `StateTracker` an id after
+// the last block), so a default `StateTracker` and any number of maps never collide.
+#[derive(Default, AutoSync)]
+pub struct MainRoom {
+    #[sync]
+    world: StateTracker&lt;World&gt;,
+}
+
+#[cyg::room]
+impl MainRoom {
+    #[on_join]
+    fn joined(&amp;mut self, _client: Client, _options: JoinOptions) {
+        self.world.state.players += 1;
+    }
+
+    #[on_leave]
+    fn left(&amp;mut self, _client: Client) {
+        self.world.state.players -= 1;
+    }
+
+    #[on_tick]
+    fn tick(&amp;mut self) {
+        self.world.state.ticks += 1;
+    }
+}</code></pre>
+      <div class="mistake"><b>Common mistake</b>
+        <p>Opening <code>http://localhost:3000/</code> and expecting your game. The game server has no page: <code>GET /</code> is a 404 (it serves <code>/matchmake</code>, <code>/ws</code> and <code>/health</code>). The page is the Vite client on port 5173 (<a class="link" href="#run">section 10</a>). The second version of the same mistake is putting game rules in the client: anything the browser computes, a modified browser can lie about, so rules belong in the room.</p>
+      </div>
+    </section>
+
+    <section id="install">
+      <h2><span class="n">02</span>Install</h2>
+      <div class="get"><b>What you get</b><ul>
+        <li>The <code>cyg</code> CLI: <code>cyg new</code>, <code>cyg dev</code>, <code>cyg build</code>.</li>
+        <li>The <code>cyg-server</code> binary that runs your <code>game.wasm</code>.</li>
+        <li>A Rust toolchain that can compile rooms to WebAssembly.</li>
+      </ul></div>
+      <h3 id="install-req">What you need</h3>
+      <p>A Rust toolchain on the <strong>latest nightly</strong> with the <code>wasm32-unknown-unknown</code> target (rooms compile to it), and Node.js for the browser client (Node 22 was used here; the template's Vite 8 needs a recent Node).</p>
+      <h3 id="install-cmds">Install</h3>
+      <p class="eg-l">Minimal example</p>
+<pre data-lang="sh" data-f="shell"><code>rustup toolchain install nightly
+rustup default nightly
+rustup target add wasm32-unknown-unknown
+
+git clone https://github.com/ananddub/cyg-server
+cd cyg-server
+cargo install --path crates/cyg     # the `cyg` CLI
+cargo install --path .              # the `cyg-server` binary</code></pre>
+      <p>Both binaries land in <code>~/.cargo/bin</code>, which must be on your <code>PATH</code>. Check them:</p>
+<pre data-lang="sh" data-f="shell"><code>cyg --version        # cyg 0.1.0
+cyg-server --help    # first line: CYG high-frequency game server</code></pre>
+      <div class="note"><p><b class="t">Inside the checkout</b> a <code>rust-toolchain.toml</code> pins a dated nightly (<code>nightly-2026-12-01</code>) with the wasm targets, so <code>cargo install --path …</code> there uses that pin and rustup fetches it for you. The three <code>rustup</code> lines matter for projects you create elsewhere; update with <code>rustup update nightly</code>.</p></div>
+      <div class="mistake"><b>Common mistake</b>
+        <p>Installing <code>cyg</code> and <code>cyg-server</code> from two different checkouts, or leaving an old <code>cyg-server</code> on your <code>PATH</code>. <code>cyg dev</code> starts the <code>cyg-server</code> that sits next to <code>cyg</code>, prints which one it uses (<code>cyg: using cyg-server …</code>) and warns when that file is older than <code>cyg</code>. Reinstall both from the same checkout when you see the warning.</p>
+      </div>
+    </section>
+
+    <section id="new">
+      <h2><span class="n">03</span>Create a project</h2>
+      <div class="get"><b>What you get</b><ul>
+        <li>A project that already builds and runs: a Rust room, a <code>cyg.toml</code> and a Vite + TypeScript client.</li>
+        <li>One crate and one <code>game.wasm</code>; the typed client is generated for you on the first <code>cyg dev</code> or <code>cyg build</code>.</li>
+        <li>A second template with client-side prediction already wired (<a class="link" href="#predict">section 9</a>).</li>
+      </ul></div>
+      <h3 id="new-run">Create and enter it</h3>
+      <p class="eg-l">Minimal example</p>
+<pre data-lang="sh" data-f="shell"><code>cyg new my-game
+cd my-game</code></pre>
+      <p><code>cyg new my-game</code> writes (output trimmed):</p>
+<pre data-lang="text"><code>created ./my-game
+
+next:
+  cd ./my-game
+  cyg dev                                   # the game server (terminal 1)
+  cd client &amp;&amp; npm install &amp;&amp; npm run dev   # the browser client (terminal 2), then open http://localhost:5173</code></pre>
+      <p id="new-templates">Add <code>--template predict</code> for a client-side-prediction starter (<a class="link" href="#predict">section 9</a>). The project is <strong>one crate, one <code>game.wasm</code></strong>:</p>
+      <h3 id="new-files">What each file is</h3>
+      <div class="tbl wrapc"><table>
+        <tr><th>File</th><th>What it is</th></tr>
+        <tr><td><code>Cargo.toml</code></td><td>The room crate. <code>crate-type = ["cdylib", "rlib"]</code>, depends on <code>engine-sdk</code> by a path to the checkout <code>cyg</code> was built from, and has an empty <code>[workspace]</code> so it builds on its own. <code>--sdk-git &lt;url&gt;</code> writes git dependencies instead, so the manifest holds no machine-specific path.</td></tr>
+        <tr><td><code>src/lib.rs</code></td><td>Your room: state structs, messages, input, and the <code>#[cyg::room]</code> impl. The default template is the smallest room, a synced <code>World</code> with a player counter and a tick counter.</td></tr>
+        <tr><td><code>cyg.toml</code></td><td>Server settings plus a <code>[cli]</code> table for the generator (<a class="link" href="#config">section 12</a>).</td></tr>
+        <tr><td><code>client/package.json</code>, <code>vite.config.ts</code>, <code>tsconfig.json</code>, <code>index.html</code></td><td>A Vite + TypeScript client. <code>vite.config.ts</code> proxies <code>/matchmake</code> and <code>/ws</code> to the game server, reading <code>web_port</code> from <code>cyg.toml</code>, so no environment variable is needed in development.</td></tr>
+        <tr><td><code>client/src/main.ts</code></td><td>The page: joins the room and prints state. Yours to edit.</td></tr>
+        <tr><td><code>client/src/vendor/cyg-web/</code></td><td>The CYG browser runtime (<code>cyg_web.js</code>, <code>cyg_web_bg.wasm</code> and typings), copied in. Do not edit.</td></tr>
+        <tr><td><code>client/src/env.d.ts</code>, <code>client/public/favicon.svg</code></td><td>Vite typings and a favicon, so the browser never asks for a missing <code>/favicon.ico</code>.</td></tr>
+        <tr><td><code>.gitignore</code>, <code>README.md</code>, <code>Cargo.lock</code></td><td>Ignores <code>target/</code>, <code>node_modules/</code>, <code>dist/</code>, <code>game.wasm</code>, <code>game.cwasm</code>, <code>game.predict.wasm</code>.</td></tr>
+        <tr><td><code>client/src/cyg.gen.ts</code></td><td><strong>Not there yet.</strong> It is generated by <code>cyg build</code> / <code>cyg dev</code> from your Rust types (<a class="link" href="#client">section 8</a>).</td></tr>
+      </table></div>
+      <div class="mistake"><b>Common mistake</b>
+        <p>Running <code>cyg new</code> into a folder that already has files, or with a name that is not a valid crate name. It refuses, and writes nothing:</p>
+<pre data-lang="text"><code>cyg: error: ./pred already exists and is not empty
+cyg: error: invalid project name "My Game": use lowercase letters, digits, '-' or '_', starting with a letter</code></pre>
+      </div>
+    </section>
+
+    <section id="room">
+      <h2><span class="n">04</span>The room</h2>
+      <div class="get"><b>What you get</b><ul>
+        <li>Hooks for everything a room reacts to, wired by attribute: no trait to implement, no registration code.</li>
+        <li><code>#[derive(AutoSync)]</code>: mark fields with <code>#[sync]</code> and only their changes are sent, with no flush call.</li>
+        <li>Two containers for synced state: <code>StateTracker</code> (one value) and <code>MapTracker</code> (many).</li>
+      </ul></div>
+      <h3 id="room-hooks">Hooks</h3>
+      <p>A room is a struct plus an <code>impl</code> marked <code>#[cyg::room]</code>. Each method gets one hook attribute:</p>
+      <ul>
+        <li><code>#[on_join]</code>: a client was seated. Receives the <code>Client</code> and the join options.</li>
+        <li><code>#[on_leave]</code>: the client left or was dropped for good. An optional <code>consented: bool</code> says whether it chose to.</li>
+        <li><code>#[on_tick]</code>: every server tick (<code>tick_rate</code>, 30 Hz in the template). Optional <code>tick: i32</code> and <code>dt: f32</code>.</li>
+        <li><code>#[on_message]</code>, <code>#[on_step]</code> / <code>#[on_input]</code>, <code>#[on_drop]</code>, <code>#[on_reconnect]</code>, <code>#[on_create]</code>: see <a class="link" href="#messages">messages</a>, <a class="link" href="#input">input</a> and <a class="link" href="#trouble">troubleshooting</a>.</li>
+      </ul>
+      <p>Parameters are matched by type, so you can drop what you do not use: <code>&amp;RoomContext</code> (as <code>ctx</code>) is optional everywhere. <code>#[derive(AutoSync)]</code> on the room struct marks which fields are synced to clients: every field with <code>#[sync]</code> is diffed each tick and only the changes are sent, with no flush call.</p>
+      <h3 id="room-min">A minimal room</h3>
+      <p>Join options, one synced struct per player, join and leave. It was built with <code>cyg build</code> and a Node client joined it with <code>{ name: "Rocky" }</code> and read <code>[["1", { x: 0, z: 0, name: "Rocky" }]]</code>.</p>
+<pre data-lang="rust" data-gen="mini-lib.rs" data-f="src/lib.rs"><code>use engine_sdk::{self as cyg, AutoSync, Client, CygOptions, Deserialize, MapTracker, StateSync};
+
+#[derive(Default, Deserialize, CygOptions)]
+#[serde(crate = "engine_sdk::serde")]
+pub struct Options {
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Default, Clone, PartialEq, StateSync)]
+pub struct PlayerSt {
+    pub x: f32,
+    pub z: f32,
+    #[sync(reliable)]
+    pub name: String,
+}
+
+#[derive(Default, AutoSync)]
+pub struct MainRoom {
+    #[sync]
+    players: MapTracker&lt;PlayerSt&gt;,
+}
+
+#[cyg::room(max_clients = 16)]
+impl MainRoom {
+    #[on_join]
+    fn joined(&amp;mut self, client: Client, options: Options) {
+        self.players.insert(client.id(), PlayerSt { name: options.name, ..Default::default() });
+    }
+
+    #[on_leave]
+    fn left(&amp;mut self, client: Client) {
+        self.players.remove(client.id());
+    }
+}</code></pre>
+      <h3 id="room-full">A fuller room</h3>
+      <p>Here is a complete room, <code>src/lib.rs</code> of the <code>arena</code> project used throughout this page. It compiles with <code>cyg build</code> and was run with <code>cyg dev</code>:</p>
+<pre data-lang="rust" data-f="src/lib.rs"><code>use engine_sdk::{
+    self as cyg, AutoSync, Client, CygInput, CygMessage, CygOptions, Deserialize, MapTracker,
+    Private, RoomContext, StateSync, StateTracker, StateView,
+};
+
+/// Join options: `connectMainRoom(url, { options: { name: "Rocky" } })`.
+#[derive(Default, Deserialize, CygOptions)]
+#[serde(crate = "engine_sdk::serde")]
+pub struct Options {
+    #[serde(default)]
+    pub name: String,
+}
+
+/// One entity per player (a `MapTracker` entry).
+#[derive(Debug, Clone, PartialEq, Default, StateSync)]
+#[sync(default = "unreliable")] // fields stream as often as they change...
+pub struct PlayerSt {
+    pub x: f32,
+    pub z: f32,
+    #[sync(reliable)] // ...except these: never lost
+    pub hp: i32,
+    #[sync(reliable)]
+    pub name: String,
+    #[sync(reliable, view)] // only clients the StateView grants
+    pub role: String,
+    #[sync(reliable)] // only the owner is sent this
+    pub hand: Private&lt;i32&gt;,
+}
+
+/// One value for the whole room (a `StateTracker`).
+#[derive(Debug, Clone, PartialEq, Default, StateSync)]
+pub struct RoundSt {
+    pub players: i32,
+    pub ticks: i32,
+}
+
+/// Server -&gt; client.
+#[derive(CygMessage, Debug, Clone, PartialEq)]
+pub enum ServerMsg {
+    Moved { id: i32, x: f32, z: f32 },
+    Taunt { from: i32 },
+    Welcome { you: i32, seed: u64 },
+}
+
+/// Client -&gt; server (besides input frames).
+#[derive(CygMessage, Debug, Clone, PartialEq)]
+pub enum ClientMsg {
+    Hello,
+    Taunt,
+    Say { text: String },
+}
+
+/// Client -&gt; server, every frame: a compact binary command.
+#[derive(CygInput, Debug, Clone, Copy, PartialEq)]
+pub enum Cmd {
+    Move { dx: i8, dz: i8 },
+    Heal { amount: u8 },
+    Shoot { target: i32 },
+}
+
+#[derive(Default, AutoSync)]
+pub struct MainRoom {
+    #[sync]
+    players: MapTracker&lt;PlayerSt&gt;,
+    #[sync]
+    round: StateTracker&lt;RoundSt&gt;,
+    #[view]
+    view: StateView,
+}
+
+#[cyg::room(max_clients = 8)]
+impl MainRoom {
+    #[on_join]
+    fn joined(&amp;mut self, client: Client, options: Options) {
+        let name = if options.name.is_empty() { format!("player{}", client.id()) } else { options.name };
+        self.players.insert(
+            client.id(),
+            PlayerSt {
+                hp: 100,
+                name,
+                role: "spy".into(),
+                hand: Private::new(client, 7),
+                ..Default::default()
+            },
+        );
+        // `show`/`allow` take the *wire* id of the entity, not the map key.
+        self.view.allow(client, self.players.wire_id(client.id()));
+        self.round.state.players += 1;
+    }
+
+    #[on_leave]
+    fn left(&amp;mut self, client: Client) {
+        self.players.remove(client.id());
+        self.round.state.players -= 1;
+    }
+
+    #[on_tick]
+    fn tick(&amp;mut self) {
+        self.round.state.ticks += 1;
+    }
+
+    /// Typed client message, already decoded.
+    #[on_message]
+    fn message(&amp;mut self, ctx: &amp;RoomContext, client: Client, msg: ClientMsg) {
+        match msg {
+            ClientMsg::Hello =&gt; client.send(&amp;ServerMsg::Welcome { you: client.id(), seed: 9_007_199_254_740_993 }),
+            ClientMsg::Taunt =&gt; ctx.broadcast(&amp;ServerMsg::Taunt { from: client.id() }),
+            ClientMsg::Say { text } =&gt; {
+                if let Some(p) = self.players.get_mut(client.id()) {
+                    p.name = text;
+                }
+            }
+        }
+    }
+
+    /// Typed input: every `CygInput` frame lands here, decoded.
+    #[on_step]
+    fn input(&amp;mut self, ctx: &amp;RoomContext, client: Client, _number: u32, cmd: &amp;Cmd) {
+        let Some(p) = self.players.get_mut(client.id()) else { return };
+        match *cmd {
+            Cmd::Move { dx, dz } =&gt; {
+                p.x += f32::from(dx) / 100.0;
+                p.z += f32::from(dz) / 100.0;
+                ctx.emit(&amp;ServerMsg::Moved { id: client.id(), x: p.x, z: p.z });
+            }
+            Cmd::Heal { amount } =&gt; p.hp = (p.hp + i32::from(amount)).min(100),
+            Cmd::Shoot { target } =&gt; {
+                if let Some(t) = self.players.get_mut(target) {
+                    t.hp -= 10;
+                }
+            }
+        }
+    }
+}</code></pre>
+      <h3 id="room-trackers">StateTracker vs MapTracker</h3>
+      <p>Both live in a <code>#[sync]</code> field and hold a <code>#[derive(StateSync)]</code> struct; the difference is how many of that struct exist.</p>
+      <div class="tbl wrapc"><table>
+        <tr><th></th><th><code>StateTracker&lt;T&gt;</code></th><th><code>MapTracker&lt;T&gt;</code></th></tr>
+        <tr><td>Holds</td><td>exactly one <code>T</code>: a singleton for the whole room</td><td>many <code>T</code>, keyed by an <code>i32</code> (usually <code>client.id()</code>)</td></tr>
+        <tr><td>Rust</td><td><code>self.round.state.ticks += 1</code> (the value is the <code>.state</code> field)</td><td><code>insert(id, T)</code>, <code>get(id)</code>, <code>get_mut(id)</code>, <code>remove(id)</code>, <code>len()</code></td></tr>
+        <tr><td>Client</td><td><code>room.state.round</code>: one plain object</td><td><code>room.state.players</code>: a <code>Map</code>, plus <code>room.onAdd</code> / <code>onChange</code> / <code>onRemove</code> for <code>"players"</code></td></tr>
+        <tr><td>Use it for</td><td>round timer, score, phase, player count: things there is one of</td><td>players, bullets, pickups: things that appear and disappear</td></tr>
+      </table></div>
+      <p>The ids are numbered for you in field order: the n-th <code>MapTracker</code> owns the id block <code>n * 0x10000 …</code> and each <code>StateTracker</code> takes one id after the last block, so any mix of them never collides. Note that the <em>map key</em> (<code>client.id()</code>) and the entity's <em>wire id</em> differ for every map after the first; <code>players.wire_id(key)</code> gives the wire id, which <code>StateView</code> needs (<a class="link" href="#state">section 5</a>). To pick ids yourself use <code>MapTracker::new().raw_ids()</code> or <code>StateTracker::for_entity(id, …)</code>.</p>
+      <div class="note"><p><b class="t">The generator reads your room.</b> Which kinds exist in TypeScript (<code>"players"</code>) comes from your <code>MapTracker</code> fields. A room with no <code>MapTracker</code> has no kinds, which is why <code>room.onAdd("players", …)</code> does not compile there (<a class="link" href="#trouble">troubleshooting</a>).</p></div>
+      <div class="mistake"><b>Common mistake</b>
+        <p><strong>Leaving off <code>#[sync]</code>.</strong> A field without it is plain Rust memory: nothing is sent, and the generator does not see it. With no <code>#[sync]</code> field at all, the generated <code>MainRoom</code> has no <code>state</code> or <code>listen</code>, and the client fails to compile:</p>
+<pre data-lang="text"><code>src/main.ts(16,24): error TS2339: Property 'state' does not exist on type 'MainRoom'.
+src/main.ts(17,6): error TS2339: Property 'listen' does not exist on type 'MainRoom'.</code></pre>
+        <p><strong>Keeping the types private.</strong> The generator links your crate and reads the types, so a <code>struct</code> or <code>enum</code> without <code>pub</code> stops <code>cyg build</code> with <code>error[E0603]: struct `Player` is private</code>. Make state, message and input types <code>pub</code>.</p>
+      </div>
+    </section>
+
+    <section id="state">
+      <h2><span class="n">05</span>State</h2>
+      <div class="get"><b>What you get</b><ul>
+        <li>Plain Rust structs become synced state with one derive (<code>StateSync</code>); the client gets the same shape, typed.</li>
+        <li>A channel per field: reliable for what must never be lost, unreliable for what changes every tick.</li>
+        <li>Per-client secrecy: <code>Private&lt;T&gt;</code> for owner-only values, <code>#[sync(view)]</code> + <code>StateView</code> for values you grant.</li>
+      </ul></div>
+      <p><code>#[derive(StateSync)]</code> makes a struct syncable (it also needs <code>Clone</code>, <code>PartialEq</code>, <code>Default</code>). Fields can be numbers, <code>bool</code>, <code>String</code>, and a few vector types.</p>
+      <h3 id="state-channels">Reliable and unreliable fields</h3>
+      <p>Each field travels on one of two channels (minimal example below). <strong>Reliable</strong> (the default) is never lost or reordered: use it for health, names, scores. <strong>Unreliable</strong> may be dropped because the next patch supersedes it: use it for positions that change every tick. Mark the minority:</p>
+      <p class="eg-l">Minimal example</p>
+<pre data-lang="rust"><code>#[derive(Debug, Clone, PartialEq, Default, StateSync)]
+#[sync(default = "unreliable")]      // every field streams unreliably...
+pub struct PlayerSt {
+    pub x: f32,
+    pub z: f32,
+    #[sync(reliable)]                // ...except the ones marked reliable
+    pub hp: i32,
+}</code></pre>
+      <p>Without the struct-level <code>default</code>, fields are reliable unless marked <code>#[sync(unreliable)]</code>.</p>
+      <h3 id="state-view">Per-client visibility: <code>#[sync(view)]</code> and <code>Private&lt;T&gt;</code></h3>
+      <p>Two ways to keep a field from some clients; both are in <code>PlayerSt</code> above (<code>role</code> and <code>hand</code>):</p>
+      <ul>
+        <li><strong><code>Private&lt;T&gt;</code></strong> wraps a value only its owner is sent: <code>hand: Private&lt;i32&gt;</code>, created with <code>Private::new(client, 7)</code>. It derefs to <code>T</code>.</li>
+        <li><strong><code>#[sync(view)]</code></strong> marks a field that is hidden until you grant it. Add a <code>#[view] view: StateView</code> field to the room, then call <code>view.allow(client, wire_id)</code> for each client that may see that entity's view fields. <code>#[sync(view = 3)]</code> uses tag 3 (<code>0..64</code>), granted with <code>allow_tag(client, wire_id, 3)</code>.</li>
+      </ul>
+      <p>Two clients, Alice and Bob, joined to the room above. What each one's <code>room.state.players</code> held (captured from a real run):</p>
+<pre data-lang="text"><code>Alice sees  "2": { name: "Bob",   role: "",    hand: 0 }   "1": { name: "Alice", role: "spy", hand: 7 }
+Bob sees    "2": { name: "Bob",   role: "spy", hand: 7 }   "1": { name: "Alice", role: ""   , hand: 0 }</code></pre>
+      <p>Everyone gets <code>x</code>, <code>z</code>, <code>hp</code> and <code>name</code>; each sees <code>role</code> and <code>hand</code> only for themselves. Hidden fields read as their zero value on the client. For hiding a whole entity, <code>#[sync(view_entity)]</code> on the struct makes it default-deny until <code>view.show(client, wire_id)</code>.</p>
+      <h3 id="state-bigint">64-bit integers</h3>
+      <div class="warn"><p><b class="t">64-bit integers are <code>bigint</code>.</b> A Rust <code>u64</code> / <code>i64</code> (a synced field, a message or input field) is a <code>bigint</code> in the generated TypeScript and at runtime, exact beyond 2<sup>53</sup>. Before this audit fix they arrived as rounded <code>number</code>s, so code that did arithmetic on them needs <code>BigInt(…)</code> / <code>n</code> literals now. <code>usize</code> / <code>isize</code> stay <code>number</code>.</p></div>
+      <div class="mistake"><b>Common mistake</b>
+        <p><strong>Expecting a hidden field to arrive without a grant.</strong> A <code>#[sync(view)]</code> field is only sent to clients you <code>allow</code>, and the grant takes the entity's <em>wire id</em> (<code>self.players.wire_id(client.id())</code>), not the map key. Without it the client reads the zero value: in the run above Alice saw Bob's <code>role</code> as <code>""</code> and <code>hand</code> as <code>0</code>. If a secret shows up empty for its own owner too, the <code>allow</code> call is missing. And never put a secret in a plain field: everything not marked <code>view</code> or <code>Private</code> goes to everyone.</p>
+      </div>
+    </section>
+
+    <section id="messages">
+      <h2><span class="n">06</span>Messages</h2>
+      <div class="get"><b>What you get</b><ul>
+        <li>Typed server-to-client events (<code>ServerMsg</code>) and client-to-server requests (<code>ClientMsg</code>), one enum each.</li>
+        <li>Three ways to send: to everyone (<code>ctx.emit</code> / <code>ctx.broadcast</code>), to everyone else (<code>broadcast_except</code>), to one client (<code>client.send</code>).</li>
+        <li>A handler per variant in the browser: <code>room.onMessage("Taunt", …)</code>, with the fields typed.</li>
+      </ul></div>
+      <h3 id="msg-define">Define them</h3>
+      <p>State is for what every client should converge on. Use messages for events: a shot was fired, a player taunted. A message type is an enum with <code>#[derive(CygMessage)]</code>. By convention two are discovered automatically: <code>ServerMsg</code> (server to client) and <code>ClientMsg</code> (client to server). Both are in the room above.</p>
+<pre data-lang="rust"><code>#[derive(CygMessage, Debug, Clone, PartialEq)]
+pub enum ServerMsg {
+    Moved { id: i32, x: f32, z: f32 },
+    Taunt { from: i32 },
+    Welcome { you: i32, seed: u64 },
+}</code></pre>
+      <h3 id="msg-send">Send from the room</h3>
+      <p>Sending from the room:</p>
+      <ul>
+        <li><code>ctx.emit(&amp;msg)</code> and <code>ctx.broadcast(&amp;msg)</code>: to <strong>every</strong> connected client (same thing). <code>ctx.broadcast_except(client, &amp;msg)</code> skips one.</li>
+        <li><code>client.send(&amp;msg)</code>: to <strong>one</strong> client, as in the <code>Hello</code> reply.</li>
+      </ul>
+      <h3 id="msg-receive">Receive in the browser</h3>
+      <p class="eg-l">Minimal example</p>
+      <p>Receiving in the browser, typed by tag. The handler gets exactly that variant, and a Rust <code>u64</code> field is a <code>bigint</code>:</p>
+<pre data-lang="ts"><code>room.onMessage("Taunt", (m) =&gt; console.log(`player ${m.from} taunts`));
+room.onMessage("Welcome", (m) =&gt; console.log(m.you, m.seed));   // m.seed === 9007199254740993n
+room.msg.Hello();            // a ClientMsg: room.msg.&lt;Variant&gt;(…)
+room.msg.Say({ text: "Bob" });</code></pre>
+      <p>On the Rust side a typed <code>#[on_message] fn(&amp;mut self, [ctx,] client, msg: ClientMsg)</code> receives the decoded enum.</p>
+      <div class="mistake"><b>Common mistake</b>
+        <p><strong>Greeting a client from <code>#[on_join]</code>.</strong> <code>connectMainRoom</code> resolves after the join, and a <code>ctx.emit</code> or <code>client.send</code> made inside <code>on_join</code> was not delivered to the joining client in testing (the handler was registered immediately after the join). That is why <code>Welcome</code> is a reply to <code>Hello</code>: register handlers, then ask. Put what a client needs at join in <em>state</em>, which a late joiner always receives.</p>
+      </div>
+    </section>
+
+    <section id="input">
+      <h2><span class="n">07</span>Input</h2>
+      <div class="get"><b>What you get</b><ul>
+        <li>A compact binary input enum (<code>CygInput</code>): a few bytes per frame instead of JSON.</li>
+        <li>Simple client calls: <code>room.move(dx, dy)</code> sends one movement frame, and <code>room.sendInput(room.input.&lt;Variant&gt;(…))</code> sends any other input.</li>
+        <li>A typed handler on the server: your <code>Cmd</code> arrives decoded, with the client's command number.</li>
+      </ul></div>
+      <h3 id="input-define">Define it</h3>
+      <p>Input is the per-frame stream of what a player is doing. It is a compact binary enum with <code>#[derive(CygInput)]</code>, not a JSON message, because it is sent constantly:</p>
+<pre data-lang="rust"><code>#[derive(CygInput, Debug, Clone, Copy, PartialEq)]
+pub enum Cmd {
+    Move { dx: i8, dz: i8 },
+    Heal { amount: u8 },
+    Shoot { target: i32 },
+}</code></pre>
+      <h3 id="input-send">Send it from the client</h3>
+      <p class="eg-l">Minimal example</p>
+      <p><strong>Client.</strong> A movement frame is one call. Other variants go through <code>room.sendInput(room.input.&lt;Variant&gt;(…))</code>:</p>
+<pre data-lang="ts"><code>room.move(100, 0);
+room.sendInput(room.input.Shoot(2));</code></pre>
+      <h3 id="input-recv">Receive it in the room</h3>
+      <p><strong>Room.</strong> The usual form is a typed <code>#[on_step]</code> with a <code>Client</code>, the input number and a reference to your enum (see <code>input</code> in the room above). The macro decodes every frame for you; <code>number</code> is the client's command number, used for reconciliation.</p>
+<pre data-lang="rust"><code>#[on_step]
+fn input(&amp;mut self, ctx: &amp;RoomContext, client: Client, _number: u32, cmd: &amp;Cmd) { /* match *cmd */ }</code></pre>
+    </section>
+
+    <section id="client">
+      <h2><span class="n">08</span>The client</h2>
+      <div class="get"><b>What you get</b><ul>
+        <li>One generated file, <code>client/src/cyg.gen.ts</code>, with every type and API below: nothing is written by hand.</li>
+        <li>A connect function named after your room (<code>connectMainRoom</code>) that joins, waits for the schemas and checks they match.</li>
+        <li>Live state (<code>room.state</code>) plus hooks: <code>listen</code>, <code>onAdd</code>, <code>onChange</code>, <code>onRemove</code>.</li>
+      </ul></div>
+      <h3 id="client-gen">The generated file</h3>
+      <p><code>cyg build</code> and <code>cyg dev</code> compile a small native program that asks your <code>StateSync</code>, <code>CygMessage</code>, <code>CygInput</code> and <code>CygOptions</code> types for their TypeScript, and write one dependency-free module: <code>client/src/cyg.gen.ts</code> (the path comes from <code>[cli] ts_out</code>). It contains the entity interfaces, <code>room.input</code>, <code>room.msg</code>, <code>room.onMessage</code>, the state hooks, and a connect function named after <code>ts_room</code>: <code>ts_room = "main"</code> gives <code>MainRoom</code> and <code>connectMainRoom</code>. On join it also checks a schema hash, so a stale <code>cyg.gen.ts</code> fails with <em>Schema mismatch — run cyg build</em> rather than sending wrong variant ids.</p>
+      <p>For the arena room it generated, among others:</p>
+<pre data-lang="ts"><code>export type Kind = "players";
+export interface PlayerSt { x: number; z: number; hp: number; name: string; role: string; hand: number; }
+export type ServerMsg = { type: "Moved"; id: number; x: number; z: number } | { type: "Taunt"; from: number } | { type: "Welcome"; you: number; seed: bigint };
+export type Cmd = { type: "Move"; dx: number; dz: number } | { type: "Heal"; amount: number } | { type: "Shoot"; target: number };
+export interface Options { name?: string; }</code></pre>
+      <h3 id="client-main">Use it from a page</h3>
+      <p class="eg-l">Minimal example</p>
+<pre data-lang="ts"><code>import { connectMainRoom } from "./cyg.gen";
+
+const room = await connectMainRoom("http://localhost:3000", { options: { name: "Rocky" } });
+room.onAdd("players", (p, id) =&gt; console.log("joined", id, p.name));</code></pre>
+      <p>The page that uses it, <code>client/src/main.ts</code> (it passes <code>tsc --noEmit</code>; the same calls were run from a Node client against <code>cyg dev</code>):</p>
+<pre data-lang="ts" data-f="client/src/main.ts"><code>import { connectMainRoom } from "./cyg.gen";
+
+const out = document.getElementById("out")!;
+const lines: string[] = [];
+function log(line: string) {
+  lines.push(line);
+  out.textContent = lines.slice(-20).join("\n");
+}
+
+const base = import.meta.env.VITE_SERVER_URL || `${location.protocol}//${location.host}`;
+const room = await connectMainRoom(base, { options: { name: "Rocky" } });
+log(`joined as ${room.sessionId}`);
+
+// Server messages: `ctx.emit` / `ctx.broadcast` / `client.send` on the Rust side.
+room.onMessage("Welcome", (m) =&gt; log(`welcome ${m.you}, seed ${m.seed}`)); // `seed` is a bigint (Rust u64)
+room.onMessage("Taunt", (m) =&gt; log(`player ${m.from} taunts`));
+room.msg.Hello(); // a ClientMsg; the reply above arrives after the handler is registered
+
+// State: a Map per `MapTracker`, one object per `StateTracker`.
+room.onAdd("players", (p, id) =&gt; log(`+ ${p.name} (${id}) hp=${p.hp}`));
+room.onChange("players", (p, id) =&gt; log(`~ ${id} at ${p.x.toFixed(2)}, ${p.z.toFixed(2)}`));
+room.onRemove("players", (_p, id) =&gt; log(`- ${id}`));
+room.listen(room.state.round, "players", (n) =&gt; log(`players: ${n}`));
+
+// Input: build the typed bytes, send them.
+const keys: Record&lt;string, [number, number]&gt; = { ArrowRight: [100, 0], ArrowLeft: [-100, 0], ArrowUp: [0, -100], ArrowDown: [0, 100] };
+addEventListener("keydown", (e) =&gt; {
+  const d = keys[e.key];
+  if (d) room.move(d[0], d[1]);
+  if (e.key === " ") room.msg.Taunt();
+});</code></pre>
+      <h3 id="client-api">The API</h3>
+      <div class="tbl wrapc"><table>
+        <tr><th>API</th><th>What it does</th></tr>
+        <tr><td><code>connectMainRoom(url, { options })</code></td><td>Joins or creates the room named by <code>ts_room</code> and resolves when the schemas arrived. <code>options</code> is typed by your <code>#[derive(CygOptions)]</code> struct. Also: <code>transport</code> (<code>"auto"</code> | <code>"webrtc"</code> | <code>"ws"</code>), <code>checkSchema</code>. <code>MainRoom.join(url, …)</code> is the same without waiting.</td></tr>
+        <tr><td><code>room.sessionId</code></td><td>Your player id as a string (it is the key into <code>room.state.players</code>).</td></tr>
+        <tr><td><code>room.state</code></td><td>Everything synced, kept live: a <code>Map</code> per <code>MapTracker</code> (<code>room.state.players</code>, keyed by the entity's index as a string) and one object per <code>StateTracker</code> (<code>room.state.round</code>).</td></tr>
+        <tr><td><code>room.listen(entity, "field", fn)</code></td><td><code>fn(value, previous)</code> whenever that field changes, <strong>and once right away</strong> with the current value, so a late joiner starts from the state. Returns an unsubscribe function.</td></tr>
+        <tr><td><code>room.onAdd(kind, fn)</code></td><td><code>fn(entity, key)</code> for each entity already there and each added later.</td></tr>
+        <tr><td><code>room.onChange(kind, fn)</code> / <code>onRemove</code></td><td>After a patch changed an entity / when one was removed (it gets the last value).</td></tr>
+        <tr><td><code>room.onMessage(tag, fn)</code>, <code>room.msg.*</code></td><td><a class="link" href="#messages">Section 6</a>.</td></tr>
+        <tr><td><code>room.input.*</code>, <code>room.sendInput(bytes)</code></td><td><a class="link" href="#input">Section 7</a>.</td></tr>
+        <tr><td><code>room.leave()</code></td><td>Leaves and frees the seat at once. Closing the tab does this for you.</td></tr>
+      </table></div>
+      <div class="mistake"><b>Common mistake</b>
+        <p><strong>Indexing the state with a number.</strong> The keys of <code>room.state.players</code> are strings, and so is <code>room.sessionId</code>. <code>players.get(Number(room.sessionId))</code> does not compile:</p>
+<pre data-lang="text"><code>error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.</code></pre>
+        <p>Use <code>room.state.players.get(room.sessionId)</code>. A second mistake is editing <code>cyg.gen.ts</code>: it starts with <em>Do not edit by hand</em> and is overwritten by the next <code>cyg dev</code> save.</p>
+      </div>
+    </section>
+
+    <section id="predict">
+      <h2><span class="n">09</span>Prediction (client-side prediction)</h2>
+      <p>Prediction is optional, and you do not write the machinery. <code>cyg new my-game --template predict</code> gives you a working predicted game; to make your own you write <strong>two things</strong>: your input enum and one server-side step function. Everything else on this page (loading, numbering, replaying, reconciling, smoothing) is generated or built in.</p>
+      <div class="get"><b>What you get</b><ul>
+        <li>Your own movement feels instant at any latency: the browser applies each input the moment you press the key, without waiting for the server.</li>
+        <li>The server stays the authority: it runs the very same step on the inputs it receives, and the browser corrects itself when the server disagrees.</li>
+        <li>No hand-written tick loop, input numbering, replay or interpolation code: the template, three derive macros and <code>cyg build</code> provide it.</li>
+        <li>A counter on the page, <strong>N unacked</strong>, that shows the prediction is live (<a class="link" href="#predict-check">how to read it</a>).</li>
+      </ul></div>
+      <h3 id="predict-solves">What it solves</h3>
+      <p>In a server-authoritative game your key press travels to the server, the server moves you, and the new position travels back. At 100 ms round trip your own character reacts 100 ms late; that feels like wading through mud. Prediction removes the wait for the player's <em>own</em> entity: the browser runs the same movement code immediately, and when the server's answer arrives it only has to <strong>reconcile</strong> (re-apply the inputs the server has not confirmed yet on top of the server's state, and ease away any difference). Other players are not predicted; they are drawn slightly in the past, interpolated between server updates.</p>
+      <h3 id="predict-when">When to use it</h3>
+      <ul>
+        <li><strong>Use it</strong> when the player controls one entity directly in real time (walking, driving, flying) and the movement is deterministic: the new state depends only on the old state and the input.</li>
+        <li><strong>Skip it</strong> for turn-based or menu-driven games, for slow-changing state, and for anything whose outcome the client cannot know (a hit that depends on other players, loot rolls). Send those as <a class="link" href="#messages">messages</a> and wait for the server.</li>
+        <li><strong>Start without it.</strong> The plain template is simpler; move to the predict template when your own movement feels laggy.</li>
+      </ul>
+      <h3 id="predict-flow">The flow you get out of the box</h3>
+      <p class="eg-l">Minimal example</p>
+<pre data-lang="sh" data-f="shell"><code>cyg new racer --template predict
+cd racer
+cyg dev                                        # terminal 1: server on :3000
+cd client &amp;&amp; npm install &amp;&amp; npm run dev       # terminal 2: open http://localhost:5173</code></pre>
+      <p>Arrow keys or WASD move your square. Per input, this happens, and none of it is code you write:</p>
+      <ol class="steps">
+        <li><strong>Browser, at once.</strong> Once per server tick (30 per second) while a movement key is held, the page calls <code>room.predict.move(dx, dz)</code>. That <em>applies</em> the input locally through <code>game.predict.wasm</code> (your square moves now) and <em>sends</em> it, numbered, to the server. An idle frame sends nothing.</li>
+        <li><strong>Server, authoritative.</strong> The room's <code>#[on_step]</code> receives the decoded <code>Cmd</code> and runs <code>step(player, cmd)</code>: the identical function the browser just ran.</li>
+        <li><strong>Server to browser.</strong> The updated <code>x</code> / <code>z</code> arrive in the next state patch, together with an acknowledgement: the highest input number the server has run (<code>room.lastCommandAck</code>).</li>
+        <li><strong>Reconcile.</strong> The browser starts from the server's position, replays the inputs sent after the acknowledged one, and compares with what it had predicted. If they match (the normal case), nothing visible happens. If not, the difference is eased in over a fraction of a second instead of snapping.</li>
+        <li><strong>Everyone else</strong> is drawn about 100 ms in the past, between two server updates (<code>raw.interpolate</code>).</li>
+      </ol>
+      <h3 id="predict-gen">What the generated code does for you</h3>
+      <div class="tbl wrapc"><table>
+        <tr><th>Piece</th><th>Who writes it</th><th>What it does</th></tr>
+        <tr><td><code>#[derive(PredictState)]</code></td><td>generated by the macro</td><td>Treats your state struct (scalar fields: <code>f32</code>, <code>f64</code>, integers, <code>bool</code>) as the predicted state, in field order. The browser needs no field list.</td></tr>
+        <tr><td><code>#[derive(PredictInput)]</code> with <code>CygInput</code></td><td>generated by the macro</td><td>Makes the input enum decodable inside the predict module with the same bytes <code>room.input.Move(…)</code> produces.</td></tr>
+        <tr><td><code>[client] slice = true</code> in <code>cyg.toml</code></td><td>template</td><td><code>cyg build</code> / <code>cyg dev</code> cut the predict half out of <code>game.wasm</code> into a small <code>game.predict.wasm</code> (about 194 kB down to 83 kB in the starter) and copy it to <code>client/public/</code>, so the page can fetch it.</td></tr>
+        <tr><td><code>client/src/main.ts</code></td><td>template</td><td>Joins, loads <code>game.predict.wasm</code>, sets up prediction, feeds it the keys each tick, draws your predicted square and interpolated positions for others, and prints the counter.</td></tr>
+        <tr><td><code>cyg.gen.ts</code></td><td>generated</td><td>The typed <code>room.input.Move(dx, dz)</code> and <code>eidOf("players", id)</code> the page uses.</td></tr>
+      </table></div>
+      <h3 id="predict-write">What you write</h3>
+      <p>Only three things in <code>src/lib.rs</code>: the <strong>input enum</strong> (<code>Cmd</code>), the <strong>state</strong> it changes (<code>PlayerSt</code>), and the <strong>step</strong> (<code>step</code>). This is the file <code>cyg new --template predict</code> generates, unchanged (the room hooks at the bottom are boilerplate you will rarely touch):</p>
+<pre data-lang="rust" data-gen="predict-lib.rs" data-f="src/lib.rs (predict template)"><code>//! A predicted multiplayer starter in one crate: `cyg build` compiles it to `game.wasm` (the room) and
+//! tree-shakes the `#[predict]` step below into `game.predict.wasm`, so the browser runs the very code the server runs.
+
+use cyg_shared_engine::{PredictInput, PredictState};
+use engine_sdk::{self as cyg, AutoSync, Client, CygInput, JoinOptions, MapTracker, StateSync};
+
+/// Metres per second at full stick, and the server's fixed step.
+pub const SPEED: f32 = 6.0;
+pub const DT: f32 = 1.0 / 30.0;
+
+/// One player: the synced state AND the predicted state. `default = "unreliable"` streams the
+/// position as often as it changes (mark `#[sync(reliable)]` on what must never be lost).
+#[derive(Debug, Clone, PartialEq, Default, StateSync, PredictState)]
+#[sync(default = "unreliable")]
+pub struct PlayerSt {
+    pub x: f32,
+    pub z: f32,
+}
+
+/// One input frame on the wire: the stick, -100..=100 on each axis.
+#[derive(Debug, Clone, Copy, PartialEq, PredictInput, CygInput)]
+pub enum Cmd {
+    Move { dx: i8, dz: i8 },
+}
+
+#[derive(Default, AutoSync)]
+pub struct MainRoom {
+    #[sync]
+    players: MapTracker&lt;PlayerSt&gt;,
+}
+
+#[cyg::room(max_clients = 16)]
+impl MainRoom {
+    #[on_join]
+    fn joined(&amp;mut self, client: Client, _options: JoinOptions) {
+        self.players.insert(client.id(), PlayerSt::default());
+    }
+
+    #[on_leave]
+    fn left(&amp;mut self, client: Client) {
+        self.players.remove(client.id());
+    }
+
+    /// The shared step: the server applies it to every player's input, the browser applies it ahead of
+    /// the server to your own (`game.predict.wasm`). Must be pure (no host calls): `cyg build` verifies that.
+    #[predict]
+    fn step(player: &amp;mut PlayerSt, cmd: &amp;Cmd) {
+        let Cmd::Move { dx, dz } = *cmd;
+        let stick = |v: i8| f32::from(v.clamp(-100, 100)) / 100.0;
+        player.x += stick(dx) * SPEED * DT;
+        player.z += stick(dz) * SPEED * DT;
+    }
+
+    /// A typed input frame (decoded through `CygInput`), numbered by the client for reconciliation.
+    #[on_step]
+    fn input(&amp;mut self, client: Client, _number: u32, cmd: &amp;Cmd) {
+        if let Some(player) = self.players.get_mut(client.id()) {
+            Self::step(player, cmd);
+        }
+    }
+}</code></pre>
+      <div class="note"><p><b class="t">The step is the <code>#[predict]</code> method.</b> Mark the one method that moves a player with <code>#[predict]</code> and both the server and the browser run it. You write no export or registration code: the input enum, the state struct and that method are all there is.</p></div>
+      <ul>
+        <li><code>Cmd</code> is what the player does this tick. Add variants (a jump, a dash) and the generated <code>room.input.&lt;Variant&gt;(…)</code> appears on the client after the next <code>cyg dev</code> save.</li>
+        <li><code>step</code> is the movement rule. It is run for every player's input on the server and for your own input in the browser, so it must be <strong>pure</strong>: a function of <code>player</code> and <code>cmd</code> only (no clock, randomness, or host calls; the template notes that <code>cyg build</code> verifies this). Put every rule that affects your movement in it.</li>
+        <li><code>#[on_step] input</code> just calls <code>Self::step</code> for the sender. Server-only reactions (damage, scoring) go next to that call, never inside <code>step</code>.</li>
+      </ul>
+      <p>The client side is generated too. This is <code>client/src/main.ts</code> exactly as <code>cyg new --template predict</code> writes it; you normally edit only the drawing and the key mapping:</p>
+<pre data-lang="ts" data-gen="predict-main.ts" data-f="client/src/main.ts (predict template)"><code>// A predicted multiplayer starter: your square moves the instant you press a key (the SAME `step` the
+// server runs, compiled to game.predict.wasm), the server's answer reconciles it, others are interpolated.
+import { connectMainRoom, eidOf, rawRoom } from "./cyg.gen";
+
+const canvas = document.getElementById("view") as HTMLCanvasElement;
+const g = canvas.getContext("2d")!;
+const out = document.getElementById("out")!;
+const SCALE = 20; // px per metre
+const STEP_MS = 1000 / 30; // the server's tick
+
+const base = import.meta.env.VITE_SERVER_URL || `${location.protocol}//${location.host}`;
+const room = await connectMainRoom(base);
+const raw = rawRoom(room);
+const me = eidOf("players", Number(room.sessionId));
+await room.ready(8000, () =&gt; raw.state.entity(me) !== undefined);
+
+// Other players are drawn a little in the past, between the server's patches.
+raw.interpolate({ x: true, z: true }, { delay: 100 });
+// The wasm names its own fields (`x`, `z`) and facings: nothing to list here.
+const wasm = new Uint8Array(await (await fetch(`${import.meta.env.BASE_URL}game.predict.wasm`)).arrayBuffer());
+const prediction = await raw.predictWasm(me, wasm);
+
+const keys = new Set&lt;string&gt;();
+addEventListener("keydown", (e) =&gt; keys.add(e.key.toLowerCase()));
+addEventListener("keyup", (e) =&gt; keys.delete(e.key.toLowerCase()));
+// a key released while the page is not focused never sends `keyup`: forget what is held, or the square keeps walking
+addEventListener("blur", () =&gt; keys.clear());
+document.addEventListener("visibilitychange", () =&gt; document.hidden &amp;&amp; keys.clear());
+const axis = (neg: string[], pos: string[]) =&gt; (pos.some((k) =&gt; keys.has(k)) ? 100 : 0) - (neg.some((k) =&gt; keys.has(k)) ? 100 : 0);
+
+// Inputs sent and not yet acknowledged by the server (it acknowledges the highest number it has run).
+// `pendingWorlds` is something else: it only counts inputs that carry a frozen world snapshot, so it is 0 here.
+const unacked = () =&gt; {
+  const acked = raw.lastCommandAck?.number ?? 0;
+  return raw.pendingCommands.filter((c: { number: number }) =&gt; c.number &gt; acked).length;
+};
+
+let last = performance.now();
+let acc = 0;
+function frame(now: number) {
+  acc += Math.min(250, now - last);
+  last = now;
+  // one input frame per server tick while a movement key is held, stepped here at once and sent to the server
+  // (an idle frame, `Move(0, 0)`, changes nothing, so none is sent)
+  for (; acc &gt;= STEP_MS; acc -= STEP_MS) {
+    const dx = axis(["a", "arrowleft"], ["d", "arrowright"]);
+    const dz = axis(["w", "arrowup"], ["s", "arrowdown"]);
+    if (dx || dz) prediction.command(room.input.Move(dx, dz), undefined);
+  }
+  g.fillStyle = "#111";
+  g.fillRect(0, 0, canvas.width, canvas.height);
+  const at = (x: number, z: number) =&gt; [canvas.width / 2 + x * SCALE, canvas.height / 2 + z * SCALE] as const;
+  for (const id of raw.state.entityIds()) {
+    if (id === me) continue;
+    g.fillStyle = "#6af";
+    const [px, py] = at(raw.sample(id, "x") ?? 0, raw.sample(id, "z") ?? 0);
+    g.fillRect(px - 8, py - 8, 16, 16);
+  }
+  const mine = prediction.view(0.016, 8); // [x, z]: the prediction, with a server correction eased in
+  if (mine.length) {
+    g.fillStyle = "#fc4";
+    const [px, py] = at(mine[0], mine[1]);
+    g.fillRect(px - 8, py - 8, 16, 16);
+    out.textContent = `you (${mine[0].toFixed(2)}, ${mine[1].toFixed(2)}) · ${raw.state.entityIds().length} players · ${unacked()} unacked`;
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);</code></pre>
+      <h3 id="predict-check">Check that it works</h3>
+      <p>Run it and hold the right arrow key. The line under the canvas reads <code>you (x, z) · N players · N unacked</code>. These readings come from the template running in headless Chrome against <code>cyg dev</code> on the default ports, sampled every 80 ms while the key was held and then after it was released:</p>
+<pre data-lang="text"><code>idle      you (0.00, 0.00) · 1 players · 0 unacked
+held      you (0.40, 0.00) · 1 players · 1 unacked
+held      you (0.80, 0.00) · 1 players · 1 unacked
+held      you (1.40, 0.00) · 1 players · 1 unacked
+held      you (1.80, 0.00) · 1 players · 1 unacked
+  ...
+held      you (5.80, 0.00) · 1 players · 1 unacked
+released  you (5.80, 0.00) · 1 players · 0 unacked</code></pre>
+      <ul>
+        <li><strong>The position moves in every sample</strong> (about 0.2 m per input at 6 m/s and 30 ticks): the square reacts before any server round trip. That is the prediction.</li>
+        <li><strong>N unacked</strong> is the number of inputs you have sent that the server has not acknowledged yet (<code>raw.pendingCommands</code> entries newer than <code>raw.lastCommandAck</code>; see <code>unacked()</code> in <code>main.ts</code>). On loopback it stays at 0 or 1 while a key is held and returns to <strong>0 when you stop</strong>. It grows with latency (roughly the round trip times the 30 inputs per second), so on a slow link a steady count above 1 is normal. A number that keeps climbing, or never returns to 0 after you release, means the server is not acknowledging your inputs: check that the room has the <code>#[on_step]</code> handler.</li>
+        <li><strong>Reconciling.</strong> When prediction and server agree, you see nothing. To watch it correct, add a rule to the <em>server only</em> (a wall at <code>x = 2</code> next to the <code>step</code> call in <code>#[on_step]</code>: <code>player.x = player.x.min(2.0);</code>). The browser does not know about the wall, runs past it, and is then pulled back. Holding the right arrow for 1.2 s (sampled every 100 ms), then releasing, the page read:</li>
+      </ul>
+<pre data-lang="text"><code>held      0.00  0.60  1.20  1.80  2.40  2.95  3.27  3.38  3.61  3.62  3.68  3.66  3.65   (peak 3.68, well past the wall)
+released  3.10  2.83  2.71  2.65  2.62  2.61  2.60  ...  2.60  2.36  2.17  2.08  2.04  2.01  2.01  2.00</code></pre>
+      <p>It settles at exactly <code>2.00</code>, the server's value. The way back is not instant: after release the page drops quickly to about 2.60, stays there for roughly 0.7 s, then eases down to 2.00 over about another 0.6 s. In three runs the peak was 3.66 to 3.68 and the final value was 2.00 every time; the exact path varies a little between runs.</p>
+      <div class="mistake"><b>Common mistake</b>
+        <p><strong>Putting a movement rule on the server only.</strong> The wall above is the mistake: the player rubber-bands because the browser predicts something the server then undoes. Move the rule into the shared <code>step</code> (<code>player.x = player.x.min(2.0);</code> right after the two <code>+=</code> lines) and both sides agree. Run the same experiment again and the page climbs <code>0.60</code>, <code>1.20</code>, <code>1.80</code>, then holds at <code>2.00</code> from there on, held and released: it never goes past the wall, so there is nothing to correct:</p>
+<pre data-lang="text"><code>held      0.00  0.60  1.20  1.80  2.00  2.00  2.00  2.00  2.00  2.00  2.00  2.00  2.00
+released  2.00  2.00  2.00  2.00  2.00  ...  2.00</code></pre>
+        <p>Rule of thumb: anything that changes the predicted fields (<code>x</code>, <code>z</code>) belongs in <code>step</code>; anything else (health, score, messages) stays in the room hooks. Do not predict what other players do.</p>
+      </div>
+      <h3 id="predict-more">Going further</h3>
+      <p>Add scalar fields to <code>PlayerSt</code> and they are predicted too (they appear in <code>prediction.fields</code> and in the order of <code>prediction.view()</code>); <code>#[predict(angle)]</code> marks a facing in radians so it is smoothed the short way round. A step that needs to read the world (walls, other entities) takes a third argument, a <code>PredictWorld</code> snapshot, and <code>prediction.pendingWorlds</code> counts the frozen snapshots still waiting for the server. This is described in the <code>cyg-shared-engine</code> crate and was not run for this page. In the starter <code>pendingWorlds</code> is always 0.</p>
+    </section>
+
+    <section id="run">
+      <h2><span class="n">10</span>Running it</h2>
+      <div class="get"><b>What you get</b><ul>
+        <li>A server that rebuilds and reloads on every save: <code>cyg dev</code> builds <code>game.wasm</code>, regenerates <code>cyg.gen.ts</code>, runs <code>cyg-server</code> and watches your sources (and <code>cyg.toml</code>).</li>
+        <li>A browser client with hot reload on <code>http://localhost:5173</code>, already wired to the server by a proxy: no environment variable.</li>
+        <li>A clean shutdown: Ctrl-C stops <code>cyg dev</code> and its server, so the ports are free again.</li>
+      </ul></div>
+      <h3 id="run-two">Two terminals</h3>
+      <p class="eg-l">Minimal example</p>
+      <p>Two terminals:</p>
+<pre data-lang="sh" data-f="terminal 1: the game server"><code>cd my-game
+cyg dev</code></pre>
+<pre data-lang="sh" data-f="terminal 2: the browser client"><code>cd my-game/client
+npm install        # first time only
+npm run dev        # then open http://localhost:5173</code></pre>
+      <p><code>cyg dev</code> builds <code>game.wasm</code>, regenerates <code>client/src/cyg.gen.ts</code>, starts <code>cyg-server</code>, and watches your sources: save <code>src/lib.rs</code> and it prints <code>cyg: reloaded</code> (rooms restart with the new code). Ctrl-C stops it and its <code>cyg-server</code>, so the ports are free again.</p>
+      <h3 id="run-ports">What each port is</h3>
+      <div class="tbl"><table>
+        <tr><th>Port</th><th>What</th><th>Set by</th></tr>
+        <tr><td><code>3000</code></td><td>The game server's HTTP: <code>/matchmake</code>, <code>/ws</code>, <code>/health</code>. <code>GET /</code> is a 404 on purpose: the server serves no page.</td><td><code>web_port</code></td></tr>
+        <tr><td><code>8080</code> (UDP)</td><td>Native game traffic: UDP, plus WebRTC and QUIC.</td><td><code>port</code></td></tr>
+        <tr><td><code>8081</code></td><td>The game WebSocket, the port after <code>port</code> (the fallback transport).</td><td><code>port</code> + 1</td></tr>
+        <tr><td><code>5173</code></td><td>The Vite dev client: the page you open. It proxies <code>/matchmake</code> and <code>/ws</code> to port 3000.</td><td>Vite</td></tr>
+      </table></div>
+      <h3 id="run-order">Order matters</h3>
+      <div class="warn"><p><b class="t"><code>cyg.gen.ts</code> must exist first.</b> <code>cyg new</code> does not write it; <code>cyg build</code> or <code>cyg dev</code> does. Run one of them before <code>npm run dev</code> (or start <code>cyg dev</code> first, as above), or the page fails with <em>Cannot find module './cyg.gen'</em>. In a fresh project <code>npx tsc --noEmit</code> reports exactly that, and <code>vite build</code> reports <code>[UNRESOLVED_IMPORT] Could not resolve './cyg.gen'</code>.</p></div>
+      <p>Check the server without a browser: <code>curl localhost:3000/health</code> returns <code>{"peers":0,"status":"ok"}</code>.</p>
+      <div class="mistake"><b>Common mistake</b>
+        <p><strong>Opening port 3000 in the browser.</strong> <code>http://localhost:3000/</code> answers <code>404</code>: that port is the API. Open <code>http://localhost:5173</code>. The other usual slip is starting <code>npm run dev</code> in a project that has never run <code>cyg dev</code> or <code>cyg build</code>, so <code>cyg.gen.ts</code> is missing (see <a class="link" href="#trouble">troubleshooting</a>).</p>
+      </div>
+    </section>
+
+    <section id="prod">
+      <h2><span class="n">11</span>Building for production</h2>
+      <div class="get"><b>What you get</b><ul>
+        <li>A <code>dist/</code> folder with everything to deploy: the release <code>game.wasm</code>, a copy of <code>cyg.toml</code>, and a bundled static client.</li>
+        <li>A server that runs from that folder alone: <code>cyg-server --config dist/cyg.toml</code>.</li>
+        <li>A client that is plain static files for any host.</li>
+      </ul></div>
+      <h3 id="prod-build">Build</h3>
+      <p class="eg-l">Minimal example</p>
+<pre data-lang="sh" data-f="shell"><code>cyg build                 # release build + client bundle into ./dist
+cyg build --no-client     # backend artifacts only
+cyg build --out ./release # another output folder</code></pre>
+      <h3 id="prod-out">What comes out</h3>
+      <p>The result for the <code>arena</code> project:</p>
+<pre data-lang="text"><code>dist/cyg.toml
+dist/game.wasm                       # the room, release build (about 261 kB here)
+dist/client/index.html
+dist/client/assets/index-….js
+dist/client/assets/cyg_web_bg-….wasm
+dist/client/favicon.svg</code></pre>
+      <p>A predict project adds <code>dist/game.predict.wasm</code> and <code>dist/client/game.predict.wasm</code>.</p>
+      <h3 id="prod-deploy">What you deploy</h3>
+      <ul>
+        <li><strong>The server side</strong> is <code>cyg-server</code> + <code>dist/cyg.toml</code> + <code>dist/game.wasm</code> (and <code>game.predict.wasm</code> if you use prediction). The built folder runs as is: <code>cyg-server --config dist/cyg.toml</code> started on its own and two clients joined it. <code>wasm_module</code> is relative to <code>cyg.toml</code>.</li>
+        <li><strong>The client side</strong> is <code>dist/client/</code>, plain static files for any static host. <code>cyg-server</code> does not serve them. In production there is no Vite proxy, so build the client with <code>VITE_SERVER_URL</code> set to your server's origin (<code>https://game.example.com</code>, no path).</li>
+      </ul>
+      <div class="note"><p><b class="t">Public servers.</b> The default seat secret is a development value. Before exposing a server read the security section of the repository README (<code>seat_secret</code>, TLS, <code>require_seat_ticket</code>).</p></div>
+      <div class="mistake"><b>Common mistake</b>
+        <p><strong>Building the client without <code>VITE_SERVER_URL</code>.</strong> In development Vite proxies <code>/matchmake</code> to the game server; a static host has no such proxy, so the built page posts to its own origin. The predict starter's <code>dist/client</code> served by a plain static file server logged:</p>
+<pre data-lang="text"><code>Failed to load resource: the server responded with a status of 501 (Unsupported method ('POST'))
+http://localhost:4300/matchmake/joinOrCreate/main</code></pre>
+        <p>(a host that does not allow <code>POST</code> says 501 or 404) and the page stayed on <em>connecting…</em>. Build with the server's origin: <code>VITE_SERVER_URL=https://game.example.com cyg build</code>.</p>
+      </div>
+    </section>
+
+    <section id="config">
+      <h2><span class="n">12</span>Configuration</h2>
+      <div class="get"><b>What you get</b><ul>
+        <li>One file for the server (<code>tick_rate</code>, <code>max_clients</code>, <code>wasm_module</code>, ports) and the code generator (<code>[cli]</code>).</li>
+        <li>Sensible defaults for every key: the template overrides only what it needs.</li>
+        <li>Live reload: <code>cyg dev</code> restarts the server when <code>cyg.toml</code> changes.</li>
+      </ul></div>
+      <h3 id="cfg-file">The file</h3>
+      <p>Everything lives in <code>cyg.toml</code> next to <code>Cargo.toml</code>. The "default" column is what the server uses if the key is missing; the template writes the values shown in the last column.</p>
+<pre data-lang="toml" data-f="cyg.toml (as generated)"><code># Server config for `cyg dev` / `cyg build`; cyg-server reads this file by default.
+name = "my-game"
+wasm_module = "game.wasm"
+tick_rate = 30
+patch_rate = 30
+max_clients = 16
+
+[rooms.main]
+max_clients = 16
+tick_rate = 30
+
+[client]
+# true: tree-shake the predict exports into a minimal game.predict.wasm for the browser
+slice = false
+
+[cli]
+# `cyg dev` / `cyg build` regenerate the typed client from your Rust types: `room.state`, `room.onAdd(..)`,
+# typed input / messages and `connectMainRoom(..)`. Nothing in it is written by hand, and nothing is listed here:
+# the `#[sync]` fields of your room (`MapTracker&lt;T&gt;` / `StateTracker&lt;T&gt;`), `ClientMsg`, `ServerMsg`, the `CygInput`
+# enum and the `CygOptions` struct are discovered from src/. (Override with ts_entities, ts_singletons,
+# ts_client, ts_server, ts_input, ts_options.)
+ts_out = "client/src/cyg.gen.ts"
+ts_web = "./vendor/cyg-web/cyg_web.js"
+ts_room = "main"</code></pre>
+      <h3 id="cfg-keys">Every key the template uses</h3>
+      <div class="tbl wrapc"><table>
+        <tr><th>Key</th><th>Default</th><th>Template</th><th>Meaning</th></tr>
+        <tr><td><code>name</code></td><td><code>"cyg-server"</code></td><td>project name</td><td>Server name (also the project name <code>cyg</code> uses).</td></tr>
+        <tr><td><code>wasm_module</code></td><td><code>"game.wasm"</code></td><td><code>"game.wasm"</code></td><td>Path to the compiled room, relative to <code>cyg.toml</code>.</td></tr>
+        <tr><td><code>tick_rate</code></td><td><code>60</code></td><td><code>30</code></td><td>Simulation steps per second; clamped to 10 to 240.</td></tr>
+        <tr><td><code>patch_rate</code></td><td><code>0</code></td><td><code>30</code></td><td>Cap on how often state patches are sent, in Hz. <code>0</code> sends every tick; otherwise clamped to at most <code>tick_rate</code>.</td></tr>
+        <tr><td><code>max_clients</code></td><td><code>64</code></td><td><code>16</code></td><td>Default players per room; clamped to 1 to 10000. A room's <code>#[cyg::room(max_clients = 8)]</code> sets its own.</td></tr>
+        <tr><td><code>[rooms.&lt;type&gt;]</code></td><td>none</td><td><code>[rooms.main]</code></td><td>Overrides for the room type of that name. Keys: <code>max_clients</code>, <code>tick_rate</code>, plus <code>filter_by</code>, <code>sort_by</code> and <code>options</code> for matchmaking. The generated client joins <code>main</code>.</td></tr>
+        <tr><td><code>[client] slice</code></td><td><code>false</code></td><td><code>false</code> (<code>true</code> for <code>--template predict</code>)</td><td>Cut the prediction code out of <code>game.wasm</code> into a small <code>game.predict.wasm</code> for the browser.</td></tr>
+        <tr><td><code>[cli] ts_out</code></td><td>unset: nothing is generated</td><td><code>"client/src/cyg.gen.ts"</code></td><td>Where the typed client is written. Setting it turns generation on.</td></tr>
+        <tr><td><code>[cli] ts_web</code></td><td><code>"cyg-web"</code></td><td><code>"./vendor/cyg-web/cyg_web.js"</code></td><td>The import specifier of the CYG browser runtime, as seen from <code>ts_out</code>.</td></tr>
+        <tr><td><code>[cli] ts_room</code></td><td>unset: class <code>CygRoom</code></td><td><code>"main"</code></td><td>The room joined by default; names the class and function: <code>main</code> gives <code>MainRoom</code> and <code>connectMainRoom</code>.</td></tr>
+      </table></div>
+      <h3 id="cfg-reload">Change a value</h3>
+      <p class="eg-l">Minimal example</p>
+      <p>Edit <code>cyg.toml</code> while <code>cyg dev</code> runs. Setting <code>tick_rate = 60</code> and <code>patch_rate = 20</code> made it print <code>cyg: reloaded</code> and the server restart with the new rate; its log line changed from <code>tick_rate=30</code> to <code>tick_rate=60</code>.</p>
+<pre data-lang="toml" data-f="cyg.toml"><code>tick_rate = 60
+patch_rate = 20</code></pre>
+      <h3 id="cfg-more">Other keys</h3>
+      <p>Not in the template but useful: <code>web_port</code> (default <code>3000</code>), <code>port</code> (default <code>8080</code>), <code>max_rooms</code> (<code>1000</code>), <code>max_messages_per_second</code> (<code>120</code> per client), and the <code>[lifecycle]</code> table (<code>reap_idle_secs</code> 30: empty rooms are removed after this; <code>peer_idle_ms</code> 3000; <code>seat_hold_secs</code> 120). The generator's other overrides (<code>ts_server</code>, <code>ts_client</code>, <code>ts_input</code>, <code>ts_options</code>, <code>ts_entities</code>, <code>ts_singletons</code>) are only needed when discovery by name does not fit; see the <code>cyg</code> crate README.</p>
+      <div class="mistake"><b>Common mistake</b>
+        <p><strong>Expecting out-of-range values to be rejected.</strong> They are clamped silently: <code>tick_rate</code> is held to 10 to 240, <code>patch_rate</code> to at most <code>tick_rate</code>, <code>max_clients</code> to 1 to 10000 (these bounds are asserted by the <code>engine-config</code> tests). <code>tick_rate = 999</code> runs at 240. Check the <code>tick_rate=…</code> in the server's startup line to see what you actually got. Also: <code>dist/cyg.toml</code> is a copy made by <code>cyg build</code>; edit the project's <code>cyg.toml</code> and rebuild.</p>
+      </div>
+    </section>
+
+    <section id="trouble">
+      <h2><span class="n">13</span>Troubleshooting</h2>
+      <div class="get"><b>What you get</b><ul>
+        <li>The five failures a new project actually hits, each with the exact error text, its cause and its fix.</li>
+        <li>Every one of them was reproduced for this page (the ghost player and the port clash against a real <code>cyg-server</code>).</li>
+      </ul></div>
+      <h3 id="tr-quick">Quick checks</h3>
+      <p class="eg-l">Minimal example</p>
+<pre data-lang="sh" data-f="shell"><code>curl localhost:3000/health                                    # {"peers":0,"status":"ok"}
+curl -X POST -d '{}' localhost:3000/matchmake/joinOrCreate/main   # JSON with a "seatToken"
+ss -ltnup | grep -E '3000|8080|8081'                          # who owns the ports</code></pre>
+
+      <h3 id="tr-gen">"Cannot find module './cyg.gen'"</h3>
+      <p><strong>Cause:</strong> <code>client/src/cyg.gen.ts</code> has not been generated; <code>cyg new</code> does not create it. <strong>Fix:</strong> run <code>cyg build</code> (or start <code>cyg dev</code>) in the project, then <code>npm run dev</code> again. It is regenerated on every <code>cyg dev</code> save, so keep <code>cyg dev</code> running while you edit Rust types.</p>
+
+      <h3 id="tr-types"><code>room.input</code>, <code>room.msg</code> or <code>onAdd("players")</code> do not type-check</h3>
+<pre data-lang="text"><code>error TS2345: Argument of type '"players"' is not assignable to parameter of type 'never'.
+error TS2339: Property 'input' does not exist on type 'MainRoom'.
+error TS2339: Property 'msg' does not exist on type 'MainRoom'.
+error TS2339: Property 'sendInput' does not exist on type 'MainRoom'.</code></pre>
+      <p><strong>Cause:</strong> the generated client only has what your Rust has. The default template has a <code>StateTracker</code> and nothing else, so <code>Kind</code> is <code>never</code> (no <code>MapTracker</code>, nothing to <code>onAdd</code>), and with no <code>CygInput</code> enum or <code>ClientMsg</code> enum there is no <code>room.input</code> / <code>room.msg</code>. <strong>Fix:</strong> add the Rust side (a <code>MapTracker&lt;T&gt;</code> field with <code>#[sync]</code>, a <code>#[derive(CygInput)]</code> enum used by an <code>#[on_step]</code>, a <code>ClientMsg</code>), let <code>cyg dev</code> or <code>cyg build</code> regenerate, and the errors go away. Use <code>room.state.world</code> for a singleton.</p>
+
+      <h3 id="tr-404">404 on <code>/matchmake</code></h3>
+<pre data-lang="text"><code>matchmake failed (404):</code></pre>
+      <p><strong>Cause:</strong> the client posted to a URL that is not the game server's root. The runtime requests <code>&lt;base&gt;/matchmake/joinOrCreate/main</code>, so a <code>VITE_SERVER_URL</code> with an extra path (<code>http://localhost:3000/api</code> gave exactly this), a static host, or a server without that route returns 404; a dead port gives <code>fetch failed</code> instead. <strong>Fix:</strong> in development unset <code>VITE_SERVER_URL</code> and keep the generated proxy; otherwise set it to the origin only (<code>http://localhost:3000</code>, <code>https://game.example.com</code>). <code>curl -X POST -d '{}' &lt;url&gt;/matchmake/joinOrCreate/main</code> should return JSON with a <code>seatToken</code>.</p>
+
+      <h3 id="tr-ghost">A ghost player stays after a crash</h3>
+      <p><strong>Cause:</strong> when a connection drops, the server calls <code>#[on_drop]</code>. If that hook calls <code>ctx.allow_reconnection(client.id(), seconds)</code>, the seat is held for that many seconds so the client can come back, and <code>on_leave</code> does not run until the window ends. Until then the player is still in your <code>MapTracker</code> and visible to everyone. Without such a hook the seat is freed at once: the killed client in the plain template was gone within a second. With this hook, the killed client stayed in everyone's <code>room.state.players</code> for exactly 10 seconds, then vanished:</p>
+<pre data-lang="rust"><code>#[on_drop]
+fn dropped(&amp;mut self, ctx: &amp;RoomContext, client: Client) {
+    ctx.allow_reconnection(client.id(), 10);   // the reconnect window, in seconds
+}</code></pre>
+      <p><strong>Fix:</strong> shorten the window or remove the hook if you do not need reconnects; to show a held player as away, mark it in state from <code>on_drop</code> and clear it in <code>on_reconnect</code>. An explicit <code>room.leave()</code> (and closing a tab) frees the seat immediately.</p>
+
+      <h3 id="tr-port">Port already in use</h3>
+<pre data-lang="text"><code>Error: network error: network I/O error: Address already in use (os error 98)
+cyg: error: cyg-server exited (exit status: 1)</code></pre>
+      <p><strong>Cause:</strong> another process holds <code>web_port</code> (3000) or <code>port</code> (8080 UDP, 8081): often a <code>cyg dev</code> or <code>cyg-server</code> you forgot about. <strong>Fix:</strong> find it with <code>ss -ltnup | grep -E '3000|8080|8081'</code> and stop it, or give the project other ports in <code>cyg.toml</code> (<code>port = 8180</code>, <code>web_port = 3100</code>); the Vite proxy reads <code>web_port</code> from that file, so the client follows. Vite itself moves on by itself (<em>Port 5173 is in use, trying another one…</em>, then 5174), so open the URL it prints.</p>
+      <div class="mistake"><b>Common mistake</b>
+        <p><strong>Fixing a generated file.</strong> Editing <code>client/src/cyg.gen.ts</code> to silence an error: it is rewritten on the next <code>cyg dev</code> save or <code>cyg build</code>. Fix the Rust type instead and let it regenerate.</p>
+      </div>
+    </section>
+
+    <section id="limits">
+      <h2><span class="n">14</span>Limits and what is not covered yet</h2>
+      <div class="get"><b>What you get</b><ul>
+        <li>A plain list of what was and was not exercised, so you know where the edges are.</li>
+        <li>The two behaviour changes from the audit fixes in one place: the <code>0x0A</code> input tag and <code>u64</code> / <code>i64</code> as <code>bigint</code>.</li>
+      </ul></div>
+      <h3 id="lim-list">Limits</h3>
+      <ul>
+        <li><strong>Transport fallbacks.</strong> <code>transport: "auto"</code> tries WebRTC data channels first and falls back to the game WebSocket. On a host with no usable network interface (loopback only) WebRTC gathers no ICE candidate, so the client gives up after about 500 ms and uses the WebSocket; other WebRTC failures fall back after a 4 s timeout. So a first join is slower on a blocked UDP path. <code>"ws"</code> skips the attempt. UDP and QUIC are for native clients; the browser uses WebRTC or WebSocket. The walkthrough here exercised the WebSocket path; the WebRTC path, UDP and QUIC were not exercised by these examples.</li>
+        <li><strong>First run was tested on a loopback network only.</strong> Everything on this page was run with server and clients on one machine. Behaviour across a real network (NAT, TURN, packet loss, TLS) is not covered by this guide; see the README's security and transport sections.</li>
+        <li><strong>Messages at join time</strong> can be missed (<a class="link" href="#messages">section 6</a>); use state.</li>
+        <li><strong>Seats and reconnects.</strong> Reconnection is opt-in per room (<code>allow_reconnection</code>); the tab-close and back/forward-cache behaviour is described in the client README (<code>sdk/client/web</code>).</li>
+        <li><strong>Not covered here:</strong> physics, spatial interest, navigation, voice, lobbies and queue rooms, the AssemblyScript SDK, C# and native clients. They exist in the repository; their crate READMEs are the reference.</li>
+        <li><strong>The two behaviour changes from the audit fixes</strong> are called out where they matter: the input frame tag <code>0x0A</code> (<a class="link" href="#input">section 7</a>) and <code>u64</code> / <code>i64</code> as <code>bigint</code> (<a class="link" href="#state">section 5</a>).</li>
+      </ul>
+      <h3 id="lim-ws">Forcing a transport</h3>
+      <p class="eg-l">Minimal example</p>
+<pre data-lang="ts"><code>const room = await connectMainRoom(base, { transport: "ws" });   // "auto" (default) | "webrtc" | "ws"</code></pre>
+      <div class="mistake"><b>Common mistake</b>
+        <p><strong>Assuming the browser is using WebRTC.</strong> <code>"auto"</code> tries WebRTC first and falls back to the WebSocket, and on a loopback-only machine it always ends up on the WebSocket after about half a second. If you want to measure the WebRTC path, test on a real network; if you need a predictable path (a corporate proxy), pass <code>transport: "ws"</code>.</p>
+      </div>
+      <p id="verified" class="docfoot"><strong>How this page was checked.</strong> Against branch <code>feat/netcode-and-sdk</code> at commit <code>d6429ec</code>. Every project shown (<code>arena</code>, <code>mini</code>, the raw <code>#[on_input]</code> room, the basic and predict templates) was built with <code>cyg build</code> and run with <code>cyg dev</code>; they were driven by a Node client over the generated <code>cyg.gen.ts</code> and, for the predict starter, by headless Chrome on the default ports 3000 and 5173 (the held-key readings and the wall experiment in section 9; the wall experiment ran with the server moved to other ports because 3000 was taken). The two files printed in section 9 and the basic <code>src/lib.rs</code> in section 1 are byte-for-byte what <code>cyg new</code> writes (compared by a script). The error texts in the "Common mistake" notes and in section 13 were reproduced, not written from memory. Not exercised: the WebRTC, UDP and QUIC paths, any network but loopback, <code>PredictWorld</code> and <code>events</code> prediction, and the remaining 0.2 difference noted in section 9. <code>rustup toolchain install nightly</code> itself was not re-run.</p>
+    </section>
+  </main>
+</div>
+
+<footer><div class="wrap"><span class="foot-brand"><i class="logo-mask" aria-hidden="true"></i>CYG, multiplayer engine for Rust</span><span><a href="index.html">Home</a> | <a href="https://github.com/ananddub/cyg-server" rel="noopener">GitHub</a></span></div></footer>
+
+<script src="highlight.js"></script>
+<script>
+(function () {
+  var root = document.documentElement;
+  try { var th = localStorage.getItem("cyg-theme"); if (th === "light" || th === "dark") root.setAttribute("data-theme", th); } catch (e) {}
+  document.getElementById("themeBtn").addEventListener("click", function () {
+    var cur = root.getAttribute("data-theme") || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    var next = cur === "light" ? "dark" : "light";
+    root.setAttribute("data-theme", next);
+    try { localStorage.setItem("cyg-theme", next); } catch (e) {}
+  });
+
+  /* ---- table of contents: drawer on phones, scroll-spy everywhere ---- */
+  var toc = document.getElementById("toc"), openBtn = document.getElementById("tocOpen"), closeBtn = document.getElementById("tocClose"), back = document.getElementById("tocBackdrop");
+  var links = Array.prototype.slice.call(toc.querySelectorAll("a[href^='#']"));
+  var byId = {}; links.forEach(function (a) { byId[a.getAttribute("href").slice(1)] = a; });
+  var headId = new Map(); // heading element -> link id (a section's own id marks its <h2>, which is what we watch)
+  var heads = Object.keys(byId).map(function (id) {
+    var el = document.getElementById(id); if (!el) return null;
+    if (el.tagName === "SECTION") el = el.querySelector("h2");
+    headId.set(el, id); return el;
+  }).filter(Boolean);
+  var drawerMQ = matchMedia("(max-width: 960px)");
+  function setDrawer(open) {
+    toc.classList.toggle("open", open); back.classList.toggle("open", open);
+    document.body.classList.toggle("drawer", open && drawerMQ.matches);
+    openBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) { var a = toc.querySelector("a.active") || links[0]; if (a) { revealInToc(a); a.focus({ preventScroll: true }); } }
+    else if (drawerMQ.matches && toc.contains(document.activeElement)) openBtn.focus();
+  }
+  openBtn.addEventListener("click", function () { setDrawer(!toc.classList.contains("open")); });
+  closeBtn.addEventListener("click", function () { setDrawer(false); });
+  back.addEventListener("click", function () { setDrawer(false); });
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape" && toc.classList.contains("open")) setDrawer(false); });
+  drawerMQ.addEventListener("change", function () { if (!drawerMQ.matches) setDrawer(false); });
+
+  function revealInToc(a) {
+    var box = toc.getBoundingClientRect(), r = a.getBoundingClientRect(), pad = 40;
+    if (r.top < box.top + pad) toc.scrollTop -= (box.top + pad - r.top);
+    else if (r.bottom > box.bottom - pad) toc.scrollTop += (r.bottom - (box.bottom - pad));
+  }
+  var current = null, lockUntil = 0;
+  function activate(id) {
+    if (!byId[id] || id === current) return;
+    current = id;
+    links.forEach(function (a) { a.classList.remove("active", "current"); a.removeAttribute("aria-current"); });
+    var a = byId[id]; a.classList.add("active", "current"); a.setAttribute("aria-current", "location");
+    var h = document.getElementById(id), sec = h && h.closest("section");
+    if (sec && sec.id !== id && byId[sec.id]) byId[sec.id].classList.add("active"); // keep the parent section lit
+    if (toc.classList.contains("open") || !drawerMQ.matches) revealInToc(a);
+  }
+  links.forEach(function (a) {
+    a.addEventListener("click", function () {
+      var id = a.getAttribute("href").slice(1);
+      lockUntil = Date.now() + 900; activate(id);
+      if (drawerMQ.matches) setDrawer(false);
+    });
+  });
+  var visible = new Set();
+  function pick() {
+    if (Date.now() < lockUntil) return;
+    var first = null;
+    for (var i = 0; i < heads.length; i++) if (visible.has(heads[i])) { first = heads[i]; break; }
+    if (!first) { // nothing in the band: the last heading above the band
+      var line = innerHeight * 0.3;
+      for (var j = 0; j < heads.length; j++) { if (heads[j].getBoundingClientRect().top <= line) first = heads[j]; else break; }
+    }
+    if (first) activate(headId.get(first));
+  }
+  if ("IntersectionObserver" in window) {
+    var io = new IntersectionObserver(function (es) {
+      es.forEach(function (e) { if (e.isIntersecting) visible.add(e.target); else visible.delete(e.target); });
+      pick();
+    }, { rootMargin: "-72px 0px -70% 0px", threshold: 0 });
+    heads.forEach(function (h) { io.observe(h); });
+    addEventListener("scroll", function () { if (Date.now() >= lockUntil) pick(); }, { passive: true });
+  }
+  var hash = location.hash.slice(1);
+  activate(byId[hash] ? hash : headId.get(heads[0]));
+
+  /* ---- code blocks: a header with the file name, the language and a copy button ---- */
+  var LANG = { rust: "Rust", ts: "TypeScript", sh: "Shell", toml: "TOML", text: "Text" };
+  function copyText(txt, done) {
+    var fallback = function () {
+      var ta = document.createElement("textarea"); ta.value = txt; ta.setAttribute("readonly", ""); ta.style.cssText = "position:fixed;opacity:0;top:0";
+      document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); done(); } catch (e) {} ta.remove();
+    };
+    try { navigator.clipboard.writeText(txt).then(done, fallback); } catch (e) { fallback(); }
+  }
+  document.querySelectorAll(".doc pre").forEach(function (pre) {
+    var code = pre.querySelector("code"); if (!code) return;
+    var wrap = document.createElement("div"); wrap.className = "code";
+    var bar = document.createElement("div"); bar.className = "code-bar";
+    var name = document.createElement("span"); name.className = "code-name"; name.textContent = pre.getAttribute("data-f") || "";
+    var lang = document.createElement("span"); lang.className = "code-lang"; lang.textContent = LANG[pre.getAttribute("data-lang")] || "Text";
+    var b = document.createElement("button"); b.type = "button"; b.className = "cp"; b.textContent = "Copy"; b.setAttribute("aria-label", "Copy code to clipboard");
+    b.addEventListener("click", function () {
+      copyText(code.textContent, function () { b.textContent = "Copied"; b.classList.add("done"); setTimeout(function () { b.textContent = "Copy"; b.classList.remove("done"); }, 1400); });
+    });
+    pre.setAttribute("tabindex", "0");
+    bar.appendChild(name); bar.appendChild(lang); bar.appendChild(b);
+    pre.parentNode.insertBefore(wrap, pre); wrap.appendChild(bar); wrap.appendChild(pre);
+  });
+})();
+</script>
+</body>
+</html>

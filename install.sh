@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install the cyg and cyg-server binaries from the latest GitHub release.
 #   curl -fsSL https://raw.githubusercontent.com/ananddub/cyg-server/main/install.sh | sh
-# Env: CYG_INSTALL_DIR (default $HOME/.local/bin)
+# Env: CYG_INSTALL_DIR (default $HOME/.local/bin). The SDK sources `cyg new` needs go to <dir>/../share/cyg/sdk.
 set -eu
 
 REPO="ananddub/cyg-server"
@@ -48,6 +48,7 @@ printf 'Checksum OK\n'
 tar -xzf "$tmp/$archive" -C "$tmp"
 src="$tmp/cyg-${target}"
 [ -f "$src/cyg" ] && [ -f "$src/cyg-server" ] || err "archive is missing cyg or cyg-server"
+[ -f "$src/sdk/crates/engine-sdk/Cargo.toml" ] || err "archive is missing sdk/"
 
 mkdir -p "$DEST"
 for b in cyg cyg-server; do
@@ -55,7 +56,15 @@ for b in cyg cyg-server; do
   chmod 755 "$DEST/$b.new"
   mv -f "$DEST/$b.new" "$DEST/$b"
 done
-printf 'Installed cyg and cyg-server to %s\n' "$DEST"
+
+# SDK sources for `cyg new`; cyg looks in <bin dir>/../share/cyg/sdk
+SDK_DEST="$DEST/../share/cyg/sdk"
+mkdir -p "$DEST/../share/cyg"
+rm -rf "$SDK_DEST.new"
+cp -R "$src/sdk" "$SDK_DEST.new"
+rm -rf "$SDK_DEST"
+mv "$SDK_DEST.new" "$SDK_DEST"
+printf 'Installed cyg and cyg-server to %s (SDK sources in %s)\n' "$DEST" "$SDK_DEST"
 
 case ":${PATH}:" in
   *":${DEST}:"*) ;;

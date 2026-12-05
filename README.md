@@ -13,7 +13,6 @@ cargo install --git https://github.com/ananddub/cyg-server cyg cyg-server
 ```
 
 Set `CYG_INSTALL_DIR` to install somewhere other than `~/.local/bin`. Windows: download the `.zip` from the latest release.
-Note: `cyg new` still needs a cyg-server source checkout (`--sdk-path`), so a binary-only install cannot scaffold yet.
 
 ## Quickstart
 

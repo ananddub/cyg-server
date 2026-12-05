@@ -12,6 +12,20 @@ pub fn source_repo() -> Option<PathBuf> {
     root.join("src/main.rs").is_file().then_some(root)
 }
 
+/// The SDK sources a release archive ships (`sdk/`, laid out like a checkout: `Cargo.toml`, `crates/<name>`).
+/// Looked for next to the binary (`<dir>/sdk`, an unpacked archive) and in `<dir>/../share/cyg/sdk` (what `install.sh` writes).
+pub fn bundled_sdk() -> Option<PathBuf> {
+    bundled_sdk_for(&std::env::current_exe().ok()?)
+}
+
+pub(crate) fn bundled_sdk_for(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    [dir.join("sdk"), dir.join("../share/cyg/sdk")]
+        .into_iter()
+        .find(|c| c.join("crates/engine-sdk/Cargo.toml").is_file())
+        .and_then(|c| c.canonicalize().ok())
+}
+
 fn exe_name() -> &'static str {
     if cfg!(windows) { "cyg-server.exe" } else { "cyg-server" }
 }
@@ -135,6 +149,28 @@ fn build_from(repo: &Path) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bundled_sdk_is_found_next_to_the_binary_or_in_share() {
+        let t = tempfile::tempdir().unwrap();
+        let mk = |sdk: &std::path::Path| {
+            std::fs::create_dir_all(sdk.join("crates/engine-sdk")).unwrap();
+            std::fs::write(sdk.join("crates/engine-sdk/Cargo.toml"), "").unwrap();
+        };
+        // an unpacked archive: <archive>/cyg + <archive>/sdk
+        let arch = t.path().join("cyg-x86_64-unknown-linux-gnu");
+        mk(&arch.join("sdk"));
+        assert_eq!(super::bundled_sdk_for(&arch.join("cyg")), Some(arch.join("sdk").canonicalize().unwrap()));
+        // an install.sh layout: <prefix>/bin/cyg + <prefix>/share/cyg/sdk
+        let prefix = t.path().join("prefix");
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        mk(&prefix.join("share/cyg/sdk"));
+        assert_eq!(super::bundled_sdk_for(&prefix.join("bin/cyg")), Some(prefix.join("share/cyg/sdk").canonicalize().unwrap()));
+        // neither: nothing
+        let bare = t.path().join("bare");
+        std::fs::create_dir_all(&bare).unwrap();
+        assert_eq!(super::bundled_sdk_for(&bare.join("cyg")), None);
+    }
+
     #[test]
     fn not_found_message_names_where_it_looked_and_the_install_command() {
         let m = super::not_found_message();

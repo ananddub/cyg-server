@@ -354,7 +354,8 @@ impl MainRoom {
 fn sdk_root(arg: &Option<PathBuf>) -> Result<PathBuf> {
     let root = match arg {
         Some(p) => p.canonicalize().with_context(|| format!("--sdk-path {}", p.display()))?,
-        None => crate::server::source_repo()
+        None => crate::server::bundled_sdk()
+            .or_else(crate::server::source_repo)
             .context("cannot find the cyg-server sources; pass --sdk-path <checkout>")?,
     };
     if !root.join("crates/engine-sdk/Cargo.toml").is_file() {

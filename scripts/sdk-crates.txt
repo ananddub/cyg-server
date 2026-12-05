@@ -1,0 +1,14 @@
+# Crates shipped as sdk/ in every release archive (what `cyg new` path-depends on). One name per line.
+# The first nine are the SDK proper; the last two are path dependencies they cannot resolve without
+# (cyg-web / dev-dependency: cyg-client, engine-webrtc-protocol's optional dep: engine-schema).
+engine-sdk
+engine-sdk-macros
+cyg-shared-engine
+cyg-shared-engine-macros
+cyg-web
+cyg-wire
+cyg-macro-support
+engine-constants
+engine-webrtc-protocol
+cyg-client
+engine-schema

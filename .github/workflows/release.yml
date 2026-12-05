@@ -47,6 +47,8 @@ jobs:
           mkdir -p "dist/${name}"
           cp "target/release/cyg${ext}" "target/release/cyg-server${ext}" "dist/${name}/"
           cp README.md "dist/${name}/"
+          # SDK sources for `cyg new` (crate list: scripts/sdk-crates.txt; fails if one is missing)
+          scripts/bundle-sdk.sh "dist/${name}/sdk"
           cd dist
           if [ '${{ matrix.archive }}' = zip ]; then
             7z a -tzip "${name}.zip" "${name}" >/dev/null

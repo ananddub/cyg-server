@@ -43,6 +43,11 @@ cp "$here/$pkg"/cyg_web.js "$here/$pkg"/cyg_web.d.ts "$here/$pkg"/cyg_web_bg.was
 for c in "${crates[@]}"; do
   [ -f "$dest/crates/$c/Cargo.toml" ] || { echo "bundle-sdk: '$c' missing from $dest/crates" >&2; exit 1; }
 done
-cargo metadata --offline --format-version 1 --manifest-path "$dest/Cargo.toml" >/dev/null \
-  || { echo "bundle-sdk: the bundle does not resolve; a path dependency is missing from scripts/sdk-crates.txt" >&2; exit 1; }
+# Resolve online: a CI runner has an empty cargo cache, and `cargo metadata` downloads what it needs. Cargo's own
+# error is shown, since a failed download and a missing path dependency look alike otherwise.
+if ! out="$(cargo metadata --format-version 1 --manifest-path "$dest/Cargo.toml" 2>&1 >/dev/null)"; then
+  echo "$out" >&2
+  echo "bundle-sdk: the bundle does not resolve. If cargo names a missing path dependency, add that crate to scripts/sdk-crates.txt; otherwise it is a network/registry problem." >&2
+  exit 1
+fi
 echo "bundle-sdk: ${#crates[@]} crates -> $dest"

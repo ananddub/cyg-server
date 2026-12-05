@@ -12,7 +12,7 @@ curl -fsSL https://raw.githubusercontent.com/ananddub/cyg-server/main/install.sh
 cargo install --git https://github.com/ananddub/cyg-server cyg cyg-server
 ```
 
-Set `CYG_INSTALL_DIR` to install somewhere other than `~/.local/bin`. Windows: download the `.zip` from the latest release.
+Set `CYG_INSTALL_DIR` to install somewhere other than `~/.local/bin`. **Linux only (x86_64 and aarch64) for this alpha**; macOS and Windows are not supported yet.
 
 ## Quickstart
 

@@ -18,11 +18,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04,     target: x86_64-unknown-linux-gnu,  archive: tar.gz }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, archive: tar.gz }
-          - { os: macos-15-intel,   target: x86_64-apple-darwin,       archive: tar.gz }
-          - { os: macos-15,         target: aarch64-apple-darwin,      archive: tar.gz }
-          - { os: windows-2025,     target: x86_64-pc-windows-msvc,    archive: zip }
+          - { os: ubuntu-24.04,     target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
     steps:
       - uses: actions/checkout@v4.2.2
 
@@ -42,19 +39,13 @@ jobs:
           set -euo pipefail
           target='${{ matrix.target }}'
           name="cyg-${target}"
-          ext=''
-          if [ '${{ matrix.archive }}' = zip ]; then ext='.exe'; fi
           mkdir -p "dist/${name}"
-          cp "target/release/cyg${ext}" "target/release/cyg-server${ext}" "dist/${name}/"
+          cp target/release/cyg target/release/cyg-server "dist/${name}/"
           cp README.md "dist/${name}/"
           # SDK sources for `cyg new` (crate list: scripts/sdk-crates.txt; fails if one is missing)
           scripts/bundle-sdk.sh "dist/${name}/sdk"
           cd dist
-          if [ '${{ matrix.archive }}' = zip ]; then
-            7z a -tzip "${name}.zip" "${name}" >/dev/null
-          else
-            tar -czf "${name}.tar.gz" "${name}"
-          fi
+          tar -czf "${name}.tar.gz" "${name}"
           rm -rf "${name}"
           ls -l
 

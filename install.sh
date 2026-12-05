@@ -13,8 +13,7 @@ have() { command -v "$1" >/dev/null 2>&1; }
 
 case "$(uname -s)" in
   Linux)  os=unknown-linux-gnu ;;
-  Darwin) os=apple-darwin ;;
-  *) err "unsupported OS $(uname -s); on Windows download the .zip from https://github.com/${REPO}/releases/latest" ;;
+  *) err "unsupported OS $(uname -s): this alpha ships Linux binaries only (x86_64 and aarch64). macOS and Windows are not supported yet." ;;
 esac
 case "$(uname -m)" in
   x86_64|amd64)  arch=x86_64 ;;

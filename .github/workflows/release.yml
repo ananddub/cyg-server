@@ -1,0 +1,89 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04,     target: x86_64-unknown-linux-gnu,  archive: tar.gz }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, archive: tar.gz }
+          - { os: macos-15-intel,   target: x86_64-apple-darwin,       archive: tar.gz }
+          - { os: macos-15,         target: aarch64-apple-darwin,      archive: tar.gz }
+          - { os: windows-2025,     target: x86_64-pc-windows-msvc,    archive: zip }
+    steps:
+      - uses: actions/checkout@v4.2.2
+
+      # .cargo/config.toml links the x86_64 linux target with clang + mold.
+      - name: Install clang and mold
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: sudo apt-get update && sudo apt-get install -y clang mold
+
+      # rust-toolchain.toml pins the nightly; rustup installs it on first cargo call.
+      - name: Build
+        shell: bash
+        run: cargo build --release --locked -p cyg -p cyg-server
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          target='${{ matrix.target }}'
+          name="cyg-${target}"
+          ext=''
+          if [ '${{ matrix.archive }}' = zip ]; then ext='.exe'; fi
+          mkdir -p "dist/${name}"
+          cp "target/release/cyg${ext}" "target/release/cyg-server${ext}" "dist/${name}/"
+          cp README.md "dist/${name}/"
+          cd dist
+          if [ '${{ matrix.archive }}' = zip ]; then
+            7z a -tzip "${name}.zip" "${name}" >/dev/null
+          else
+            tar -czf "${name}.tar.gz" "${name}"
+          fi
+          rm -rf "${name}"
+          ls -l
+
+      - uses: actions/upload-artifact@v4.6.2
+        with:
+          name: archive-${{ matrix.target }}
+          path: dist/cyg-*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4.3.0
+        with:
+          pattern: archive-*
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum cyg-* > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" dist/* --title "$TAG" --generate-notes --verify-tag

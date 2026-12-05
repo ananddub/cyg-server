@@ -2,6 +2,19 @@
 
 Authoritative, single-binary multiplayer game server & shared client SDK written in Rust + Core WebAssembly.
 
+## Install
+
+```sh
+# prebuilt binaries (cyg + cyg-server) into ~/.local/bin, checksum-verified
+curl -fsSL https://raw.githubusercontent.com/ananddub/cyg-server/main/install.sh | sh
+
+# or build from source
+cargo install --git https://github.com/ananddub/cyg-server cyg cyg-server
+```
+
+Set `CYG_INSTALL_DIR` to install somewhere other than `~/.local/bin`. Windows: download the `.zip` from the latest release.
+Note: `cyg new` still needs a cyg-server source checkout (`--sdk-path`), so a binary-only install cannot scaffold yet.
+
 ## Quickstart
 
 ```sh
